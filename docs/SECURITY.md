@@ -1,0 +1,68 @@
+# Security and threat model
+
+`cwl` is a local client for the official Codex `app-server`. It never becomes a
+transport of its own, never scrapes a browser, and never guesses an endpoint.
+
+## Assets
+
+| Asset | Where it lives | Control |
+|---|---|---|
+| ChatGPT-plan access token | process env of the child only (`ACCESS_TOKEN`), never argv | `codex.Env` scrubs the parent env and injects exactly one credential; `codex.Args` never contains a token (asserted) |
+| Refresh token | `$CWL_HOME/profiles/<id>.json` (0600) | atomic replace, per-profile files, removed by `uninstall` |
+| ID token | same profile file | only stored after RS256 signature, `iss`, `aud`, `exp`, `nonce` and subject checks |
+| Host identity (`ext_agent_host_id`) | `$CWL_HOME/host.json` | random v4 UUID once per install; an opaque handle, no account data |
+| Session index | `$CWL_HOME/state.json` | account and provider binding recorded per thread so `resume` cannot cross them |
+
+## Trust boundaries
+
+1. **Operator → `cwl`.** argv and environment are the only inputs. `--cwd` is
+   canonicalised and must exist and be a directory.
+2. **`cwl` → Codex child.** stdio JSON-RPC only, one process per session. The
+   child owns tools, sandbox, approvals and context; `cwl` only relays them.
+3. **`cwl` → OpenAI.** Two endpoints only: the OIDC token/revoke endpoints and
+   `GET /v1/models` with the account token. Inference traffic flows from the
+   child to `https://api.openai.com/v1`.
+4. **Server → `cwl`.** Every frame is untrusted input: line-framed, size-capped
+   at 32 MiB, malformed frames are reported and skipped, unknown requests are
+   refused with `-32601` and surfaced as a warning.
+
+## Deliberate refusals
+
+- No browser automation, no cookie or localStorage extraction, no private
+  endpoints, no device impersonation.
+- No silent fallback between ChatGPT-plan and API-key billing; the mode is
+  explicit, and API-key mode needs `CWL_OPENAI_API_KEY` set on purpose.
+- Non-interactive runs never approve anything. A required approval is shown and
+  declined; `requestUserInput` fails with an explicit error.
+- No global Codex config is written; per-process provider overrides use `-c`.
+- `uninstall` refuses to touch a symlinked root and removes only known paths.
+- Secrets never reach stdout/stderr: `security.Redact` covers bearer tokens,
+  JWTs, `sk-…`, `oaiapp_…`, token form fields and `code=` values;
+  `security.RedactURL` drops callback query strings.
+
+## Verification
+
+- `TestRedact*` — credential patterns are removed, harmless text is preserved.
+- `TestAccountStatusNeverPrintsTokens`, `TestDoctorReports*` — CLI and doctor
+  output carry no tokens.
+- `TestEnvCarriesExactlyOneCredential` — no foreign or stale credential is
+  inherited, and the other mode's secret never appears.
+- `TestArgsChatGPTPlan` — the token is absent from the command line.
+- `TestVerifyIDToken*` — forged, expired, wrong-audience, wrong-nonce,
+  wrong-issuer and `alg=none` tokens are all rejected.
+- `TestRefreshRefusesIdentitySwap` — a refresh cannot adopt another account.
+- `TestApprovalDecisionReachesServer`, `TestRunApprovalsFailClosedWhenNonInteractive`.
+- `FuzzReadLine`, `FuzzDispatch` — arbitrary bytes never panic the reader loop.
+
+## Residual risks
+
+- Local `0600` protection relies on filesystem ACLs; on Windows only the
+  per-user profile directory isolates accounts. Any process running as the same
+  user can read the profiles directory.
+- The child process receives a live access token in its environment; anything
+  able to inspect that process can read it.
+- Plan usage is metered on the operator's account. `cwl` cannot bound what a
+  native turn costs, and `cwl doctor --live` deliberately sends nothing.
+- URL opening uses the system browser; the callback listener binds loopback
+  only, but port 1455 may be occupied by another local process (the flow then
+  falls back to an ephemeral port).

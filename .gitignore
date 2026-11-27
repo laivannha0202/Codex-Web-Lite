@@ -1,0 +1,43 @@
+# Build output and compiled binaries
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Local scratch space for upstream reference material (kept out of the repo:
+# pins and evidence live in docs/UPSTREAM.md)
+/.refdocs/
+/.refschema/
+
+# Private runtime state must never be committed
+/cwl/
+*.lock
+profiles/
+state.json
+host.json
+
+# Credentials and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+credentials.json
+token*.json
+
+# Go fuzz corpus written during local runs
+**/testdata/fuzz/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
