@@ -66,9 +66,10 @@ Study official outbound tunnel, scoped runtime key, health/readiness and connect
 - https://go.dev/ref/mod
 - https://pkg.go.dev/net/http
 - https://pkg.go.dev/golang.org/x/oauth2
-- https://github.com/modelcontextprotocol/go-sdk
-
-Select a supported Go release and pin the toolchain and module versions after checking compatibility. Record actual `go version`, target GOOS/GOARCH, module provenance and license. Prefer standard library and official SDK; use a maintained OIDC validation library where required.
+- https://github.com/modelcontextprotocol/go-sdk (pinned **v1.8.0**, MIT)
+- Selection: Go 1.25.0 module directive (the SDK's floor), built with go1.27.4.
+  The SDK is the only external module; it supplies server/client, stdio and
+  Streamable HTTP transports, schema inference and validation.
 
 ## F. Oh My Pi (developer only)
 
@@ -88,7 +89,8 @@ Use OMP in current project root. Root `AGENTS.md` and an explicit prompt to read
 | openai/tunnel-client | `393bbd74ff0d4b7eff8b6a6e07eff7177a259d7d` (master) | verify before optional use | — | Not implemented; tunnel stays an external optional tool. |
 | miuuyy/codex-chatgpt-web | `065a478e380c75080d2d304db5db46915a160a92` | MIT | architecture/security/release-validation docs, turn + lifecycle tests | Ideas only (truthful terminal status, bounded state, fail-closed approvals). No code copied, no browser automation. |
 | SIWC OIDC discovery | fetched 2026-11-27: issuer `https://auth.openai.com`, authorize `/api/accounts/authorize`, token `/api/accounts/oauth/token`, revoke `/api/accounts/oauth/revoke`, jwks `/.well-known/jwks.json`, RS256 only | OpenAI terms | discovery document + eight SIWC pages | Endpoints, scopes, PKCE S256, `resource`, dynamic client id, refresh and revoke shapes implemented exactly; ID tokens verified against the published JWKS. |
-| MCP go-sdk | `v1.8.0` | verify | release notes only | **Not used.** MCP stays native to Codex; no extra dependency added. |
+| MCP go-sdk | `v1.8.0` | MIT | `mcp/server.go`, `mcp/tool.go`, `mcp/streamable.go`, examples, `go.mod` | **Primary dependency.** Server, tools (`AddTool` typed handlers), resources/templates, prompts, progress, cancellation and Streamable HTTP handler all used as documented. `go get` raised the module directive to `go 1.25.0`; transitive modules are the SDK's own pinned set. |
+| ChatGPT custom MCP docs | read 2026-11-27: `developers.openai.com/plugins/deploy/connect-chatgpt`, `…/api/docs/guides/custom-mcp-server`, `…/api/docs/guides/secure-mcp-tunnels`, `help.openai.com/en/articles/12584461` | OpenAI docs | endpoint requirements, transports ("SSE and streaming HTTP"), auth modes, `readOnlyHint` semantics, plan entitlement, tunnel limits (120 s request deadline, 600 req/min) | Product contract. Notable: tunnel request deadline is 120 s, which is why `run_command` defaults to 120 s and caps at 600 s only for local clients. |
 
 Unknown or unverified is not a pass. Live account validation is still unproven:
 see `docs/COMPATIBILITY.md` for per-feature status and `docs/PROGRESS.md` for

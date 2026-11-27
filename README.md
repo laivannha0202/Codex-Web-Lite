@@ -1,27 +1,30 @@
-# Codex Web Lite — Go Native Edition
+# Codex Web Lite — MCP native (Go)
 
-CLI Go (`cwl`) chạy trên **Codex app-server chính thức** qua stdio JSON-RPC, dùng
-luồng **Sign in with ChatGPT** đã công bố. Agent engine vẫn là Codex native
-(binary Rust cài riêng); `cwl` chỉ điều khiển, không viết lại harness.
+`cwl` là **MCP tool server cục bộ** do Go viết. ChatGPT là giao diện suy luận và
+viết code; `cwl` chỉ cung cấp công cụ (đọc/ghi tệp, patch, git, build, test) qua
+Model Context Protocol. **Không** có suy luận cục bộ, **không** gọi Codex /
+SIWC / Responses API, **không** cần API key, **không** scrape browser.
 
-Toàn bộ mã mới, test và công cụ phụ trợ là Go, **không có module bên thứ ba**
-(`go.mod` không có `require`). Không Electron, không Bun/Node sidecar, không
-Gemini/Claude, không scrape browser, không vượt quota, không fallback ngầm giữa
-các nhà cung cấp.
+Toàn bộ mã runtime và test là Go. Đúng **một** module bên thứ ba:
+`github.com/modelcontextprotocol/go-sdk` v1.8.0 (SDK chính thức).
 
 ## Trạng thái
 
-Đã build và test trên Windows: `go build`, `go vet`, `go test ./...`, fuzz và
-benchmark đều đạt. **Đăng nhập thật và suy luận thật chưa chạy** — cần sự đồng ý
-rõ ràng của bạn vì nó dùng hạn mức tài khoản. Ma trận chi tiết:
-`docs/COMPATIBILITY.md`; nhật ký lệnh và exit code: `docs/PROGRESS.md`.
+| Hạng mục | Kết quả |
+|---|---|
+| Build / vet / test / race (Windows) | PASS |
+| 18 MCP tools + resources + prompts, probe offline | PASS |
+| HTTP transport: `/healthz`, bearer 401, `initialize` có capability | PASS (smoke cục bộ) |
+| ChatGPT web gọi thật vào server | **BLOCKED** — cần tài khoản đủ điều kiện |
+
+Chi tiết PASS/BLOCKED: `docs/COMPATIBILITY.md`. Nhật ký lệnh: `docs/PROGRESS.md`.
 
 ## Yêu cầu
 
-- Go ≥ 1.24 để build (đã kiểm với Go 1.27.4).
-- Codex CLI chính thức cài riêng (đã kiểm với `codex-cli 0.172.0`).
-- Tài khoản ChatGPT đủ điều kiện cho chế độ chính; `--mode openai-api` là bill
-  riêng và chỉ dùng khi bạn chọn.
+- Go ≥ 1.25 để build (đã kiểm với Go 1.27.4).
+- ChatGPT **web** + tài khoản đủ điều kiện MCP tuỳ biến (xem dưới).
+- Tuỳ chọn: `tunnel-client` chính thức, hoặc một HTTPS endpoint công khai do bạn
+  kiểm soát, để ChatGPT với tới máy cục bộ.
 
 ## Build
 
@@ -32,51 +35,63 @@ go test ./...
 go build -trimpath -o bin/cwl ./cmd/cwl     # Windows: -o bin/cwl.exe
 ```
 
-Chi tiết cài/ghỡ: `docs/INSTALL.md`.
-
 ## Dùng
 
 ```bash
-cwl doctor                 # kiểm tra Go, Codex, state, profile (offline)
-cwl login                  # Sign in with ChatGPT qua loopback callback
-cwl run  --cwd ./repo -- "sửa test đang fail"
-cwl chat --cwd ./repo      # REPL, /exit, /help
-cwl sessions               # chỉ mục thread cục bộ
-cwl resume <local-id>      # tiếp tục thread; từ chối khác account/provider
-cwl models                 # GET /v1/models; fallback catalog của app-server có nhãn
-cwl usage                  # in URL trang usage của ChatGPT (không mở browser)
-cwl usage --open           # mở trang usage trong browser
-cwl logout --yes
-cwl uninstall --yes        # chỉ xoá state do cwl tạo
+cwl mcp-probe --root .            # liệt kê tool + readOnlyHint (offline, không mạng)
+cwl mcp --root . --transport stdio              # client MCP cục bộ
+cwl mcp --root . --transport http --addr 127.0.0.1:8765 \
+        --allow-write --allow-exec              # cho ChatGPT qua tunnel/proxy
 ```
 
-Exit code: `0` xong, `1` lỗi/bị từ chối, `2` sai cú pháp, `130` bị ngắt.
-Chạy không tương tác thì mọi approval bị **từ chối**, không tự duyệt.
-`cwl usage` chỉ in URL; browser chỉ mở khi có `--open`, và mở thất bại là exit 1.
-`usage` từ chối mọi tham số khác.
+Mặc định **chỉ đọc**. `--allow-write` mở `write_file`/`apply_patch`;
+`--allow-exec` mở `run_command`/`run_build`/`run_tests`. Ghi đè tệp chỉ sau khi
+`git apply --check` đạt; lệnh chạy có timeout, output giới hạn, cả cây tiến trình
+bị huỷ khi hết hạn hoặc bị cancel.
 
-State riêng nằm ở `CWL_HOME` (mặc định `<user config dir>/cwl`): profile từng
-tài khoản `0600`, `host.json`, `state.json`, `state.lock`.
+HTTP yêu cầu bearer token: `CWL_MCP_TOKEN`, hoặc token sinh một lần tại
+`$CWL_HOME/mcp-token` (0600). Listener từ chối địa chỉ không-loopback khi không có
+token.
+
+Kết nối ChatGPT: `chatgpt.com/plugins` → **Add custom MCP server** → **Tunnel**
+(hoặc URL HTTPS `/mcp`) → dán token.
+
+## Ranh giới quan trọng
+
+| Việc | Trạng thái |
+|---|---|
+| ChatGPT web → MCP → máy cục bộ | Hỗ trợ chính thức, **qua tunnel/HTTPS công khai**; ChatGPT không kết nối trực tiếp server cục bộ |
+| MCP đầy đủ (đọc + ghi) | Business / Enterprise / Edu |
+| Pro / Plus | Chỉ đọc (read/fetch), theo tài liệu trợ giúp |
+| Free | Không được liệt kê |
+| Suy luận, compaction, subagent của Codex native | **Không** có trong chế độ MCP — ChatGPT đảm nhiệm |
+
+Các lệnh cũ `login`, `chat`, `run`, `sessions`, `resume`, `models`, `usage`,
+`doctor`, `uninstall` vẫn còn trong mã (đường `codex-native`, có suy luận) nhưng
+**không** được `internal/mcpserver` hay `internal/workspace` import — có test
+chặn tái nhập.
 
 ## Tài liệu
 
 | File | Vai trò |
 |---|---|
 | `AGENTS.md` | Quy tắc kỹ thuật Go và bảo mật |
-| `PROJECT_SPEC.md`, `BUILD_PROMPT.md`, `MIGRATION.md` | Đặc tả, prompt build, chuyển từ bản TS |
-| `docs/UPSTREAM.md` | Pin upstream, license, bằng chứng protocol |
-| `docs/COMPATIBILITY.md` | Ma trận tính năng PASS/BLOCKED/NOT SUPPORTED |
-| `docs/SECURITY.md` | Mô hình mối đe doạ và biện pháp |
-| `docs/BENCHMARK.md` | Cách đo và số đo thật |
-| `docs/INSTALL.md` | Cài, nâng cấp, uninstall |
+| `PROJECT_SPEC.md` | Đặc tả 3.0 (MCP-native) |
+| `docs/UPSTREAM.md` | Nguồn chính thức đã đọc, phiên bản SDK |
+| `docs/COMPATIBILITY.md` | Ma trận PASS/BLOCKED/NOT SUPPORTED |
+| `docs/SECURITY.md` | Mô hình mối đe doạ |
+| `docs/BENCHMARK.md` | Cách đo và số đo |
+| `docs/INSTALL.md` | Cài, chạy, gỡ |
 | `docs/PROGRESS.md` | Tiến độ, lệnh đã chạy, blocker |
 
 ## Giới hạn
 
-Sign in with ChatGPT là tích hợp chính thức có điều kiện, khác phiên Web chat.
-Model, hạn mức và tính năng phụ thuộc tài khoản và trạng thái preview. Dự án chưa
-chạy live login/suy luận, chưa chạy `go test -race` hay CI trên Linux/macOS (máy
-này thiếu C toolchain và runner). Tunnel chính thức chưa tích hợp; rate-limit
-API chưa dùng — `cwl usage` chỉ in URL cài đặt; chỉ `--open` mới mở browser.
+- Chưa có phiên ChatGPT thật nào gọi vào server này: cần tài khoản đủ điều kiện và
+  tunnel/endpoint công khai; chưa kiểm chứng quyền lợi Free/Pro/Plus.
+- Không có sandbox cấp OS: path jail + allowlist môi trường + opt-in, nhưng lệnh
+  chạy vẫn cùng quyền người dùng.
+- Linux/macOS mới chỉ cross-build, chưa chạy runtime.
+- Hành vi giao diện ChatGPT (confirmation, progress, tool selection) chưa quan sát
+  được.
 
-License: MIT (`LICENSE`); thành phần bên thứ ba: `THIRD_PARTY_NOTICES.md`.
+License: MIT (`LICENSE`); bên thứ ba: `THIRD_PARTY_NOTICES.md`.

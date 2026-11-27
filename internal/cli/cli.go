@@ -21,7 +21,7 @@ import (
 )
 
 // Version is the reported application version.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Env is the process environment the CLI reads. Tests inject a fake.
 type Env struct {
@@ -50,6 +50,10 @@ func Run(ctx context.Context, env Env, args []string) int {
 	case "version", "--version":
 		fmt.Fprintf(env.Stdout, "cwl %s\n", Version)
 		return 0
+	case "mcp":
+		err = cmdMCP(ctx, env, rest)
+	case "mcp-probe":
+		err = cmdMCPProbe(ctx, env, rest)
 	case "doctor":
 		err = cmdDoctor(ctx, env, rest)
 	case "login":
@@ -93,11 +97,17 @@ type exitError struct{ code int }
 
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
-const usage = `cwl — local GPT coding client on the official Codex app-server
+const usage = `cwl — local MCP coding tool server for ChatGPT
 
 Usage: cwl <command> [flags]
 
-  doctor                 Check Go, Codex, private state and profile (offline)
+  mcp [--root DIR] [--transport stdio|http] [--addr HOST:PORT] [--path /mcp]
+      [--allow-write] [--allow-exec]
+                         Serve the coding tools over MCP (the primary mode)
+  mcp-probe [--root DIR]
+                         List the advertised MCP tools and their hints (offline)
+
+Legacy (codex-native, off by default in the MCP product):
   doctor --live          Same, plus an explicit live diagnostic note
   login [--profile ID] [--mode chatgpt-plan|openai-api]
                          Official Sign in with ChatGPT, or explicit API-key mode
@@ -118,6 +128,9 @@ Usage: cwl <command> [flags]
 
 Environment:
   CWL_HOME      override the private state directory
+  CWL_MCP_TOKEN bearer token for 'mcp --transport http' (else generated once)
+
+Legacy environment (codex-native only):
   CWL_CODEX     path to the official Codex executable
   CWL_OPENAI_API_KEY   API key for --mode openai-api
 

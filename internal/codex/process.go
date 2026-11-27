@@ -70,8 +70,12 @@ func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, 
 			}
 		}()
 	}
+
 	return p, nil
 }
+
+// Done is closed once the child has been reaped.
+func (p *Process) Done() <-chan struct{} { return p.reaped }
 
 // Reader is the framed protocol stream (stdout).
 func (p *Process) Reader() io.Reader { return p.stdout }
