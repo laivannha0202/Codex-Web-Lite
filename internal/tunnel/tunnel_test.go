@@ -1,0 +1,199 @@
+package tunnel
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestBuildKeepsSecretsOutOfArgv(t *testing.T) {
+	tokFile := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tokFile, []byte("Bearer abc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := os.Args[0] // any existing file will do for path resolution
+	cmd, err := Build(Config{
+		TunnelID:  "tunnel_123",
+		APIKey:    "sk-should-not-appear",
+		LocalURL:  "http://127.0.0.1:8765/mcp",
+		TokenFile: tokFile,
+		Bin:       bin,
+	}, tokFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(append([]string{cmd.Path}, cmd.Args...), " ")
+	if strings.Contains(joined, "sk-should-not-appear") {
+		t.Fatalf("api key leaked into argv: %s", joined)
+	}
+	if strings.Contains(joined, "Bearer abc") {
+		t.Fatalf("mcp token leaked into argv: %s", joined)
+	}
+	for _, want := range []string{
+		"run",
+		"--control-plane.tunnel-id=tunnel_123",
+		"--control-plane.api-key=env:CONTROL_PLANE_API_KEY",
+		"--mcp.server-url=http://127.0.0.1:8765/mcp",
+		"--mcp.extra-headers=Authorization: file:" + tokFile,
+		"--mcp.oauth-discovery=disabled",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv missing %q: %s", want, joined)
+		}
+	}
+	if got := strings.Join(cmd.Env, " "); !strings.Contains(got, "CONTROL_PLANE_API_KEY=sk-should-not-appear") {
+		t.Errorf("api key not passed by environment: %s", got)
+	}
+	if red := strings.Join(RedactEnv(cmd.Env), " "); strings.Contains(red, "sk-should-not-appear") {
+		t.Errorf("RedactEnv leaked the key: %s", red)
+	}
+}
+
+func TestBuildRefusesPublicLocalURL(t *testing.T) {
+	_, err := Build(Config{TunnelID: "t", APIKey: "k", LocalURL: "http://10.0.0.5:8765/mcp", TokenFile: "x", Bin: os.Args[0]}, "x")
+	if err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("public local URL accepted: %v", err)
+	}
+}
+
+func TestDoctorArgsReferenceSecrets(t *testing.T) {
+	args := strings.Join(DoctorArgs("tunnel_9"), " ")
+	if !strings.Contains(args, "doctor") || !strings.Contains(args, "--control-plane.tunnel-id=tunnel_9") {
+		t.Fatalf("doctor args: %s", args)
+	}
+	if !strings.Contains(args, "--control-plane.api-key=env:CONTROL_PLANE_API_KEY") {
+		t.Fatalf("doctor must reference the key by env: %s", args)
+	}
+}
+
+// TestSupervisorRestarts proves the supervision loop: the fake client serves
+// health, then exits, and the supervisor starts another.
+func TestSupervisorRestarts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a fake client")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "tunnel-client-fake")
+	if runtime.GOOS == "windows" {
+		fake += ".exe"
+	}
+	src := filepath.Join(dir, "main.go")
+	health := "127.0.0.1:18790"
+	code := `package main
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"time"
+)
+
+func main() {
+	ln, err := net.Listen("tcp", "` + health + `")
+	if err != nil {
+		os.Exit(3)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })}
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	go func() { <-ctx.Done(); srv.Shutdown(context.Background()) }()
+	srv.Serve(ln)
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", fake, src)
+	build.Env = append(os.Environ(), "GO111MODULE=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("cannot build fake client: %v %s", err, out)
+	}
+
+	tokFile, err := WriteTokenFile("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs []string
+	ready := make(chan Status, 8)
+	cfg := Config{
+		TunnelID:  "tunnel_test",
+		APIKey:    "sk-test",
+		LocalURL:  "http://127.0.0.1:8765/mcp",
+		TokenFile: tokFile,
+		Bin:       fake,
+		Health:    "http://" + health,
+		Log:       func(m string) { mu.Lock(); logs = append(logs, m); mu.Unlock() },
+	}
+	sup, err := NewSupervisor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- sup.Run(ctx, func(st Status) {
+			select {
+			case ready <- st:
+			default:
+			}
+		})
+	}()
+
+	select {
+	case st := <-ready:
+		if st.State != "ready" {
+			t.Fatalf("first ready state %q", st.State)
+		}
+	case <-time.After(8 * time.Second):
+		mu.Lock()
+		t.Fatalf("never became ready; logs: %v", logs)
+	}
+	// Wait for one restart: the fake client exits after ~2.5 s.
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if sup.Status().Restarts > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := sup.Status().Restarts; got == 0 {
+		t.Fatalf("no restart observed, status %+v", sup.Status())
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("supervisor did not stop")
+	}
+	if _, err := os.Stat(tokFile); !os.IsNotExist(err) {
+		t.Fatalf("token file survived the run: %v", err)
+	}
+}
+
+// TestCheckUsesHealthEndpoints keeps liveness and readiness separate.
+func TestCheckUsesHealthEndpoints(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ok.Close()
+	s := &Supervisor{health: ok.URL, client: &http.Client{Timeout: time.Second}}
+	s.status.Store(&Status{State: "stopped"})
+	if st := s.Check(context.Background()); st.State != "ready" {
+		t.Fatalf("state = %q", st.State)
+	}
+	s.health = "http://127.0.0.1:1"
+	if st := s.Check(context.Background()); st.State != "stopped" {
+		t.Fatalf("state = %q", st.State)
+	}
+}

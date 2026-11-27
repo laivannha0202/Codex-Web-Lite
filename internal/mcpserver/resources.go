@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,13 +14,6 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/security"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
-
-// Symbol is one Go declaration found by inspectSymbols.
-type Symbol struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
-	Text string `json:"text"`
-}
 
 // Skill is one discovered instruction package.
 type Skill struct {
@@ -85,76 +75,22 @@ func registerResources(s *mcp.Server, b *bindings) {
 	})
 }
 
-// declRe matches one Go declaration at column zero.
-var declRe = regexp.MustCompile(`^(?:func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)|type\s+([A-Za-z_]\w*)|(const|var)\s+([A-Za-z_]\w*))`)
-
-// inspectSymbols lists Go declarations under path without type checking.
-func inspectSymbols(w *workspace.Workspace, path string, max int) ([]Symbol, error) {
-	if max <= 0 || max > 2000 {
-		max = 200
-	}
-	full, err := w.Resolve(path)
-	if err != nil {
-		return nil, err
-	}
-	var out []Symbol
-	scan := func(p string) bool {
-		f, err := os.Open(p)
-		if err != nil {
-			return false
-		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-		for i := 1; sc.Scan(); i++ {
-			line := sc.Text()
-			if declRe.MatchString(line) {
-				rel, _ := filepath.Rel(w.Root, p)
-				out = append(out, Symbol{Path: filepath.ToSlash(rel), Line: i, Text: strings.TrimRight(line, " \t")})
-				if len(out) >= max {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if fi, err := os.Stat(full); err == nil && !fi.IsDir() {
-		scan(full)
-		return out, nil
-	}
-	err = filepath.WalkDir(full, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != full && w.SkipDir(d.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), ".go") && !strings.HasSuffix(d.Name(), "_test.go") && scan(p) {
-			return fs.SkipAll
-		}
-		return nil
-	})
-	if errors.Is(err, fs.SkipAll) {
-		err = nil
-	}
-	return out, err
-}
-
 var instructionNames = []string{"AGENTS.md", "CLAUDE.md", ".cursorrules", "CONTRIBUTING.md", "README.md"}
 
 // readInstructions concatenates the instruction files found at path.
 func readInstructions(w *workspace.Workspace, path string) (string, error) {
-	dir, err := w.Resolve(path)
+	dir, err := w.Relative(path)
 	if err != nil {
 		return "", err
 	}
 	var sb strings.Builder
 	seen := 0
 	for _, name := range instructionNames {
-		res, err := w.ReadFile(filepath.Join(dir, name), 1, 400)
+		rel := name
+		if dir != "." {
+			rel = dir + "/" + name
+		}
+		res, err := w.ReadFile(rel, 1, 400)
 		if err != nil {
 			continue
 		}
@@ -162,7 +98,7 @@ func readInstructions(w *workspace.Workspace, path string) (string, error) {
 		seen++
 	}
 	if seen == 0 {
-		return "no instruction files found (AGENTS.md, CLAUDE.md, .cursorrules, CONTRIBUTING.md, README.md)", nil
+		return "no instruction files found (" + strings.Join(instructionNames, ", ") + ")", nil
 	}
 	return sb.String(), nil
 }
@@ -170,26 +106,27 @@ func readInstructions(w *workspace.Workspace, path string) (string, error) {
 // discoverSkills finds SKILL.md packages in the usual locations.
 func discoverSkills(w *workspace.Workspace) []Skill {
 	var out []Skill
-	for _, root := range []string{".", "skills", ".claude/skills", ".codex/skills", ".github/skills"} {
-		dir, err := w.Resolve(root)
+	for _, dir := range []string{".", "skills", ".claude/skills", ".codex/skills", ".github/skills"} {
+		clean, err := w.Relative(dir)
 		if err != nil {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
+		entries, err := w.List(clean, 1)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if !e.Dir {
 				continue
 			}
-			md := filepath.Join(dir, e.Name(), "SKILL.md")
-			f, err := os.Open(md)
+			base := strings.TrimSuffix(e.Path, "/")
+			md := base + "/SKILL.md"
+			res, err := w.ReadFile(md, 1, 40)
 			if err != nil {
 				continue
 			}
 			desc := ""
-			sc := bufio.NewScanner(f)
+			sc := bufio.NewScanner(strings.NewReader(res.Text))
 			for sc.Scan() {
 				line := strings.TrimSpace(sc.Text())
 				if line == "" || line == "---" || strings.HasPrefix(line, "#") {
@@ -198,9 +135,7 @@ func discoverSkills(w *workspace.Workspace) []Skill {
 				desc = line
 				break
 			}
-			f.Close()
-			rel, _ := filepath.Rel(w.Root, md)
-			out = append(out, Skill{Name: e.Name(), Description: truncate(desc, 200), Path: filepath.ToSlash(rel)})
+			out = append(out, Skill{Name: filepath.Base(base), Description: truncate(desc, 200), Path: md})
 		}
 	}
 	return out

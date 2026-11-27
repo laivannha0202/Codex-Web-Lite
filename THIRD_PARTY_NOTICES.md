@@ -15,8 +15,7 @@ It runs, but does not vendor or modify, the following external software:
 
 | Component | Role | License |
 |---|---|---|
-| OpenAI Codex CLI / app-server | Legacy `codex-native` mode only; installed separately by the operator. Not used by `cwl mcp`. | Apache-2.0 (https://github.com/openai/codex) |
-| OpenAI Secure MCP Tunnel / `tunnel-client` | Optional external transport that forwards ChatGPT's MCP traffic to the loopback listener. Not bundled. | OpenAI terms (https://github.com/openai/tunnel-client) |
+| OpenAI Secure MCP Tunnel / `tunnel-client` | Optional external transport `cwl tunnel` supervises; it forwards ChatGPT's MCP traffic to the loopback listener. Not bundled, not vendored, not linked. | Apache-2.0 (https://github.com/openai/tunnel-client) |
 | ChatGPT web / custom MCP plugins | The model host the product targets. | OpenAI terms (https://openai.com/policies/terms-of-use/) |
 
 Protocol shapes used here come from the MCP specification via the SDK and from

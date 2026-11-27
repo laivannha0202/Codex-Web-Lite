@@ -1,0 +1,455 @@
+// Package tunnel supervises the official OpenAI Secure MCP Tunnel client.
+//
+// It does not implement the tunnel protocol. It locates the official binary,
+// builds an argument vector that keeps every credential out of argv and out of
+// logs, runs `doctor` diagnostics, marks readiness from the client's own
+// /readyz, restarts a dead client with bounded backoff, and shuts the group
+// down with the workspace on SIGINT.
+package tunnel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
+	"github.com/laivannha0202/codex-web-lite/internal/security"
+)
+
+// Env names the operator provides. Values are passed through the child
+// environment, never through argv: a tunnel API key must not be readable in
+// another user's process list.
+const (
+	EnvBinary  = "CWL_TUNNEL_CLIENT"
+	EnvTunnel  = "CWL_TUNNEL_ID"
+	EnvAPIKey  = "CONTROL_PLANE_API_KEY"
+	envTunnelD = "CONTROL_PLANE_TUNNEL_ID"
+)
+
+// Config is one supervised run.
+type Config struct {
+	// TunnelID and APIKey are the tunnel identity. Read from the environment
+	// when the fields are empty.
+	TunnelID string
+	APIKey   string
+	// LocalURL is the loopback MCP endpoint the client forwards to.
+	LocalURL string
+	// TokenFile holds the bearer token the local listener requires. It reaches
+	// the client through a `file:` reference, never argv.
+	TokenFile string
+	Bin       string // explicit binary path; empty means Discover()
+	Health    string // client health base URL, default http://127.0.0.1:8790
+	Log       func(string)
+	// ReadyDelay is how long the client may take to report readiness before
+	// the supervisor reports it as slow (not fatal).
+	ReadyDelay time.Duration
+}
+
+// Command is a resolved invocation: argv plus the environment overlay it needs.
+type Command struct {
+	Path string
+	Args []string
+	Env  []string
+}
+
+// Discover locates the official tunnel-client binary: explicit flag, the
+// environment, PATH, then the well-known install locations.
+func Discover(explicit string) (string, error) {
+	candidates := []string{}
+	if explicit != "" {
+		candidates = append(candidates, explicit)
+	}
+	if p := os.Getenv(EnvBinary); p != "" {
+		candidates = append(candidates, p)
+	}
+	if p, err := exec.LookPath(binaryName()); err == nil {
+		candidates = append(candidates, p)
+	}
+	candidates = append(candidates, knownLocations()...)
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("tunnel-client not found: install the official client (https://github.com/openai/tunnel-client/releases) or pass --tunnel-client PATH")
+}
+
+func binaryName() string {
+	if runtime.GOOS == "windows" {
+		return "tunnel-client.exe"
+	}
+	return "tunnel-client"
+}
+
+func knownLocations() []string {
+	home, _ := os.UserHomeDir()
+	switch runtime.GOOS {
+	case "windows":
+		var out []string
+		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+			out = append(out, v+`\Programs\tunnel-client\`+binaryName(), v+`\tunnel-client\`+binaryName())
+		}
+		if home != "" {
+			out = append(out, home+`\bin\`+binaryName(), home+`\go\bin\`+binaryName())
+		}
+		return out
+	case "darwin":
+		return []string{"/opt/homebrew/bin/" + binaryName(), "/usr/local/bin/" + binaryName()}
+	default:
+		if home == "" {
+			return []string{"/usr/local/bin/" + binaryName()}
+		}
+		return []string{home + "/.local/bin/" + binaryName(), "/usr/local/bin/" + binaryName()}
+	}
+}
+
+// Build returns the argument vector for `tunnel-client run`. The MCP bearer
+// token is referenced by file so it stays out of argv and out of `ps`.
+func Build(cfg Config, tokenFile string) (Command, error) {
+	tunnelID := firstNonEmpty(cfg.TunnelID, os.Getenv(EnvTunnel), os.Getenv(envTunnelD))
+	if tunnelID == "" {
+		return Command{}, errors.New("tunnel: no tunnel id (pass --tunnel-id or set " + EnvTunnel + ")")
+	}
+	apiKey := firstNonEmpty(cfg.APIKey, os.Getenv(EnvAPIKey))
+	if apiKey == "" {
+		return Command{}, errors.New("tunnel: no runtime API key (set " + EnvAPIKey + " in the environment)")
+	}
+	if cfg.LocalURL == "" {
+		return Command{}, errors.New("tunnel: a local MCP URL is required")
+	}
+	u, err := url.Parse(cfg.LocalURL)
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return Command{}, fmt.Errorf("tunnel: local URL %q must be http on loopback", cfg.LocalURL)
+	}
+	if host, _, _ := net.SplitHostPort(u.Host); !isLoopbackHost(host) {
+		return Command{}, fmt.Errorf("tunnel: local URL %q must point at loopback", cfg.LocalURL)
+	}
+	if tokenFile == "" {
+		return Command{}, errors.New("tunnel: a token file is required for the local bearer token")
+	}
+	health := cfg.Health
+	if health == "" {
+		health = "http://127.0.0.1:8790"
+	}
+	bin, err := Discover(cfg.Bin)
+	if err != nil {
+		return Command{}, err
+	}
+	args := []string{
+		"run",
+		"--control-plane.tunnel-id=" + tunnelID,
+		// The key is read from the child environment by name, never placed on
+		// the command line.
+		"--control-plane.api-key=env:" + EnvAPIKey,
+		"--mcp.server-url=" + cfg.LocalURL,
+		// `file:` must be the whole header value, so the file holds the full
+		// "Bearer <token>" line and never appears in argv.
+		"--mcp.extra-headers=Authorization: file:" + tokenFile,
+		"--mcp.discovery-extra-headers=Authorization: file:" + tokenFile,
+		// Our listener serves a static credential, so OAuth discovery is off.
+		"--mcp.oauth-discovery=disabled",
+		"--mcp.startup-wait-timeout=30s",
+		"--health.listen-addr=" + strings.TrimPrefix(health, "http://"),
+	}
+	return Command{Path: bin, Args: args, Env: []string{EnvAPIKey + "=" + apiKey}}, nil
+}
+
+// DoctorArgs is `tunnel-client doctor` with the same secret handling: the key
+// and the tunnel id are named by reference, never spelled out.
+func DoctorArgs(tunnelID string) []string {
+	return []string{
+		"doctor", "--explain",
+		"--control-plane.tunnel-id=" + tunnelID,
+		"--control-plane.api-key=env:" + EnvAPIKey,
+	}
+}
+
+// Doctor runs the client's own diagnostics and returns its output with any
+// credential value redacted.
+func (s *Supervisor) Doctor(ctx context.Context) (string, error) {
+	args := DoctorArgs(firstNonEmpty(s.cfg.TunnelID, os.Getenv(EnvTunnel), os.Getenv(envTunnelD)))
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	p, err := proc.Start(cctx, s.cmd.Path, "", args, append(proc.ChildEnv(), s.cmd.Env...))
+	if err != nil {
+		return "", err
+	}
+	<-p.Done()
+	_ = p.Stop(time.Second)
+	return strings.TrimSpace(security.Redact(p.StderrTail())), nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// isLoopbackHost reports whether host names this machine only.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// WriteTokenFile writes the MCP bearer token to a private file the tunnel
+// client reads with `file:` references. It is removed when the run ends.
+func WriteTokenFile(token string) (string, error) {
+	f, err := os.CreateTemp("", "cwl-mcp-token-*")
+	if err != nil {
+		return "", fmt.Errorf("tunnel: token file: %w", err)
+	}
+	name := f.Name()
+	if runtime.GOOS != "windows" {
+		_ = f.Chmod(0o600)
+	}
+	if _, err := f.WriteString("Bearer " + token + "\n"); err != nil {
+		f.Close()
+		os.Remove(name)
+		return "", fmt.Errorf("tunnel: token file: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// Status is the supervisor's observation of the client.
+type Status struct {
+	State     string `json:"state"` // stopped | starting | ready | degraded
+	HealthOK  bool   `json:"health_ok"`
+	ReadyOK   bool   `json:"ready_ok"`
+	HTTPCode  int    `json:"http_code,omitempty"`
+	Restarts  int    `json:"restarts"`
+	PID       int    `json:"pid,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+}
+
+// Supervisor runs one tunnel client and keeps it up while ctx lives.
+type Supervisor struct {
+	cfg     Config
+	cmd     Command
+	health  string
+	client  *http.Client
+	log     func(string)
+	restart atomic.Int32
+	status  atomic.Pointer[Status]
+	mu      sync.Mutex
+	proc    *proc.Process
+}
+
+// NewSupervisor resolves the binary and argument vector without starting it.
+func NewSupervisor(cfg Config) (*Supervisor, error) {
+	cmd, err := Build(cfg, cfg.TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	health := cfg.Health
+	if health == "" {
+		health = "http://127.0.0.1:8790"
+	}
+	logf := cfg.Log
+	if logf == nil {
+		logf = func(string) {}
+	}
+	s := &Supervisor{
+		cfg: cfg, cmd: cmd, health: health, log: logf,
+		client: &http.Client{Timeout: 3 * time.Second},
+	}
+	s.status.Store(&Status{State: "stopped"})
+	return s, nil
+}
+
+// Command is the resolved invocation, for `--print-command` diagnostics.
+func (s *Supervisor) Command() Command { return s.cmd }
+
+// Status is the latest observation.
+func (s *Supervisor) Status() Status { return *s.status.Load() }
+
+// Check probes the client's health endpoints. Health and readiness are separate
+// on purpose: `/healthz` is liveness, `/readyz` is "polling the control plane".
+func (s *Supervisor) Check(ctx context.Context) Status {
+	st := Status{CheckedAt: time.Now().UTC().Format(time.RFC3339), Restarts: int(s.restart.Load())}
+	s.mu.Lock()
+	if s.proc != nil {
+		st.PID = s.proc.Cmd.Process.Pid
+	}
+	s.mu.Unlock()
+	st.HealthOK, st.HTTPCode = s.probe(ctx, "/healthz")
+	st.ReadyOK, _ = s.probe(ctx, "/readyz")
+	switch {
+	case st.HealthOK && st.ReadyOK:
+		st.State = "ready"
+	case st.HealthOK:
+		st.State = "starting"
+	case st.PID != 0:
+		st.State = "degraded"
+		st.Detail = "process is running but its health endpoint does not answer"
+	default:
+		st.State = "stopped"
+	}
+	if st.State != "ready" && st.Restarts > 0 {
+		st.Detail = fmt.Sprintf("%d restarts; last exit reported via logs", st.Restarts)
+	}
+	s.status.Store(&st)
+	return st
+}
+
+func (s *Supervisor) probe(ctx context.Context, pathname string) (bool, int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.health+pathname, nil)
+	if err != nil {
+		return false, 0
+	}
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false, 0
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusOK, res.StatusCode
+}
+
+// Run starts the client and restarts it after an unexpected exit, with capped
+// exponential backoff, until ctx is cancelled. Context cancellation stops the
+// client gracefully and returns nil.
+func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
+	if s.cfg.TokenFile != "" {
+		defer os.Remove(s.cfg.TokenFile)
+	}
+	backoff := time.Second
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		p, err := proc.Start(ctx, s.cmd.Path, "", s.cmd.Args, append(proc.ChildEnv(), s.cmd.Env...))
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.proc = p
+		s.mu.Unlock()
+		s.log(fmt.Sprintf("tunnel-client started (pid %d), health %s", p.Cmd.Process.Pid, s.health))
+		watchDone := make(chan struct{})
+		go s.watch(ctx, ready, watchDone)
+		select {
+		case <-p.Done():
+		case <-ctx.Done():
+			_ = p.Stop(5 * time.Second)
+		}
+		close(watchDone)
+		_ = p.Stop(5 * time.Second)
+		s.mu.Lock()
+		s.proc = nil
+		s.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		tail := strings.TrimSpace(security.Redact(p.StderrTail()))
+		if tail != "" {
+			s.log("tunnel-client exited: " + lastLine(tail))
+		}
+		if attempt >= 20 {
+			return fmt.Errorf("tunnel: client keeps exiting; last output: %s", lastLine(tail))
+		}
+		s.restart.Add(1)
+		s.status.Store(&Status{State: "degraded", Detail: "client exited; restarting in " + backoff.String(), Restarts: int(s.restart.Load())})
+		s.log(fmt.Sprintf("tunnel-client restarting in %s", backoff))
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return nil
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// watch polls readiness until the client is ready, the run ends, or the client
+// stays unhealthy past ReadyDelay (reported, not fatal: a tunnel starts polling
+// only after its own startup probe).
+func (s *Supervisor) watch(ctx context.Context, ready func(Status), done <-chan struct{}) {
+	delay := s.cfg.ReadyDelay
+	if delay <= 0 {
+		delay = 30 * time.Second
+	}
+	deadline := time.Now().Add(delay)
+	readyOnce := sync.Once{}
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		st := s.Check(ctx)
+		switch st.State {
+		case "ready":
+			readyOnce.Do(func() {
+				s.log("tunnel ready: control-plane polling confirmed by /readyz")
+				if ready != nil {
+					ready(st)
+				}
+			})
+		case "degraded":
+			if time.Now().After(deadline) {
+				s.log("tunnel not ready: " + st.Detail)
+				deadline = time.Now().Add(delay)
+			}
+		}
+	}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if len(line) > 300 {
+		line = line[:300] + "…"
+	}
+	return line
+}
+
+// envKeys are the credential-bearing variable names this package reads.
+var envKeys = []string{EnvAPIKey, EnvTunnel, envTunnelD}
+
+// RedactEnv removes credential values from a slice of KEY=VALUE pairs, for
+// diagnostic printing.
+func RedactEnv(env []string) []string {
+	out := slices.Clone(env)
+	for i, kv := range out {
+		for _, k := range envKeys {
+			if strings.HasPrefix(kv, k+"=") {
+				out[i] = k + "=[REDACTED]"
+			}
+		}
+	}
+	return out
+}

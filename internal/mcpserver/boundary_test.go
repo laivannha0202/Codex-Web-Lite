@@ -1,54 +1,70 @@
 package mcpserver
 
 import (
-	"go/parser"
-	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
-// TestMCPPathHasNoInferenceOrCredentials guards the product boundary: the MCP
-// runtime must not reach the token or app-server packages, and must not name an
-// inference endpoint. A regression here would silently reintroduce inference.
-func TestMCPPathHasNoInferenceOrCredentials(t *testing.T) {
-	banned := []string{
-		"github.com/laivannha0202/codex-web-lite/internal/auth",
-		"github.com/laivannha0202/codex-web-lite/internal/session",
+// TestProductPathHasNoInferenceOrCredentials guards the product boundary: no
+// package reachable from the binary may reach an inference endpoint, a ChatGPT
+// plan credential, or the retired Codex app-server code.
+func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
+	bannedImports := []string{
+		"internal/auth",
+		"internal/session",
+		"internal/rpc",
+		"internal/codex",
+		"internal/cli/chat",
 	}
-	dirs := []string{".", "../workspace"}
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
+	bannedText := []string{
+		"chatgpt.com/backend-api",
+		"chat/completions",
+		"responses.create",
+		"originator=codex_cli",
+	}
+
+	root := filepath.Join("..", "..")
+	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	cmd := exec.Command(goBin, "list", "-deps", "./cmd/cwl")
+	cmd.Dir = root
+	cmd.Env = proc.ChildEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Skipf("go list unavailable: %v", err)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		if !strings.HasPrefix(dep, "github.com/laivannha0202/codex-web-lite/") {
+			continue
+		}
+		for _, b := range bannedImports {
+			if strings.HasSuffix(dep, b) {
+				t.Errorf("cmd/cwl depends on %s: the MCP runtime must not hold inference or token code", dep)
+			}
+		}
+	}
+
+	for _, dir := range []string{"internal/mcpserver", "internal/workspace", "internal/tunnel", "internal/proc", "cmd/cwl"} {
+		entries, err := os.ReadDir(filepath.Join(root, dir))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			name := e.Name()
-			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || e.Name() == "boundary_test.go" {
+				continue // this file carries the needles themselves
 			}
-			path := filepath.Join(dir, name)
-			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
-			if err != nil {
-				t.Fatalf("%s: %v", path, err)
-			}
-			for _, imp := range f.Imports {
-				p, _ := strconv.Unquote(imp.Path.Value)
-				for _, b := range banned {
-					if p == b {
-						t.Errorf("%s imports %s: the MCP path must not hold inference or token code", path, b)
-					}
-				}
-			}
-			body, err := os.ReadFile(path)
+			body, err := os.ReadFile(filepath.Join(root, dir, e.Name()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, needle := range []string{"api.openai.com", "chatgpt.com/backend-api", "responses.create"} {
+			for _, needle := range bannedText {
 				if strings.Contains(string(body), needle) {
-					t.Errorf("%s mentions %q: no inference endpoint belongs in the MCP path", path, needle)
+					t.Errorf("%s/%s mentions %q: no inference endpoint belongs in the MCP path", dir, e.Name(), needle)
 				}
 			}
 		}

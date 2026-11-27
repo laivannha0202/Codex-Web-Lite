@@ -19,7 +19,7 @@ This is a starting index, not a full audit. Before coding, Oh My Pi must inspect
 | `tests/server-lifecycle.test.ts`, `tests/bridge-platform.test.ts`, `tests/zero-risk-mcp-lifecycle.test.ts` | Negative tests, stream lifecycle, isolation, honest platform validation |
 | `launcher/`, `src/adapters/chatgpt-web/browser-worker.ts` | Understand what overhead is removed; do not port browser automation |
 
-Reference modes: browser-only, full MCP harness, manual Zero Risk. Our official native SIWC route is a different transport, so do not claim identical model availability or copy the reference's model labels/context budgets. Its manual MCP mode is only a design reference for the optional Web mode.
+Reference modes: browser-only, full MCP harness, manual Zero Risk. Only its manual MCP mode is relevant now, as a design reference for tool ownership and fail-closed behaviour; its model labels, context budgets and browser automation are not used.
 
 ## B. Official Codex
 
@@ -84,11 +84,10 @@ Use OMP in current project root. Root `AGENTS.md` and an explicit prompt to read
 
 | Source | Exact pin | License | Paths examined | Decision / evidence |
 |---|---|---|---|---|
-| Codex CLI (installed) | `codex-cli 0.172.0` from the npm global install of `@openai/codex-win32-x64` | Apache-2.0 | `codex app-server generate-json-schema` output (39 files + 1 merged schema) | Protocol names, approval enums and stream events taken from the generated schema, not from examples. `cwl doctor` reports the version. |
-| openai/codex | `afe555b9d3e95b4f58b247212565070f1555bc5d` | Apache-2.0 | app-server protocol, SIWC app-server page | Reference only; nothing vendored, no config file written. |
-| openai/tunnel-client | `393bbd74ff0d4b7eff8b6a6e07eff7177a259d7d` (master) | verify before optional use | — | Not implemented; tunnel stays an external optional tool. |
+| openai/codex | `afe555b9d3e95b4f58b247212565070f1555bc5d` | Apache-2.0 | app-server protocol, SIWC app-server page | Retired from the product: the SIWC/inference code is archived on the local branch `legacy/siwc-inference` (`20fd67d`). No inference path survives in `main`. |
+| openai/tunnel-client | `393bbd74ff0d4b7eff8b6a6e07eff7177a259d7d` (master) | Apache-2.0 | `cmd/tunnel-client` flag definitions, `pkg/runtimeconfig/config.go` (`resolveHeaderValue` for `file:`, `buildExtraHeaders`/`parseHeader` for `Key: Value`), `doctor` flags, `/healthz` + `/readyz` handlers | The protocol is **not** reimplemented: `internal/tunnel` builds the documented argv, references the key as `env:CONTROL_PLANE_API_KEY` and the bearer token as `Authorization: file:<tmp>`, disables OAuth discovery, and reads readiness from the client's own endpoints. |
 | miuuyy/codex-chatgpt-web | `065a478e380c75080d2d304db5db46915a160a92` | MIT | architecture/security/release-validation docs, turn + lifecycle tests | Ideas only (truthful terminal status, bounded state, fail-closed approvals). No code copied, no browser automation. |
-| SIWC OIDC discovery | fetched 2026-11-27: issuer `https://auth.openai.com`, authorize `/api/accounts/authorize`, token `/api/accounts/oauth/token`, revoke `/api/accounts/oauth/revoke`, jwks `/.well-known/jwks.json`, RS256 only | OpenAI terms | discovery document + eight SIWC pages | Endpoints, scopes, PKCE S256, `resource`, dynamic client id, refresh and revoke shapes implemented exactly; ID tokens verified against the published JWKS. |
+| SIWC OIDC discovery | fetched 2026-11-27 | OpenAI terms | discovery document + eight SIWC pages | Archived with the legacy path; **nothing** in `main` performs SIWC or holds a plan credential. |
 | MCP go-sdk | `v1.8.0` | MIT | `mcp/server.go`, `mcp/tool.go`, `mcp/streamable.go`, examples, `go.mod` | **Primary dependency.** Server, tools (`AddTool` typed handlers), resources/templates, prompts, progress, cancellation and Streamable HTTP handler all used as documented. `go get` raised the module directive to `go 1.25.0`; transitive modules are the SDK's own pinned set. |
 | ChatGPT custom MCP docs | read 2026-11-27: `developers.openai.com/plugins/deploy/connect-chatgpt`, `…/api/docs/guides/custom-mcp-server`, `…/api/docs/guides/secure-mcp-tunnels`, `help.openai.com/en/articles/12584461` | OpenAI docs | endpoint requirements, transports ("SSE and streaming HTTP"), auth modes, `readOnlyHint` semantics, plan entitlement, tunnel limits (120 s request deadline, 600 req/min) | Product contract. Notable: tunnel request deadline is 120 s, which is why `run_command` defaults to 120 s and caps at 600 s only for local clients. |
 

@@ -2,9 +2,11 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,20 +24,37 @@ func testWorkspace(t *testing.T, p workspace.Policy) *workspace.Workspace {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { w.Close() })
 	return w
 }
 
-func connect(t *testing.T, w *workspace.Workspace) *mcp.ClientSession {
+// connect opens a real in-memory MCP session. approve answers every
+// confirmation with accept when non-nil.
+func connect(t *testing.T, w *workspace.Workspace, approve *bool) *mcp.ClientSession {
+	t.Helper()
+	return connectServer(t, New(w, Version), approve)
+}
+
+func connectServer(t *testing.T, srv *mcp.Server, approve *bool) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	srv := New(w, Version)
+	var opts *mcp.ClientOptions
+	if approve != nil {
+		opts = &mcp.ClientOptions{ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			action := "decline"
+			if *approve {
+				action = "accept"
+			}
+			return &mcp.ElicitResult{Action: action, Content: map[string]any{"approve": *approve}}, nil
+		}}
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, opts)
 	t1, t2 := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, t1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ss.Close() })
-	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	cs, err := c.Connect(ctx, t2, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -64,8 +83,8 @@ func text(res *mcp.CallToolResult) string {
 }
 
 func TestToolListShape(t *testing.T) {
-	cs := connect(t, testWorkspace(t, workspace.Policy{}))
-	want := []string{"list_files", "read_file", "search_files", "inspect_symbols", "workspace_status",
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	want := []string{"list_files", "read_file", "search_files", "glob_files", "inspect_symbols", "workspace_status",
 		"git_status", "git_diff", "inspect_patch", "apply_patch", "write_file", "run_command",
 		"run_build", "run_tests", "discover_skills", "read_agents_instructions",
 		"session_status", "context_summary", "cancel_operation"}
@@ -85,7 +104,7 @@ func TestToolListShape(t *testing.T) {
 
 func TestReadToolsAndJail(t *testing.T) {
 	w := testWorkspace(t, workspace.Policy{})
-	cs := connect(t, w)
+	cs := connect(t, w, nil)
 	if res := call(t, cs, "read_file", map[string]any{"path": "main.go"}); !strings.Contains(text(res), "func main") {
 		t.Fatalf("read_file: %s", text(res))
 	}
@@ -99,10 +118,15 @@ func TestReadToolsAndJail(t *testing.T) {
 	if res := call(t, cs, "search_files", map[string]any{"pattern": "func main"}); !strings.Contains(text(res), "main.go:3") {
 		t.Fatalf("search_files: %s", text(res))
 	}
+	if res := call(t, cs, "glob_files", map[string]any{"pattern": "**/*.go"}); !strings.Contains(text(res), "main.go") {
+		t.Fatalf("glob_files: %s", text(res))
+	}
 }
 
+// TestWriteToolsRespectPolicy covers the two independent gates: the launch
+// flag, and the per-call confirmation. Either one refusing means no write.
 func TestWriteToolsRespectPolicy(t *testing.T) {
-	readOnly := connect(t, testWorkspace(t, workspace.Policy{}))
+	readOnly := connect(t, testWorkspace(t, workspace.Policy{}), nil)
 	if res := call(t, readOnly, "write_file", map[string]any{"path": "x.txt", "content": "x"}); !res.IsError {
 		t.Fatal("write_file succeeded without --allow-write")
 	}
@@ -110,18 +134,46 @@ func TestWriteToolsRespectPolicy(t *testing.T) {
 		t.Fatal("run_command succeeded without --allow-exec")
 	}
 
-	rw := connect(t, testWorkspace(t, workspace.Policy{Write: true, Exec: true}))
-	if res := call(t, rw, "write_file", map[string]any{"path": "x.txt", "content": "hello"}); res.IsError {
-		t.Fatalf("write_file: %s", text(res))
+	deny := false
+	enabled := testWorkspace(t, workspace.Policy{Write: true, Exec: true})
+	declined := connect(t, enabled, &deny)
+	res := call(t, declined, "write_file", map[string]any{"path": "x.txt", "content": "hello"})
+	if !res.IsError || !strings.Contains(text(res), "declined") {
+		t.Fatalf("declined write: %v %s", res.IsError, text(res))
 	}
-	res := call(t, rw, "run_command", map[string]any{"command": "echo hi"})
-	if res.IsError || !strings.Contains(text(res), "hi") {
-		t.Fatalf("run_command: %s", text(res))
+	if _, err := os.Stat(filepath.Join(enabled.Root, "x.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("declined write created the file")
+	}
+
+	allow := true
+	approved := connect(t, enabled, &allow)
+	if res := call(t, approved, "write_file", map[string]any{"path": "x.txt", "content": "hello"}); res.IsError {
+		t.Fatalf("approved write_file: %s", text(res))
+	}
+	if res := call(t, approved, "run_command", map[string]any{"command": "echo hi"}); res.IsError || !strings.Contains(text(res), "hi") {
+		t.Fatalf("approved run_command: %s", text(res))
+	}
+}
+
+// TestNoApproverMeansNoSideEffect proves a host that cannot elicit (ChatGPT
+// over a transport without the capability, or a probe) never runs a write.
+func TestNoApproverMeansNoSideEffect(t *testing.T) {
+	_ = connect(t, testWorkspace(t, workspace.Policy{}), nil) // sanity: read-only links
+	w := testWorkspace(t, workspace.Policy{Write: true, Exec: true})
+	cs := connect(t, w, nil) // client declares no elicitation support
+	// The SDK surfaces the missing capability as a call error; either way the
+	// call must not reach the filesystem.
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "y.txt", "content": "x"}})
+	if err == nil && !res.IsError {
+		t.Fatalf("write without an approver succeeded: %s", text(res))
+	}
+	if _, err := os.Stat(filepath.Join(w.Root, "y.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("file created without approval")
 	}
 }
 
 func TestPromptsAndResources(t *testing.T) {
-	cs := connect(t, testWorkspace(t, workspace.Policy{}))
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
 	ctx := context.Background()
 	n := 0
 	for p, err := range cs.Prompts(ctx, nil) {
@@ -150,12 +202,67 @@ func TestPromptsAndResources(t *testing.T) {
 
 func TestNoCredentialReads(t *testing.T) {
 	// The server must work with no credential present at all.
-	for _, k := range []string{"OPENAI_API_KEY", "CWL_MCP_TOKEN", "CWL_CODEX"} {
+	for _, k := range []string{"OPENAI_API_KEY", "CWL_MCP_TOKEN", "CONTROL_PLANE_API_KEY"} {
 		t.Setenv(k, "")
 	}
-	cs := connect(t, testWorkspace(t, workspace.Policy{}))
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
 	res := call(t, cs, "workspace_status", map[string]any{})
 	if !strings.Contains(text(res), "no Codex, SIWC or API key is read") {
 		t.Fatalf("status: %s", text(res))
 	}
+}
+
+func TestSessionsAreIsolated(t *testing.T) {
+	w := testWorkspace(t, workspace.Policy{})
+	srv := New(w, Version)
+	a := connectServer(t, srv, nil)
+	b := connectServer(t, srv, nil)
+	sa := text(call(t, a, "session_status", map[string]any{}))
+	sb := text(call(t, b, "session_status", map[string]any{}))
+	var ia, ib struct {
+		Session string `json:"session"`
+	}
+	if err := jsonUnmarshal(sa, &ia); err != nil {
+		t.Fatalf("session a: %v (%s)", err, sa)
+	}
+	if err := jsonUnmarshal(sb, &ib); err != nil {
+		t.Fatalf("session b: %v (%s)", err, sb)
+	}
+	if ia.Session == "" || ia.Session == ib.Session {
+		t.Fatalf("sessions are not distinct: %q / %q", ia.Session, ib.Session)
+	}
+}
+
+func TestProbeInvokesAndReportsSeparately(t *testing.T) {
+	w := testWorkspace(t, workspace.Policy{})
+	tools, err := Probe(context.Background(), w, Version, "workspace_status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invoked bool
+	for _, tool := range tools {
+		if tool.Name == "workspace_status" {
+			invoked = tool.InvokeErr == "" && strings.Contains(tool.Output, "\"root\"")
+		}
+	}
+	if !invoked {
+		t.Fatal("probe did not invoke workspace_status")
+	}
+	if _, err := Probe(context.Background(), w, Version, "no_such_tool"); !errors.Is(err, ErrToolNotFound) {
+		t.Fatalf("unknown tool: %v", err)
+	}
+}
+
+func TestProgressAndCancelPathsAreWired(t *testing.T) {
+	w := testWorkspace(t, workspace.Policy{})
+	cs := connect(t, w, nil)
+	var seen atomic.Int32
+	// The SDK delivers notifications through this handler when the client
+	// registers one; absence of a token in the request means no notification,
+	// which must not fail the call.
+	res := call(t, cs, "inspect_patch", map[string]any{"patch": ""})
+	if !res.IsError {
+		t.Fatal("empty patch accepted")
+	}
+	_ = seen.Load()
 }

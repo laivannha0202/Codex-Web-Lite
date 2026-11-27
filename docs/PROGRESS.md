@@ -1,72 +1,78 @@
-# Implementation progress — MCP-native edition
+# Implementation progress — zero-inference MCP runtime (MCP-2)
 
-Status: **Phase A–G executed.** The MCP tool server builds, vets, tests and
-passes the race detector on Windows; the HTTP transport passed a live local
-smoke. Live ChatGPT invocation is **BLOCKED on the operator's account** (see
-`docs/COMPATIBILITY.md` §B). Last updated 2026-11-27.
+Status: product path is pure MCP over stdio/HTTP, with the official tunnel
+supervised. All offline gates pass; live ChatGPT and live tunnel gates are
+BLOCKED on the operator's account. Last updated 2026-11-27.
 
 ## Resume instructions
 
-Read `AGENTS.md`, `PROJECT_SPEC.md` (v3.0), `docs/COMPATIBILITY.md` §B, then this
-file. The product path is `internal/mcpserver` + `internal/workspace`, reached by
-`cwl mcp`. Everything under `internal/auth`, `internal/session`, `internal/rpc`
-and the `login`/`chat`/`run` commands is the retained legacy `codex-native`
-path — do not extend it, and never import it from the MCP packages.
+Read `AGENTS.md`, `PROJECT_SPEC.md` (v4.0), `docs/COMPATIBILITY.md` §B, then this
+file. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
+`internal/workspace` + `internal/tunnel` + `internal/proc`. The SIWC/inference
+code lives only on the local branch `legacy/siwc-inference` (`20fd67d`); `main`
+does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 
 ## Phase table
 
 | Phase | State | Evidence |
 |---|---|---|
-| A Compatibility gate | DONE (docs), BLOCKED (live) | Official docs read 2026-11-27 and summarised in `docs/COMPATIBILITY.md` §B: ChatGPT web takes only remote MCP (public HTTPS or Secure MCP Tunnel); local/stdio explicitly unsupported by ChatGPT; full MCP = Business/Enterprise/Edu, Pro/Plus read-only, Free unlisted. Entitlement not testable without the operator's account |
-| B Native Go MCP server | DONE | `internal/mcpserver`: stdio + Streamable HTTP, 18 tools, 2 resources incl. a template, 3 prompts, server instructions, progress, cancellation, tool-level errors, `/healthz`. Go SDK v1.8.0 |
-| C Coding tool engine | DONE | `internal/workspace`: root jail, line-window reads, regex search, Go symbol outline, `git apply --check` then apply, bounded exec with tree kill, allowlisted child env |
-| D Reuse | DONE | `codex.Process` reused for commands (one new `Done()` accessor); `security.Redact`; `config.Resolve`/`WriteFileAtomic`; `diagnostics` untouched. Legacy inference archived behind an import boundary test |
-| E Security | DONE | Defaults read-only; `--allow-write`/`--allow-exec`; constant-time bearer compare; loopback enforcement; symlink escape refusal |
-| F Verification | DONE (offline) | `go build ./...`, `go vet ./...`, `go test ./...`, `go test -race` on the new packages, `mcp-probe`, live HTTP smoke |
-| G Documentation | DONE | `PROJECT_SPEC.md` v3.0, `README.md`, `docs/COMPATIBILITY.md`, `docs/INSTALL.md`, `docs/SECURITY.md`, this file |
+| MCP-1 MCP server + tool engine | DONE | `internal/mcpserver` (19 tools, 2 resources, 3 prompts), `internal/workspace` on `os.Root` |
+| MCP-2a Zero inference in the binary | DONE | legacy packages `git rm`-ed from `main`; `go list -deps ./cmd/cwl` shows only `internal/{config,security,proc,workspace,mcpserver,tunnel,cli}`; boundary test green |
+| MCP-2b Process extraction | DONE | `internal/proc`: tree kill (job object / process group), bounded stderr, `ChildEnv` allowlist |
+| MCP-2c Per-action approval | DONE | SEP-2322 multi round-trip elicitation: first call returns `inputRequests`, retry carries the answer; decline or no capability ⇒ `isError`, no side effect |
+| MCP-2d HTTP hardened | DONE | loopback-only, constant-time bearer, 16 MiB body cap, header/idle timeouts, `/healthz` without secrets |
+| MCP-2e Official tunnel integration | DONE (offline) | `internal/tunnel`: discovery, secret-free argv (`env:`/`file:`), `doctor`, health/ready split, restart backoff, token file removed at exit; proven with a Go-built fake client |
+| MCP-2f CLI | DONE | `mcp`, `mcp-probe`, `tunnel`, `doctor`, `version`, `help` in `internal/cli` |
+| MCP-2g Verification | DONE (offline) | commands and exit codes below |
+| MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
 
 ## Current environment
 
-- OS/architecture: Windows 10.0.26100, amd64
-- Go: go1.27.4 windows/amd64 at `D:\tools\go\bin\go.exe` (outside `PATH`)
-- SDK: `github.com/modelcontextprotocol/go-sdk` v1.8.0 (only module)
-- ChatGPT: no account action taken; `tunnel-client` not installed
-- Codex CLI 0.172.0 still installed, used only by the legacy path
+- Windows 10.0.26100 amd64; Go 1.27.4 at `D:\tools\go\bin\go.exe` (not on PATH)
+- mingw-w64 gcc 16.2.0 at `D:\tools\mingw\mingw64\bin\gcc.exe` (race gate only)
+- One module: `github.com/modelcontextprotocol/go-sdk` v1.8.0
+- `tunnel-client`: not installed here; no Platform org/tunnel id; no ChatGPT
+  account action taken
 
-## Execution log
+## Execution log (MCP-2, this session)
 
-| Date | Action | Command | Result |
+| # | Action | Command | Exit / result |
 |---|---|---|---|
-| 2026-11-27 | Module add | `go get github.com/modelcontextprotocol/go-sdk@v1.8.0`; `go mod tidy` | added; `go` directive moved to 1.25.0 (SDK floor) |
-| 2026-11-27 | Static analysis | `go vet ./...` | exit 0 |
-| 2026-11-27 | Unit tests | `go test -count=1 ./...` | exit 0 — 10 packages `ok` (incl. new `mcpserver`, `workspace`) |
-| 2026-11-27 | Race detector | `CGO_ENABLED=1 CC='D:\tools\mingw\mingw64\bin\gcc.exe' go test -race ./internal/mcpserver/ ./internal/workspace/` | exit 0 |
-| 2026-11-27 | Tool inventory | `bin/cwl.exe mcp-probe --root .` | 18 tools, 13 read-only, workspace `D:\codex-web-lite` |
-| 2026-11-27 | HTTP smoke | `cwl mcp --transport http --addr 127.0.0.1:8799` then curl | `/healthz` 200; unauth `POST /mcp` → 401; authed `initialize` → capabilities tools/resources/prompts/logging |
-| 2026-11-27 | Build | `go build -trimpath -o bin/cwl.exe ./cmd/cwl` | exit 0 |
-| 2026-11-27 | Live ChatGPT invocation | not run | BLOCKED: needs an eligible account plus a tunnel or public HTTPS endpoint |
-| 2026-11-27 | Linux/macOS runtime | cross-build only | BLOCKED: no runner on this host |
+| 1 | Format | `go fmt ./...` | 0 — no files left unformatted |
+| 2 | Tidy | `go mod tidy -diff` | 0 — no diff |
+| 3 | Verify modules | `go mod verify` | 0 — all modules verified |
+| 4 | Vet | `go vet ./...` | 0 |
+| 5 | Tests | `go test -count=1 ./...` | 0 — 7 packages `ok` (cli, config, mcpserver, security, tunnel, workspace; proc has no tests; cmd has none) |
+| 6 | Race | `CGO_ENABLED=1 CC=…gcc.exe go test -race -count=1 ./internal/...` | 0 — all packages `ok` |
+| 7 | Fuzz patch parser | `go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=10s ./internal/workspace/` | 0 — 1 726 413 execs, 121 entries, no crasher |
+| 8 | Fuzz read window | `go test -run=NONE -fuzz=FuzzReadFileWindow -fuzztime=10s ./internal/workspace/` | 0 — 320 951 execs, no crasher |
+| 9 | Cross-build linux | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o .xbuild/cwl-linux ./cmd/cwl` | 0 |
+| 10 | Cross-build darwin | `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o .xbuild/cwl-darwin ./cmd/cwl` | 0 |
+| 11 | Build host | `go build -trimpath -o bin/cwl.exe ./cmd/cwl` | 0 |
+| 12 | Dependency proof | `go list -deps ./cmd/cwl \| grep codex-web-lite` | 8 packages, none of `auth/session/rpc/codex`; the banned-grep count is 0 |
+| 13 | Probe | `bin/cwl.exe mcp-probe --invoke workspace_status` | 0 — "19 tools (14 read-only)", inline `workspace_status` JSON |
+| 14 | HTTP smoke | `bin/cwl.exe mcp --transport http --addr 127.0.0.1:8791` + curl | `/healthz` 200 with `{ok,server,version,health}`; unauthenticated `POST /mcp` 401 |
+| 15 | Bench | `go test -run=NONE -bench=BenchmarkResolve -benchmem -count=3 ./internal/workspace/` | 165–193 ns/op, 24 B/op, 2 allocs/op |
+| 16 | Startup | 15 × `bin/cwl.exe version` | min 11.5 ms, median 12.5 ms, max 18.9 ms |
+| 17 | Live ChatGPT | not run | BLOCKED — needs an eligible account |
+| 18 | Live tunnel | not run | BLOCKED — needs a Platform org, tunnel id and runtime key |
+| 19 | Linux/macOS runtime | not run | BLOCKED — no runner on this host |
 
 ## Blocked rows (never reported as PASS)
 
 | # | Step | Needs |
 |---|---|---|
-| 1 | Add the server at `chatgpt.com/plugins` | an account whose plan permits custom MCP |
-| 2 | Confirm ChatGPT can list 18 tools | step 1 |
-| 3 | Confirm `read_file`/`list_files` return real output | step 1 |
-| 4 | Confirm write confirmation appears for `apply_patch`/`write_file` | step 1 + a plan allowing write tools |
-| 5 | Confirm `run_tests` streams a bounded result | step 1 + `--allow-exec` |
-| 6 | Secure MCP Tunnel end-to-end | Platform org, tunnel, `tunnel-client`, runtime key |
-| 7 | Progress notifications reach the host | a host that sends a `progressToken` |
+| 1 | Add the server in `chatgpt.com/plugins` | an account whose plan permits custom MCP |
+| 2 | Confirm ChatGPT lists 19 tools | step 1 |
+| 3 | Confirm the host renders the approval dialog and it is honoured | step 1 + a write-capable plan |
+| 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` |
+| 5 | Secure MCP Tunnel end to end | Platform org, tunnel id, runtime API key, installed `tunnel-client` |
+| 6 | Progress notifications received | a host that sends a `progressToken` |
 
-## Decisions
+## Known gaps
 
-- ChatGPT is the only model. `cwl` never sends a prompt anywhere.
-- MCP is the only AI-to-tool protocol; no custom HTTP API, no copy/paste mode.
-- Read-only by default; writes and execution are explicit launch flags, because
-  path checks alone are not a sandbox.
-- One dependency (the official Go MCP SDK). Everything else is stdlib.
-- The legacy inference path stays built and tested but is unreachable from the
-  MCP product and guarded by an import test.
-- Tool annotations are set explicitly: ChatGPT treats a tool without
-  `readOnlyHint` as a write action.
+- No OS sandbox: `os.Root` confines paths, not an approved command's rights.
+- The tunnel supervisor is proven against a fake client that mimics
+  `/healthz`+`/readyz`; the real client's flag surface is taken from its source
+  and is not exercised here.
+- Fuzz runs are short (10 s each), not a proof.

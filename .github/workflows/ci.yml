@@ -30,7 +30,7 @@ jobs:
       - run: go test ./...
       - name: go test -race
         run: go test -race ./...
-      - name: build
+      - name: build (host)
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -38,5 +38,16 @@ jobs:
           else
             go build -trimpath -o bin/cwl ./cmd/cwl
           fi
+      - name: build (cross, cgo off)
+        shell: bash
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/cwl-linux ./cmd/cwl
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/cwl-darwin ./cmd/cwl
       - name: fuzz (short)
-        run: go test -run=NONE -fuzz=FuzzReadLine -fuzztime=15s ./internal/rpc/
+        run: go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=15s ./internal/workspace/
+      - name: dependency boundary
+        shell: bash
+        run: |
+          if go list -deps ./cmd/cwl | grep -E 'internal/(auth|session|rpc|codex)$'; then
+            echo "an inference or credential package reached the binary"; exit 1
+          fi

@@ -8,9 +8,9 @@ This decision supersedes the earlier language/runtime specification. It does not
 3. If continuing in the same repository instead, inspect `git status --short`, `git diff`, staged changes and untracked files. Preserve original docs and source in a user-approved backup or branch; do not automatically commit secrets. Do not run reset/clean, destructive commands or overwrite unrelated edits. Request consent if replacing conflicting files or archiving work requires it.
 
 ## Agent migration contract
-- Read the new AGENTS.md, PROJECT_SPEC.md, BUILD_PROMPT.md, docs/UPSTREAM.md and docs/PROGRESS.md. Treat prior instructions about Bun/TypeScript as superseded for this implementation. Do not edit global OMP/Codex settings.
+- Read AGENTS.md, PROJECT_SPEC.md, docs/UPSTREAM.md and docs/PROGRESS.md. Treat prior instructions about Bun/TypeScript as superseded for this implementation. Do not edit global OMP/Codex settings.
 - Inventory any prior code. Preserve valuable research, upstream pins, protocol fixtures, tests and acceptance criteria. Verify each reused assumption against current upstream. Record what is reused and what is rebuilt in docs/PROGRESS.md.
-- Reimplement application source and tests in idiomatic Go. Do not mechanically translate async TS code; use context, explicit goroutine ownership, bounded channels and typed errors. Keep native Codex state and execution in Codex.
-- No JS/TS, Python, or Rust sidecar; no Bun/Node runtime. External Codex and optional tunnel binaries are allowed. Prior implementation may remain outside the new Go tree as read-only reference. No deleting it unless authorized.
+- Reimplement application source and tests in idiomatic Go. Do not mechanically translate async TS code; use context, explicit goroutine ownership, bounded channels and typed errors.
+- No JS/TS, Python, or Rust sidecar; no Bun/Node runtime. The optional official tunnel binary is the only external program. Prior implementation may remain outside the new Go tree as read-only reference. No deleting it unless authorized.
 - Reset Go acceptance evidence to PENDING; previous test outcomes are references only. Run Go tests and real smoke gates. Document any unsupported official flow rather than inventing a workaround.
 - Finish all unblocked phases, report live/account/platform gates separately, and update the progress ledger. No claim of parity or speedup without evidence.

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,12 +22,57 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
-// HTTPOptions describe the Streamable HTTP listener. Loopback only: the model
-// reaches it through a tunnel or a reverse proxy the operator controls.
+// HTTPOptions describe the Streamable HTTP listener.
 type HTTPOptions struct {
-	Addr  string
-	Token string // empty means no bearer auth; only allowed on loopback
+	Addr  string // must be loopback; empty means 127.0.0.1:8765
+	Token string // required: every /mcp request must carry it
 	Path  string // URL path, default /mcp
+	Ready *Health
+}
+
+// Health is the liveness state /healthz reports. It carries no secret and no
+// workspace path.
+type Health struct {
+	mu     sync.RWMutex
+	start  time.Time
+	listen string
+	tunnel string // "off", "starting", "ready", "degraded", "stopped"
+	detail string
+}
+
+// NewHealth starts a liveness record.
+func NewHealth() *Health { return &Health{start: time.Now(), tunnel: "off"} }
+
+// SetTunnel records the tunnel state for /healthz. detail must be secret-free.
+func (h *Health) SetTunnel(state, detail string) {
+	h.mu.Lock()
+	h.tunnel, h.detail = state, detail
+	h.mu.Unlock()
+}
+
+func (h *Health) setListen(addr string) {
+	h.mu.Lock()
+	h.listen = addr
+	h.mu.Unlock()
+}
+
+// State is the current tunnel state and its secret-free detail.
+func (h *Health) State() (string, string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.tunnel, h.detail
+}
+
+func (h *Health) snapshotJSON() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	b, _ := json.Marshal(map[string]any{
+		"listen":   h.listen,
+		"tunnel":   h.tunnel,
+		"detail":   h.detail,
+		"uptime_s": int64(time.Since(h.start).Seconds()),
+	})
+	return `"health":` + string(b)
 }
 
 // TokenPath is where the persisted bearer token lives in the private state dir.
@@ -38,15 +85,20 @@ func TokenPath() (string, error) {
 }
 
 // LoadOrCreateToken returns the persisted bearer token, creating it 0600 the
-// first time. A token is never printed by the server itself.
+// first time. The server never prints it; only the operator can read it back.
 func LoadOrCreateToken() (string, error) {
 	path, err := TokenPath()
 	if err != nil {
 		return "", err
 	}
-	if b, err := os.ReadFile(path); err == nil {
-		if t := strings.TrimSpace(string(b)); t != "" {
-			return t, nil
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("mcp: %s is not a regular file; refusing to use it", path)
+		}
+		if b, err := os.ReadFile(path); err == nil {
+			if t := strings.TrimSpace(string(b)); len(t) >= 32 {
+				return t, nil
+			}
 		}
 	}
 	buf := make([]byte, 32)
@@ -60,29 +112,55 @@ func LoadOrCreateToken() (string, error) {
 	return tok, nil
 }
 
-// observable is the bounded set of state the transport probe reads. It is
-// derived from the workspace and options only, never from credentials.
-var errNotLoopback = errors.New("mcp: --addr must be a loopback address; expose the server with a tunnel or proxy, never directly")
+// errNotLoopback refuses any listener that would be reachable from off-host.
+var errNotLoopback = errors.New("mcp: --addr must be a loopback address; expose the server through the Secure MCP Tunnel or a proxy you control, never by binding a public interface")
 
-// ServeHTTP runs the Streamable HTTP transport until ctx ends.
+// LoopbackAddr validates addr and returns the host part.
+func LoopbackAddr(addr string) (string, error) {
+	if addr == "" {
+		addr = "127.0.0.1:8765"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("mcp: bad --addr %q: %w", addr, err)
+	}
+	if port == "" {
+		return "", fmt.Errorf("mcp: --addr %q has no port", addr)
+	}
+	if host == "" {
+		return "", errNotLoopback
+	}
+	if strings.EqualFold(host, "localhost") {
+		return host, nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return "", errNotLoopback
+	}
+	return host, nil
+}
+
+// ServeHTTP runs the Streamable HTTP transport until ctx ends. Sessions are
+// per-connection MCP state held by the SDK; nothing of one session reaches
+// another except the read-only workspace itself.
 func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts HTTPOptions) error {
 	addr := opts.Addr
 	if addr == "" {
 		addr = "127.0.0.1:8765"
 	}
-	host, _, err := net.SplitHostPort(addr)
+	host, err := LoopbackAddr(addr)
 	if err != nil {
-		return fmt.Errorf("mcp: bad --addr %q: %w", addr, err)
+		return err
 	}
-	if opts.Token == "" {
-		ip := net.ParseIP(host)
-		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			return errNotLoopback
-		}
+	if len(opts.Token) < 32 {
+		return errors.New("mcp: a bearer token of at least 32 characters is required")
 	}
 	path := opts.Path
 	if path == "" {
 		path = "/mcp"
+	}
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("mcp: --path %q must start with /", path)
 	}
 
 	srv := New(w, version)
@@ -90,33 +168,36 @@ func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts
 		&mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute})
 
 	mux := http.NewServeMux()
-	root := "/"
-	if opts.Token != "" {
-		mux.Handle(path, bearer(opts.Token, handler))
-		mux.Handle(path+"/", bearer(opts.Token, handler))
-	} else {
-		mux.Handle(path, handler)
-		mux.Handle(path+"/", handler)
+	guarded := bearer(opts.Token, handler)
+	mux.Handle(path, guarded)
+	mux.Handle(path+"/", guarded)
+	health := opts.Ready
+	if health == nil {
+		health = NewHealth()
 	}
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"ok":true,"server":"codex-web-lite","version":%q}`+"\n", version)
+	mux.HandleFunc("GET /healthz", func(rw http.ResponseWriter, r *http.Request) {
+		// Health is a liveness signal only: no workspace path, no tunnel key.
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Header().Set("Cache-Control", "no-store")
+		fmt.Fprintf(rw, `{"ok":true,"server":"codex-web-lite","version":%q,%s}`+"\n",
+			version, health.snapshotJSON())
 	})
-	if path != root {
-		mux.HandleFunc(root, func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
-		})
-	}
+	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		http.NotFound(rw, r)
+	})
 
 	httpSrv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           http.MaxBytesHandler(mux, 16<<20),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, mustPort(addr)))
 	if err != nil {
 		return err
 	}
+	health.setListen(ln.Addr().String())
 	done := make(chan struct{})
 	go func() {
 		select {
@@ -135,17 +216,25 @@ func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts
 	return err
 }
 
+func mustPort(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "8765"
+	}
+	return port
+}
+
 // bearer rejects any request without the exact token, comparing in constant
 // time. It answers 401 with a static scheme so no OAuth metadata is implied.
 func bearer(token string, next http.Handler) http.Handler {
 	want := []byte(token)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), want) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="cwl"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			rw.Header().Set("WWW-Authenticate", `Bearer realm="cwl"`)
+			http.Error(rw, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(rw, r)
 	})
 }

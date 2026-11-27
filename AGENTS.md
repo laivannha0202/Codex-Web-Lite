@@ -1,10 +1,10 @@
 # Repository Guidelines — Codex Web Lite
 
 ## Mission
-Build a lightweight, local, GPT-only coding client powered by the **official Codex app-server** and the official **Sign in with ChatGPT (SIWC) plan-usage** flow, where eligible. Do not recreate the native coding harness. Read `PROJECT_SPEC.md` and `docs/UPSTREAM.md` before implementing. Follow `BUILD_PROMPT.md` when starting or resuming the full build. Keep `docs/PROGRESS.md` accurate.
+Build `cwl`, a lightweight local **MCP tool server** in Go: ChatGPT is the only model, and this process only exposes tools (read/write files, patch, git, build, test) over the Model Context Protocol. There is no inference, no Codex/SIWC/Responses call, no API key and no browser automation in the product path. Read `PROJECT_SPEC.md` and `docs/UPSTREAM.md` before implementing. Keep `docs/PROGRESS.md` accurate.
 
 ## Language boundary (mandatory)
-All new runtime and developer-tool implementation, including tests, is Go. No TypeScript/JavaScript, Bun/Node, Python or Rust sidecar. The official installed Codex executable remains Rust upstream; the optional official tunnel is external. Markdown, go.mod/go.sum, YAML CI and JSON fixtures are allowed. Prefer standard library, context cancellation, bounded concurrency, platform-aware secure storage, typed errors, and tests with httptest. Do not rewrite Codex native harness. If migrating an earlier implementation, follow MIGRATION.md before editing and preserve its evidence and user changes.
+All new runtime and developer-tool implementation, including tests, is Go. No TypeScript/JavaScript, Bun/Node, Python or Rust sidecar. The official `tunnel-client` binary is external and optional. Markdown, go.mod/go.sum, YAML CI and JSON fixtures are allowed. Prefer standard library, context cancellation, bounded concurrency, platform-aware secure storage, typed errors, and tests with httptest. Follow `MIGRATION.md` before replacing an earlier implementation and preserve its evidence and user changes.
 
 ## Execution
 - Inspect existing files and git status first. Preserve user work; do not reset, clean, force-push, or overwrite credentials/configuration.
@@ -15,7 +15,7 @@ All new runtime and developer-tool implementation, including tests, is Go. No Ty
 - No browser scraping, consumer-web automation, private endpoints, cookie extraction, account rotation, quota evasion, or silent model/account/billing fallback. Never bypass native approvals or sandbox policies. The system browser is only for explicit OAuth consent and account-management links.
 - Never print credentials, raw auth callback URLs, or sensitive project contents in logs. Never commit token files or user history. Keep secrets isolated per account and workspace.
 - Do not fabricate tool runs, tests, benchmarks, model support, or releases. A mock must be explicitly labelled and cannot prove live compatibility. Missing live credentials or platform support are blockers for the corresponding acceptance tests, not a reason to fake completion.
-- Run gofmt, `go mod tidy`, `go mod verify`, `go vet ./...`, `go test ./...`, `go test -race ./...` where supported, `go build -trimpath ./cmd/cwl`, and relevant smoke tests. If a command does not yet exist, implement it or document why it is blocked.
+- Run gofmt, `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...`, `go test -race ./...` where supported, short fuzz on the parsers, `CGO_ENABLED=0` cross-builds, `go build -trimpath ./cmd/cwl`, `cwl mcp-probe --invoke`, and the HTTP smoke. If a command does not yet exist, implement it or document why it is blocked.
 - On context compaction/restart, read `docs/PROGRESS.md`, inspect git diff, and resume from the first unfinished acceptance criterion.
 
 ## Definition of done

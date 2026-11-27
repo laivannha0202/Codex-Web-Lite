@@ -1,5 +1,5 @@
-// Command cwl is a local GPT coding client driving the official Codex
-// app-server over stdio with Sign in with ChatGPT plan auth.
+// Command cwl is a local MCP tool server for ChatGPT: ChatGPT is the model,
+// this process only touches one workspace through the tools it advertises.
 package main
 
 import (
@@ -12,22 +12,7 @@ import (
 )
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	// One channel for the whole process. A turn consumes the next signal to
-	// interrupt natively; a signal nobody is waiting for exits immediately with
-	// the shell's interrupt status.
-	sig := make(chan os.Signal, 2)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	guard := make(chan os.Signal, 1)
-	signal.Notify(guard, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-guard
-		<-guard
-		os.Exit(130)
-	}()
-
-	env := cli.Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Signals: sig}
-	os.Exit(cli.Run(ctx, env, os.Args[1:]))
+	os.Exit(cli.Run(ctx, cli.Env{Stdout: os.Stdout, Stderr: os.Stderr}, os.Args[1:]))
 }
