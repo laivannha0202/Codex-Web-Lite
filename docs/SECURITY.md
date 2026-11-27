@@ -3,6 +3,17 @@
 `cwl` is a local client for the official Codex `app-server`. It never becomes a
 transport of its own, never scrapes a browser, and never guesses an endpoint.
 
+## Known limits
+
+- Windows has no deliverable SIGTERM. `signalTerm` falls back to
+  `CTRL_BREAK`; `supportsSigterm=false` and the SIGTERM test skips. Console
+  control events require an attached console, so a run detached from one can
+  only be killed (no graceful interrupt).
+- `go test -race` is BLOCKED on this host (no C compiler), so the mutex fixes in
+  `internal/rpc`, `internal/codex` and `internal/session` are reasoned, not
+  race-verified.
+- File secrecy on Windows relies on per-user profile ACLs; `0600` is POSIX-only.
+
 ## Assets
 
 | Asset | Where it lives | Control |
@@ -12,6 +23,16 @@ transport of its own, never scrapes a browser, and never guesses an endpoint.
 | ID token | same profile file | only stored after RS256 signature, `iss`, `aud`, `exp`, `nonce` and subject checks |
 | Host identity (`ext_agent_host_id`) | `$CWL_HOME/host.json` | random v4 UUID once per install; an opaque handle, no account data |
 | Session index | `$CWL_HOME/state.json` | account and provider binding recorded per thread so `resume` cannot cross them |
+
+## Credential and terminal hygiene
+
+| Risk | Control | Evidence |
+|---|---|---|
+| Path traversal through a profile id | `ValidProfileID` charset whitelist (≤64 chars, no separators/dots, no leading `-`/`_`); `ProfilePath` returns "" otherwise | `TestValidProfileIDRejectsTraversal`, `TestProfilePathRejectsInvalidID` |
+| Symlink or hard link planted at a credential/state path | `checkStateFile` rejects symlinks, non-regular files and `nlink>1` (POSIX) on load and save | `TestLoadProfileRefusesSymlink`, `TestSaveProfileRefusesDirectory` |
+| `id_token_hint` URL printed on reauth (it is a credential) | not printed when a profile with an ID token exists; otherwise `security.RedactURL` | `TestRedactURLDropsSecrets` |
+| Server text driving the terminal (`CSI`/`OSC`, bare CR) | `security.Sanitize` on every streamed delta and server message; newline and tab survive | `TestSanitizeStripsTerminalEscapes`, `TestSanitizeKeepsUnicode` |
+| Identity swap during refresh | `RefreshTokens` refuses a changed `previousAccountId` and a post-refresh account change | `TestRefreshRefusesIdentitySwap` |
 
 ## Trust boundaries
 

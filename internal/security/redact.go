@@ -41,3 +41,31 @@ func RedactURL(raw string) string {
 	}
 	return Redact(raw)
 }
+
+// control matches C0/C1 control sequences that a terminal would act on: CSI,
+// OSC (which can set the window title or clipboard), and single-char escapes.
+var control = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-_]|[\x00-\x08\x0b-\x1f\x7f]`)
+
+// hasControl reports any byte Sanitize would remove: CR and the C0/DEL range,
+// excluding newline and tab. CR is included because a bare carriage return lets
+// server text overwrite the prompt line.
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch b := s[i]; {
+		case b == '\n' || b == '\t':
+		case b < 0x20, b == 0x7f:
+			return true
+		}
+	}
+	return false
+}
+
+// Sanitize strips terminal control sequences from untrusted text (model output,
+// command output, server messages) so it cannot drive the operator's terminal.
+// Newlines and tabs survive.
+func Sanitize(s string) string {
+	if !hasControl(s) {
+		return s
+	}
+	return control.ReplaceAllString(s, "")
+}

@@ -3,6 +3,7 @@ package rpc
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -51,12 +52,12 @@ func FuzzDispatch(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		h := &nopHandler{}
-		c := &Conn{handler: h, pending: map[int64]chan Message{}, done: make(chan struct{})}
+		c := &Conn{handler: h, pending: map[int64]*pendingCall{}, done: make(chan struct{})}
 		c.handleLine([]byte(s))
 	})
 }
 
 type nopHandler struct{}
 
-func (nopHandler) Notify(string, json.RawMessage)     {}
-func (nopHandler) Request(Message, func(any, *Error)) {}
+func (nopHandler) Notify(string, json.RawMessage)                      {}
+func (nopHandler) Request(context.Context, Message, func(any, *Error)) {}

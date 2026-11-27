@@ -16,6 +16,11 @@ Go 1.27.4, Codex CLI 0.172.0, released build `-trimpath`, CGO disabled.
 | Fuzz robustness | `FuzzReadLine`, `FuzzDispatch` for 10 s each | `go test -run=NONE -fuzz=FuzzReadLine -fuzztime=10s ./internal/rpc/` |
 | Native baseline | 7 sequential runs of `codex --version`, wall clock | PowerShell stopwatch |
 
+The Phase 2 audit rerun (2026-11-27, same host, `-trimpath` release build) gave
+`BenchmarkReadLine` 133.8 ns/op, 1510.02 MB/s, 208 B/op, 1 alloc/op and
+`BenchmarkHandleLine` 874.9 ns/op, 229.73 MB/s, 240 B/op, 2 allocs/op. Those are
+this build's numbers; the figures below are the earlier baseline run.
+
 ## Results
 
 | Metric | Value |

@@ -89,6 +89,7 @@ func (p Profile) HasPlanScope() bool {
 // Session is one native thread owned by a saved profile.
 type Session struct {
 	LocalID    string `json:"local_id"`
+	PID        int    `json:"pid,omitempty"`
 	ThreadID   string `json:"thread_id"`
 	ProfileID  string `json:"profile_id"`
 	Provider   string `json:"provider"`
@@ -202,15 +203,68 @@ func Lock(p Paths) (unlock func(), err error) {
 	}
 }
 
+// ValidProfileID accepts only the labels this program generates. Rejecting
+// separators, dots and anything else keeps a stored or typed id from escaping
+// the private profiles directory.
+func ValidProfileID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	if id[0] == '-' || id[0] == '_' {
+		return false
+	}
+	return true
+}
+
 // ProfilePath is the credential file for one registration.
 func (p Paths) ProfilePath(id string) string {
+	if !ValidProfileID(id) {
+		return ""
+	}
 	return filepath.Join(p.Profiles, id+".json")
+}
+
+// checkStateFile refuses to read or write through a link. A credential or state
+// file that is a symlink or hard link could point anywhere, including outside
+// the private tree.
+func checkStateFile(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("config: inspect %s: %w", filepath.Base(path), err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("config: %s is a symlink; refusing to use it", filepath.Base(path))
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("config: %s is not a regular file", filepath.Base(path))
+	}
+	if n, ok := hardLinkCount(fi); ok && n > 1 {
+		return fmt.Errorf("config: %s has %d hard links; refusing to use it", filepath.Base(path), n)
+	}
+	return nil
 }
 
 // LoadProfile reads one saved registration.
 func LoadProfile(p Paths, id string) (Profile, error) {
 	var prof Profile
-	b, err := os.ReadFile(p.ProfilePath(id))
+	path := p.ProfilePath(id)
+	if path == "" {
+		return prof, fmt.Errorf("config: invalid profile id %q", id)
+	}
+	if err := checkStateFile(path); err != nil {
+		return prof, err
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return prof, fmt.Errorf("config: read profile %s: %w", id, err)
 	}
@@ -222,7 +276,14 @@ func LoadProfile(p Paths, id string) (Profile, error) {
 
 // SaveProfile writes one registration atomically at 0600.
 func SaveProfile(p Paths, prof Profile) error {
-	return WriteAtomic(p.ProfilePath(prof.ID), prof)
+	path := p.ProfilePath(prof.ID)
+	if path == "" {
+		return fmt.Errorf("config: invalid profile id %q", prof.ID)
+	}
+	if err := checkStateFile(path); err != nil {
+		return err
+	}
+	return WriteAtomic(path, prof)
 }
 
 // ListProfiles returns every saved registration, newest first.
@@ -251,7 +312,11 @@ func ListProfiles(p Paths) ([]Profile, error) {
 
 // DeleteProfile removes only the named registration's credentials.
 func DeleteProfile(p Paths, id string) error {
-	if err := os.Remove(p.ProfilePath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	path := p.ProfilePath(id)
+	if path == "" {
+		return fmt.Errorf("config: invalid profile id %q", id)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config: delete profile %s: %w", id, err)
 	}
 	return nil

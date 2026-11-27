@@ -81,7 +81,7 @@ type recorder struct {
 	notes []string
 }
 
-func (r *recorder) Request(m Message, reply func(any, *Error)) {
+func (r *recorder) Request(_ context.Context, m Message, reply func(any, *Error)) {
 	r.mu.Lock()
 	r.reqs = append(r.reqs, m)
 	r.mu.Unlock()

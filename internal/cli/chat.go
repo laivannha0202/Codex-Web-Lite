@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -21,6 +22,17 @@ type chatFlags struct {
 	sandbox  string
 	approval string
 }
+
+// Bounded lifecycle around one turn.
+const (
+	turnStartTimeout = 60 * time.Second
+	interruptTimeout = 5 * time.Second
+	interruptWait    = 10 * time.Second
+)
+
+// exitInterrupted is returned when the user interrupts; shells treat 130 as
+// "terminated by Ctrl+C".
+const exitInterrupted = 130
 
 func parseChatFlags(args []string) (chatFlags, []string, error) {
 	var f chatFlags
@@ -60,7 +72,7 @@ func parseChatFlags(args []string) (chatFlags, []string, error) {
 
 // startEngine resolves everything needed to run native turns.
 func startEngine(ctx context.Context, env Env, f chatFlags) (*appCtx, sessionEngine, *approver, error) {
-	rt, err := resolve(true)
+	rt, err := resolve(false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -107,8 +119,9 @@ func cmdRun(ctx context.Context, env Env, args []string) error {
 	if i := indexOf(rest, "--"); i >= 0 {
 		prompt = strings.Join(rest[i+1:], " ")
 		rest = rest[:i]
-	} else {
-		prompt = strings.Join(rest, " ")
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("run: unexpected argument %q (put the task after --)", rest[0])
 	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -141,8 +154,10 @@ func cmdRun(ctx context.Context, env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := recordSession(rt.Paths, config.Session{
-		LocalID:   newLocalID(),
+	localID := newLocalID()
+	recordErr := recordSession(rt.Paths, config.Session{
+		LocalID:   localID,
+		PID:       os.Getpid(),
 		ThreadID:  thread,
 		ProfileID: profileIDOrEmpty(rt),
 		Provider:  rt.State.Mode,
@@ -151,47 +166,103 @@ func cmdRun(ctx context.Context, env Env, args []string) error {
 		CreatedAt: nowRFC3339(),
 		UpdatedAt: nowRFC3339(),
 		Status:    "running",
-	}); err != nil {
-		fmt.Fprintf(env.Stderr, "note: session index not written: %v\n", err)
+	})
+	if recordErr != nil {
+		fmt.Fprintf(env.Stderr, "warning: session index not written: %s\n", soc(recordErr))
 	}
 
-	status, err := runTurn(ctx, env, eng, prompt, f, model, func(localID, turnID, st string) {
-		updateSession(rt.Paths, localID, turnID, st)
-	})
-	if err != nil {
-		return err
-	}
-	switch status {
+	switch status := runTurn(env, eng, rt.Paths, localID, prompt, f, model); status {
 	case "completed":
 		return nil
 	case "interrupted":
-		return exitError{code: 130}
+		return exitError{code: exitInterrupted}
 	default:
 		return exitError{code: 1}
 	}
 }
 
-// runTurn streams one turn to the terminal and returns the terminal status.
-func runTurn(ctx context.Context, env Env, eng sessionEngine, prompt string, f chatFlags, model string, onDone func(localID, turnID, status string)) (string, error) {
-	turn, err := eng.StartTurn(ctx, prompt, session.Options{Model: model, Effort: f.effort})
+// soc keeps error text free of control sequences before display.
+func soc(err error) string { return security.Sanitize(err.Error()) }
+
+// runTurn streams one turn and records its authoritative terminal status. It is
+// the only place that starts turns, so exactly one turn is live at a time.
+func runTurn(env Env, eng sessionEngine, paths config.Paths, localID, prompt string, f chatFlags, model string) string {
+	turnCtx, cancelTurn := cancelOnSignal(env.Signals)
+	defer cancelTurn()
+
+	startCtx, cancelStart := context.WithTimeout(context.Background(), turnStartTimeout)
+	defer cancelStart()
+	turn, err := eng.StartTurn(startCtx, prompt, session.Options{Model: model, Effort: f.effort})
 	if err != nil {
-		return "", err
+		fmt.Fprintf(env.Stderr, "cwl: turn start failed: %s\n", soc(err))
+		_ = updateSession(paths, localID, "", "failed")
+		return "failed"
 	}
-	status := renderTurn(ctx, env, eng, turn)
-	if onDone != nil {
-		onDone("", turn.ID, status)
+
+	stopWatch := watchInterrupt(turnCtx, turn, eng)
+	status := renderTurn(env, turn)
+	stopWatch()
+
+	if err := updateSession(paths, localID, turn.TurnID(), status); err != nil {
+		fmt.Fprintf(env.Stderr, "warning: session status not saved: %s\n", soc(err))
 	}
-	return status, nil
+	return status
+}
+
+// cancelOnSignal cancels the returned context on the next interrupt signal.
+// Signals are consumed per turn, so one Ctrl+C cancels exactly one turn.
+func cancelOnSignal(sig <-chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if sig == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-sig:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// watchInterrupt performs the native interrupt on cancellation, waits for the
+// authoritative terminal status, and force-ends the turn if it never arrives.
+func watchInterrupt(ctx context.Context, turn *session.Turn, eng sessionEngine) func() {
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-stop:
+			return
+		}
+		waitCtx, cancelWait := context.WithTimeout(context.Background(), interruptWait)
+		id, ok := turn.WaitID(waitCtx, interruptTimeout)
+		cancelWait()
+		if ok {
+			ictx, icancel := context.WithTimeout(context.Background(), interruptTimeout)
+			if err := eng.Interrupt(ictx, id); err != nil {
+				fmt.Fprintf(os.Stderr, "cwl: interrupt: %v\n", err)
+			}
+			icancel()
+		}
+		select {
+		case <-turn.Done():
+		case <-time.After(interruptWait):
+			eng.ForceEnd(turn, "interrupted", "forced shutdown: app-server did not confirm the interrupt")
+		}
+	}()
+	return func() { close(stop) }
 }
 
 // renderTurn consumes the event stream. Streaming text goes straight to stdout;
 // tool activity is summarized on one line each so the transcript stays readable.
-func renderTurn(ctx context.Context, env Env, eng sessionEngine, turn *session.Turn) string {
+// Untrusted server text is stripped of terminal control sequences.
+func renderTurn(env Env, turn *session.Turn) string {
 	var (
 		atLineStart   = true
 		reasoningOpen bool
 		cmdOutputOpen bool
-		interrupted   bool
 		turnStatus    = "failed"
 		failure       string
 	)
@@ -205,47 +276,43 @@ func renderTurn(ctx context.Context, env Env, eng sessionEngine, turn *session.T
 	for ev := range turn.Events {
 		switch ev.Kind {
 		case session.EventText:
-			if reasoningOpen {
+			text := security.Sanitize(ev.Text)
+			if reasoningOpen || cmdOutputOpen {
 				fmt.Fprint(stdout, "\n")
-				reasoningOpen = false
+				reasoningOpen, cmdOutputOpen = false, false
 				atLineStart = true
 			}
-			if cmdOutputOpen {
-				fmt.Fprint(stdout, "\n")
-				cmdOutputOpen = false
-				atLineStart = true
-			}
-			fmt.Fprint(stdout, ev.Text)
-			atLineStart = strings.HasSuffix(ev.Text, "\n")
+			fmt.Fprint(stdout, text)
+			atLineStart = strings.HasSuffix(text, "\n")
 		case session.EventReasoning:
+			text := security.Sanitize(ev.Text)
 			if atLineStart {
 				fmt.Fprint(stdout, "\x1b[2m· ")
 			}
-			fmt.Fprint(stdout, strings.ReplaceAll(ev.Text, "\n", "\n· "))
+			fmt.Fprint(stdout, strings.ReplaceAll(text, "\n", "\n· "))
 			reasoningOpen = true
 			atLineStart = true
 		case session.EventOutput:
+			text := security.Sanitize(ev.Text)
 			if atLineStart {
 				fmt.Fprint(stdout, "\x1b[2m│ ")
 			}
-			fmt.Fprint(stdout, ev.Text)
+			fmt.Fprint(stdout, text)
 			cmdOutputOpen = true
-			atLineStart = strings.HasSuffix(ev.Text, "\n")
+			atLineStart = strings.HasSuffix(text, "\n")
 		case session.EventItemStarted:
 			finishLine()
-			reasoningOpen = false
-			cmdOutputOpen = false
+			reasoningOpen, cmdOutputOpen = false, false
 			renderItemStarted(env, ev.Item)
 		case session.EventItemDone:
 			finishLine()
-			reasoningOpen = false
-			cmdOutputOpen = false
-			renderItemDone(env, eng, ev.Item)
+			reasoningOpen, cmdOutputOpen = false, false
+			renderItemDone(env, ev.Item)
 		case session.EventServerError:
-			fmt.Fprintf(env.Stderr, "\n! server: %s\n", security.Redact(ev.Text))
+			fmt.Fprintf(env.Stderr, "\n! server: %s\n", security.Sanitize(ev.Text))
 			failure = ev.Text
 		case session.EventWarning:
-			fmt.Fprintf(env.Stderr, "\n? %s\n", ev.Text)
+			fmt.Fprintf(env.Stderr, "\n? %s\n", security.Sanitize(ev.Text))
 		case session.EventTurnDone:
 			finishLine()
 			turnStatus = ev.Status
@@ -253,15 +320,9 @@ func renderTurn(ctx context.Context, env Env, eng sessionEngine, turn *session.T
 				failure = ev.TurnErr
 			}
 		}
-		if interrupted {
-			break
-		}
-	}
-	if interrupted && turnStatus == "inProgress" {
-		turnStatus = "interrupted"
 	}
 	if failure != "" {
-		fmt.Fprintf(env.Stderr, "\nturn %s: %s\n", turnStatus, security.Redact(failure))
+		fmt.Fprintf(env.Stderr, "\nturn %s: %s\n", turnStatus, security.Sanitize(failure))
 	}
 	return turnStatus
 }
@@ -269,17 +330,17 @@ func renderTurn(ctx context.Context, env Env, eng sessionEngine, turn *session.T
 func renderItemStarted(env Env, it session.Item) {
 	switch it.Type {
 	case "commandExecution":
-		fmt.Fprintf(env.Stdout, "\x1b[2m$ %s\x1b[0m  (%s)\n", firstLine(it.Command), it.Cwd)
+		fmt.Fprintf(env.Stdout, "\x1b[2m$ %s\x1b[0m  (%s)\n", security.Sanitize(firstLine(it.Command)), security.Sanitize(it.Cwd))
 	case "fileChange":
 		for _, c := range it.Changes {
-			fmt.Fprintf(env.Stdout, "\x1b[2m✎ %s %s\x1b[0m\n", c.Kind, c.Path)
+			fmt.Fprintf(env.Stdout, "\x1b[2m✎ %s %s\x1b[0m\n", security.Sanitize(c.Kind), security.Sanitize(c.Path))
 		}
 	case "webSearch":
-		fmt.Fprintf(env.Stdout, "\x1b[2m⌕ %s\x1b[0m\n", it.Text)
+		fmt.Fprintf(env.Stdout, "\x1b[2m⌕ %s\x1b[0m\n", security.Sanitize(it.Text))
 	case "mcpToolCall", "dynamicToolCall":
-		fmt.Fprintf(env.Stdout, "\x1b[2m⚙ %s/%s\x1b[0m\n", it.Server, it.Tool)
+		fmt.Fprintf(env.Stdout, "\x1b[2m⚙ %s/%s\x1b[0m\n", security.Sanitize(it.Server), security.Sanitize(it.Tool))
 	case "collabAgentToolCall":
-		fmt.Fprintf(env.Stdout, "\x1b[2m⤷ agent %s %s\x1b[0m\n", it.Tool, it.Text)
+		fmt.Fprintf(env.Stdout, "\x1b[2m⤷ agent %s %s\x1b[0m\n", security.Sanitize(it.Tool), security.Sanitize(it.Text))
 	case "contextCompaction":
 		fmt.Fprintf(env.Stdout, "\x1b[2m⋯ context compaction\x1b[0m\n")
 	case "enteredReviewMode":
@@ -289,22 +350,21 @@ func renderItemStarted(env Env, it session.Item) {
 	}
 }
 
-func renderItemDone(env Env, eng sessionEngine, it session.Item) {
+func renderItemDone(env Env, it session.Item) {
 	switch it.Type {
 	case "commandExecution":
 		exit := "?"
 		if it.Exit != nil {
 			exit = fmt.Sprint(*it.Exit)
 		}
-		fmt.Fprintf(env.Stdout, "\x1b[2m  %s (exit %s)\x1b[0m\n", it.Status, exit)
+		fmt.Fprintf(env.Stdout, "\x1b[2m  %s (exit %s)\x1b[0m\n", security.Sanitize(it.Status), exit)
 	case "fileChange":
-		fmt.Fprintf(env.Stdout, "\x1b[2m  files %s\x1b[0m\n", it.Status)
+		fmt.Fprintf(env.Stdout, "\x1b[2m  files %s\x1b[0m\n", security.Sanitize(it.Status))
 	case "mcpToolCall", "dynamicToolCall":
-		fmt.Fprintf(env.Stdout, "\x1b[2m  %s %s\x1b[0m\n", it.Tool, it.Status)
+		fmt.Fprintf(env.Stdout, "\x1b[2m  %s %s\x1b[0m\n", security.Sanitize(it.Tool), security.Sanitize(it.Status))
 	case "imageView":
-		fmt.Fprintf(env.Stdout, "\x1b[2m  image %s\x1b[0m\n", it.Text)
+		fmt.Fprintf(env.Stdout, "\x1b[2m  image %s\x1b[0m\n", security.Sanitize(it.Text))
 	}
-	_ = eng
 }
 
 func cmdChat(ctx context.Context, env Env, args []string) error {
@@ -325,6 +385,7 @@ func cmdChat(ctx context.Context, env Env, args []string) error {
 	}
 	defer eng.Close()
 	printHeading(env, rt, f, cwd)
+	t := newTerm(env)
 	fmt.Fprintln(env.Stdout, "type a task; /exit ends the session; Ctrl+C interrupts the active turn.")
 
 	model := f.model
@@ -343,6 +404,7 @@ func cmdChat(ctx context.Context, env Env, args []string) error {
 	localID := newLocalID()
 	if err := recordSession(rt.Paths, config.Session{
 		LocalID:   localID,
+		PID:       os.Getpid(),
 		ThreadID:  thread,
 		ProfileID: profileIDOrEmpty(rt),
 		Provider:  rt.State.Mode,
@@ -352,14 +414,24 @@ func cmdChat(ctx context.Context, env Env, args []string) error {
 		UpdatedAt: nowRFC3339(),
 		Status:    "active",
 	}); err != nil {
-		fmt.Fprintf(env.Stderr, "note: session index not written: %v\n", err)
+		fmt.Fprintf(env.Stderr, "warning: session index not written: %s\n", soc(err))
 	}
-	fmt.Fprintf(env.Stdout, "thread %s (local %s)\n", thread, localID)
+	fmt.Fprintf(env.Stdout, "thread %s (local %s)\n", security.Sanitize(thread), localID)
 
-	t := newTerm(env)
+	return chatLoop(ctx, env, rt, eng, t, f, model, localID)
+}
+
+// chatLoop is the shared read-turn-read loop for chat and resume.
+func chatLoop(ctx context.Context, env Env, rt *appCtx, eng sessionEngine, t *term, f chatFlags, model, localID string) error {
 	for {
-		prompt, ok := t.ask("\n› ")
+		promptCtx, cancelPrompt := cancelOnSignal(env.Signals)
+		prompt, ok := t.ask(promptCtx, "\n› ")
+		interrupted := promptCtx.Err() != nil
+		cancelPrompt()
 		if !ok {
+			if interrupted {
+				return exitError{code: exitInterrupted}
+			}
 			return nil
 		}
 		prompt = strings.TrimSpace(prompt)
@@ -373,12 +445,7 @@ func cmdChat(ctx context.Context, env Env, args []string) error {
 			fmt.Fprintln(env.Stdout, "commands: /exit  /help  (Ctrl+C interrupts the active turn)")
 			continue
 		}
-		status, err := runTurn(ctx, env, eng, prompt, f, model, nil)
-		if err != nil {
-			return err
-		}
-		updateSession(rt.Paths, localID, "", status)
-		if status != "completed" {
+		if status := runTurn(env, eng, rt.Paths, localID, prompt, f, model); status != "completed" {
 			fmt.Fprintf(env.Stderr, "(turn %s)\n", status)
 		}
 	}
@@ -396,8 +463,12 @@ func cmdResume(ctx context.Context, env Env, args []string) error {
 	var initial string
 	if i := indexOf(rest, "--"); i >= 0 {
 		initial = strings.Join(rest[i+1:], " ")
+		rest = rest[:i]
 	}
-	rt, err := resolve(true)
+	if len(rest) > 0 {
+		return fmt.Errorf("resume: unexpected argument %q", rest[0])
+	}
+	rt, err := resolve(false)
 	if err != nil {
 		return err
 	}
@@ -410,6 +481,9 @@ func cmdResume(ctx context.Context, env Env, args []string) error {
 	}
 	if target == nil {
 		return fmt.Errorf("resume: unknown local session %q", localID)
+	}
+	if target.ProfileID != "" && rt.Profile == nil {
+		return fmt.Errorf("resume: session belongs to account %s but no account is signed in; run `cwl login`", target.ProfileID)
 	}
 	if target.ProfileID != "" && target.ProfileID != profileIDOrEmpty(rt) {
 		return fmt.Errorf("resume: session belongs to account %s, active account is %s; switch accounts first",
@@ -435,43 +509,23 @@ func cmdResume(ctx context.Context, env Env, args []string) error {
 	if err := eng.ResumeThread(ctx, target.ThreadID); err != nil {
 		return err
 	}
-	fmt.Fprintf(env.Stdout, "resumed thread %s\n", target.ThreadID)
+	fmt.Fprintf(env.Stdout, "resumed thread %s\n", security.Sanitize(target.ThreadID))
 
 	model := f.model
 	if model == "" {
 		model = target.Model
 	}
 	if initial = strings.TrimSpace(initial); initial != "" {
-		status, err := runTurn(ctx, env, eng, initial, f, model, nil)
-		if err != nil {
-			return err
-		}
-		updateSession(rt.Paths, localID, "", status)
-		if status != "completed" {
+		switch status := runTurn(env, eng, rt.Paths, localID, initial, f, model); status {
+		case "completed":
+			return nil
+		case "interrupted":
+			return exitError{code: exitInterrupted}
+		default:
 			return exitError{code: 1}
 		}
-		return nil
 	}
-
-	t := newTerm(env)
-	for {
-		prompt, ok := t.ask("\n› ")
-		if !ok {
-			return nil
-		}
-		prompt = strings.TrimSpace(prompt)
-		if prompt == "" {
-			continue
-		}
-		if prompt == "/exit" || prompt == "/quit" {
-			return nil
-		}
-		status, err := runTurn(ctx, env, eng, prompt, f, model, nil)
-		if err != nil {
-			return err
-		}
-		updateSession(rt.Paths, localID, "", status)
-	}
+	return chatLoop(ctx, env, rt, eng, newTerm(env), f, model, localID)
 }
 
 func chatFlagsFrom(f chatFlags, cwd string) chatFlags {
@@ -504,38 +558,35 @@ func recordSession(paths config.Paths, s config.Session) error {
 	return config.SaveState(paths, st)
 }
 
-// updateSession records the terminal status of the newest session for the given
-// local id (or the most recent running one when localID is empty).
-func updateSession(paths config.Paths, localID, turnID, status string) {
+// updateSession records the terminal status of the session with this exact local
+// id. It never falls back to an arbitrary running session, so parallel CLI
+// processes cannot overwrite each other's state.
+func updateSession(paths config.Paths, localID, turnID, status string) error {
+	if localID == "" {
+		return errors.New("updateSession: empty local session id")
+	}
 	unlock, err := config.Lock(paths)
 	if err != nil {
-		return
+		return err
 	}
 	defer unlock()
 	st, err := config.LoadState(paths)
 	if err != nil {
-		return
+		return err
 	}
-	idx := -1
-	for i := len(st.Sessions) - 1; i >= 0; i-- {
-		if localID != "" && st.Sessions[i].LocalID == localID {
-			idx = i
-			break
+	for i := range st.Sessions {
+		if st.Sessions[i].LocalID != localID {
+			continue
 		}
-		if localID == "" && st.Sessions[i].Status == "running" {
-			idx = i
-			break
+		st.Sessions[i].Status = status
+		st.Sessions[i].TurnStatus = status
+		st.Sessions[i].UpdatedAt = nowRFC3339()
+		if turnID != "" {
+			st.Sessions[i].TurnID = turnID
 		}
+		return config.SaveState(paths, st)
 	}
-	if idx < 0 {
-		return
-	}
-	st.Sessions[idx].Status = status
-	st.Sessions[idx].UpdatedAt = nowRFC3339()
-	if turnID != "" {
-		st.Sessions[idx].TurnID = turnID
-	}
-	_ = config.SaveState(paths, st)
+	return fmt.Errorf("updateSession: no session %q in the index", localID)
 }
 
 func profileIDOrEmpty(rt *appCtx) string {

@@ -30,6 +30,9 @@ type Env struct {
 	Stderr io.Writer
 	// NonInteractive disables every prompt; approvals fail closed.
 	NonInteractive bool
+	// Signals delivers one interrupt per Ctrl+C/SIGTERM. The turn in progress is
+	// cancelled through native turn/interrupt; a second signal exits the process.
+	Signals <-chan os.Signal
 }
 
 // Run dispatches argv. It returns a process exit code.
@@ -176,7 +179,7 @@ func (rt *appCtx) providerConfig(env Env) (codex.Config, error) {
 		}
 		cfg.APIKey = key
 		cfg.Mode = config.ModeOpenAIAPI
-	default:
+	case config.ModeChatGPTPlan:
 		if rt.Profile == nil {
 			return cfg, errors.New("no active account: run `cwl login`")
 		}
@@ -188,6 +191,10 @@ func (rt *appCtx) providerConfig(env Env) (codex.Config, error) {
 		}
 		cfg.AccessToken = rt.Profile.AccessToken
 		cfg.Mode = config.ModeChatGPTPlan
+	default:
+		// An unknown persisted mode must fail closed: guessing could bill the
+		// wrong account.
+		return cfg, fmt.Errorf("config: unknown provider mode %q (re-run `cwl login`)", rt.State.Mode)
 	}
 	return cfg, nil
 }
@@ -306,6 +313,7 @@ type sessionEngine interface {
 	ResumeThread(ctx context.Context, threadID string) error
 	StartTurn(ctx context.Context, text string, opts session.Options) (*session.Turn, error)
 	Interrupt(ctx context.Context, turnID string) error
+	ForceEnd(turn *session.Turn, status, reason string) bool
 	Models(ctx context.Context) ([]session.Model, error)
 	Close() error
 	StderrTail() string

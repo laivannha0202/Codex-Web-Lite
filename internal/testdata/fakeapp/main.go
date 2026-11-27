@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"sync"
 )
 
@@ -25,12 +26,22 @@ type rpcError struct {
 }
 
 func main() {
+	// The real app-server owns its own interrupt handling; this stand-in must
+	// survive console control events so it can answer turn/interrupt.
+	ignoreCtrlC()
 	mode := os.Getenv("FAKE_MODE")
 	enc := newEncoder(bufio.NewWriter(os.Stdout))
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 4096), 1<<20)
 
-	const threadID = "thr_fake"
+	threadID := "thr_fake"
+	if v := os.Getenv("FAKE_THREAD_ID"); v != "" {
+		threadID = v
+	}
+	turnID := "turn_fake"
+	if v := os.Getenv("FAKE_TURN_ID"); v != "" {
+		turnID = v
+	}
 	for in.Scan() {
 		line := in.Bytes()
 		var msg frame
@@ -62,7 +73,13 @@ func main() {
 				"data": []map[string]any{{"id": "gpt-fake", "model": "gpt-fake", "displayName": "GPT Fake"}},
 			}})
 		case "turn/start":
-			const turnID = "turn_fake"
+			// "early" streams a delta before the response, which is what the
+			// real server does; the client must bind it to this turn.
+			if mode == "early" {
+				enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+					"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "early ",
+				}})
+			}
 			enc.send(map[string]any{"id": *msg.ID, "result": map[string]any{
 				"turn": map[string]any{"id": turnID, "status": "inProgress"},
 			}})
@@ -70,15 +87,19 @@ func main() {
 				"threadId": threadID,
 				"turn":     map[string]any{"id": turnID, "status": "inProgress", "items": []any{}},
 			}})
-			// "slow" leaves the turn open so the test can interrupt it.
-			if mode != "slow" {
+			// "slow" and "interrupt-ignored" leave the turn open so the test
+			// can interrupt it.
+			if mode != "slow" && mode != "interrupt-ignored" {
 				runTurn(enc, mode, threadID, turnID)
 			}
 		case "turn/interrupt":
 			enc.send(map[string]any{"id": *msg.ID, "result": map[string]any{}})
+			if mode == "interrupt-ignored" {
+				break // a wedged server: no authoritative status ever arrives
+			}
 			enc.send(map[string]any{"method": "turn/completed", "params": map[string]any{
 				"threadId": threadID,
-				"turn":     map[string]any{"id": "turn_fake", "status": "interrupted"},
+				"turn":     map[string]any{"id": turnID, "status": "interrupted"},
 			}})
 		default:
 			if msg.ID != nil {
@@ -120,6 +141,70 @@ func runTurn(enc *encoder, mode, threadID, turnID string) {
 	case "refresh":
 		enc.send(map[string]any{"id": 9002, "method": "account/chatgptAuthTokens/refresh",
 			"params": map[string]any{"reason": "unauthorized", "previousAccountId": "acct-x"}})
+	case "burst":
+		for i := 0; i < 4000; i++ {
+			enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "x",
+			}})
+		}
+		for i := 0; i < 500; i++ {
+			enc.send(map[string]any{"method": "item/commandExecution/outputDelta", "params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "itemId": "c1", "delta": "y",
+			}})
+		}
+		complete("completed", nil)
+	case "stale":
+		// A turn this client never started, and a foreign thread: both must be
+		// dropped instead of bleeding into this turn's transcript.
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": "turn_other", "itemId": "m9", "delta": "STALE-TURN",
+		}})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": "thr_other", "turnId": turnID, "itemId": "m9", "delta": "STALE-THREAD",
+		}})
+		enc.send(map[string]any{"method": "turn/completed", "params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_other", "status": "failed"},
+		}})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "fresh",
+		}})
+		complete("completed", nil)
+	case "stale-late":
+		// Deliberately emitted from a turn/tool callback after the start
+		// response: same thread, a turn this client never started.
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": "turn_other", "itemId": "m9", "delta": "STALE-TURN",
+		}})
+		enc.send(map[string]any{"method": "turn/completed", "params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_other", "status": "failed"},
+		}})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "fresh",
+		}})
+		complete("completed", nil)
+	case "reasoning-burst":
+		for i := 0; i < 2000; i++ {
+			enc.send(map[string]any{"method": "item/reasoning/summaryTextDelta", "params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "itemId": "r1", "summaryIndex": 0, "delta": "think",
+			}})
+		}
+		complete("completed", nil)
+	case "double":
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "once",
+		}})
+		complete("completed", nil)
+		complete("failed", map[string]any{"message": "a second terminal must be ignored"})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "LATE",
+		}})
+	case "early":
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "after",
+		}})
+		complete("completed", nil)
 	case "eof":
 		os.Exit(0)
 	case "badjson":
@@ -214,4 +299,15 @@ func (e *encoder) send(v any) {
 	e.w.WriteByte('\n')
 	e.w.Flush()
 	e.mu.Unlock()
+}
+
+// ignoreCtrlC keeps the stand-in alive through console control events so an
+// interrupt has to travel the real protocol path.
+func ignoreCtrlC() {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, os.Interrupt)
+	go func() {
+		for range ch {
+		}
+	}()
 }

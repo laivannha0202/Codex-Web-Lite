@@ -17,7 +17,11 @@ import (
 )
 
 // fakeServer is the deterministic stand-in app-server, built once per test run.
-var fakeServer string
+// cwlBinary is the real CLI built by the cancellation tests.
+var (
+	fakeServer string
+	cwlBinary  string
+)
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "cwl-cli-fake-")
@@ -386,5 +390,57 @@ func TestModelsShowsCatalogFromAppServer(t *testing.T) {
 	}
 	if f.out.Len() == 0 {
 		t.Fatalf("no catalog output; stderr = %q", f.err.String())
+	}
+}
+
+// TestAPIKeyModeNeedsNoChatGPTProfile is the regression for API-key mode being
+// blocked by a missing ChatGPT profile.
+func TestAPIKeyModeNeedsNoChatGPTProfile(t *testing.T) {
+	t.Setenv(config.EnvDir, t.TempDir())
+	t.Setenv(codex.EnvAPIKey, "sk-test-key")
+	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
+	prev := modelCatalog
+	t.Cleanup(func() { modelCatalog = prev })
+	sawToken := ""
+	modelCatalog = func(_ context.Context, _, token string) ([]session.CatalogModel, error) {
+		sawToken = token
+		return []session.CatalogModel{{Slug: "gpt-api", DisplayName: "GPT API", Visibility: "list"}}, nil
+	}
+	paths, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveState(paths, config.State{Mode: config.ModeOpenAIAPI}); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, NonInteractive: true}
+	if code := Run(context.Background(), env, []string{"models"}); code != 0 {
+		t.Fatalf("models exit = %d (%s)", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "OpenAI API key") {
+		t.Fatalf("stdout = %q (API-key mode must not claim a ChatGPT profile)", out.String())
+	}
+	if sawToken != "sk-test-key" || !strings.Contains(out.String(), "gpt-api") {
+		t.Fatalf("catalog not reached with the API key; token=%q", sawToken)
+	}
+}
+
+// TestUnknownProviderModeFailsClosed covers a corrupted or hand-edited mode.
+func TestUnknownProviderModeFailsClosed(t *testing.T) {
+	t.Setenv(config.EnvDir, t.TempDir())
+	paths, err := config.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveState(paths, config.State{Mode: "gpt-free-tier"}); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
+	env := Env{Stdin: strings.NewReader(""), Stdout: out, Stderr: errOut, NonInteractive: true}
+	if code := Run(context.Background(), env, []string{"models"}); code == 0 {
+		t.Fatalf("unknown mode was accepted; stdout=%q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "unknown provider mode") {
+		t.Fatalf("stderr = %q", errOut.String())
 	}
 }

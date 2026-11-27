@@ -48,32 +48,52 @@ func openBrowser(url string) error {
 	return cmd.Process.Release()
 }
 
-// term is the shared terminal: one buffered reader, serialized prompts.
+// term is the single owner of terminal input. One goroutine reads lines and
+// hands them to whoever holds the prompt lock, so a prompt can be abandoned on
+// cancellation without losing the reader or stealing the next line.
 type term struct {
-	in     *bufio.Reader
-	out    io.Writer
-	err    io.Writer
-	mu     sync.Mutex
-	closed bool
+	lines chan string
+	out   io.Writer
+	err   io.Writer
+	mu    sync.Mutex
 }
 
 func newTerm(env Env) *term {
-	return &term{in: bufio.NewReaderSize(env.Stdin, 64<<10), out: env.Stdout, err: env.Stderr}
+	t := &term{lines: make(chan string, 16), out: env.Stdout, err: env.Stderr}
+	go func() {
+		defer close(t.lines)
+		in := bufio.NewReaderSize(env.Stdin, 64<<10)
+		for {
+			line, err := in.ReadString('\n')
+			if line != "" {
+				t.lines <- strings.TrimRight(line, "\r\n")
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return t
 }
 
-// ask prints a prompt and reads one line. EOF returns ok=false.
-func (t *term) ask(prompt string) (string, bool) {
+// ask prints a prompt and returns one line. ok is false on EOF or cancellation;
+// a line read by an abandoned prompt is kept for the next caller.
+func (t *term) ask(ctx context.Context, prompt string) (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	fmt.Fprint(t.out, prompt)
-	line, err := t.in.ReadString('\n')
-	if err != nil && line == "" {
+	if ctx.Err() != nil {
 		return "", false
 	}
-	return strings.TrimRight(line, "\r\n"), true
+	fmt.Fprint(t.out, prompt)
+	select {
+	case line, ok := <-t.lines:
+		return line, ok
+	case <-ctx.Done():
+		return "", false
+	}
 }
 
-// print writes a line to stdout under the prompt lock.
+// print writes to stdout under the prompt lock.
 func (t *term) print(s string) {
 	t.mu.Lock()
 	fmt.Fprint(t.out, s)
@@ -94,7 +114,8 @@ type approver struct {
 	non bool
 }
 
-// ApproveCommand renders the exact command, cwd and scope, then waits.
+// ApproveCommand renders the exact command, cwd and scope, then waits for the
+// decision. Cancellation declines, which is the fail-closed answer.
 func (a *approver) ApproveCommand(ctx context.Context, req session.CommandApproval) string {
 	if a.non {
 		a.t.note("\n[approval required] command declined (non-interactive run)\n  " +
@@ -106,18 +127,44 @@ func (a *approver) ApproveCommand(ctx context.Context, req session.CommandApprov
 	if req.Network != nil && len(req.Network) > 0 && string(req.Network) != "null" {
 		b.WriteString("  network: requested for this command\n")
 	}
+	if req.Kind != "" && req.Kind != "command" {
+		fmt.Fprintf(&b, "  kind: %s\n", req.Kind)
+	}
 	fmt.Fprintf(&b, "  cwd: %s\n  cmd: %s\n", req.Cwd, req.Command)
 	if req.Reason != "" {
 		fmt.Fprintf(&b, "  why: %s\n", req.Reason)
 	}
 	b.WriteString("  [y] accept  [a] accept for session  [n] decline  [c] cancel turn\n> ")
-	a.t.mu.Lock()
-	fmt.Fprint(a.t.out, b.String())
-	line, ok := readAnswer(a.t.in)
-	a.t.mu.Unlock()
+	line, ok := a.ask(ctx, b.String())
 	if !ok {
+		return "cancel"
+	}
+	return decision(line)
+}
+
+// ApproveFileChange asks about proposed edits.
+func (a *approver) ApproveFileChange(ctx context.Context, req session.FileChangeApproval) string {
+	if a.non {
+		a.t.note("\n[approval required] file change declined (non-interactive run)\n")
 		return "decline"
 	}
+	var b strings.Builder
+	b.WriteString("\n── approval: apply file changes ──\n")
+	if req.Reason != "" {
+		fmt.Fprintf(&b, "  why: %s\n", req.Reason)
+	}
+	if req.GrantRoot != "" {
+		fmt.Fprintf(&b, "  wants write access to: %s\n", req.GrantRoot)
+	}
+	b.WriteString("  [y] accept  [a] accept for session  [n] decline  [c] cancel turn\n> ")
+	line, ok := a.ask(ctx, b.String())
+	if !ok {
+		return "cancel"
+	}
+	return decision(line)
+}
+
+func decision(line string) string {
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
 		return "accept"
@@ -130,36 +177,8 @@ func (a *approver) ApproveCommand(ctx context.Context, req session.CommandApprov
 	}
 }
 
-// ApproveFileChange asks about proposed edits.
-func (a *approver) ApproveFileChange(ctx context.Context, req session.FileChangeApproval) string {
-	if a.non {
-		a.t.note("\n[approval required] file change declined (non-interactive run)\n")
-		return "decline"
-	}
-	a.t.mu.Lock()
-	fmt.Fprint(a.t.out, "\n── approval: apply file changes ──\n")
-	if req.Reason != "" {
-		fmt.Fprintf(a.t.out, "  why: %s\n", req.Reason)
-	}
-	if req.GrantRoot != "" {
-		fmt.Fprintf(a.t.out, "  wants write access to: %s\n", req.GrantRoot)
-	}
-	fmt.Fprint(a.t.out, "  [y] accept  [a] accept for session  [n] decline  [c] cancel turn\n> ")
-	line, ok := readAnswer(a.t.in)
-	a.t.mu.Unlock()
-	if !ok {
-		return "decline"
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return "accept"
-	case "a", "all":
-		return "acceptForSession"
-	case "c", "cancel":
-		return "cancel"
-	default:
-		return "decline"
-	}
+func (a *approver) ask(ctx context.Context, prompt string) (string, bool) {
+	return a.t.ask(ctx, prompt)
 }
 
 // RequestUserInput relays the agent's question. Empty answers are returned in
@@ -170,18 +189,17 @@ func (a *approver) RequestUserInput(ctx context.Context, req session.UserInputRe
 	}
 	answers := make(map[string][]string, len(req.Questions))
 	for _, q := range req.Questions {
-		a.t.mu.Lock()
-		fmt.Fprintf(a.t.out, "\n── question: %s ──\n  %s\n", q.Header, q.Quest)
+		var b strings.Builder
+		fmt.Fprintf(&b, "\n── question: %s ──\n  %s\n", q.Header, q.Quest)
 		for i, opt := range q.Options {
-			fmt.Fprintf(a.t.out, "  %d) %s", i+1, opt.Label)
+			fmt.Fprintf(&b, "  %d) %s", i+1, opt.Label)
 			if opt.Description != "" {
-				fmt.Fprintf(a.t.out, " — %s", opt.Description)
+				fmt.Fprintf(&b, " — %s", opt.Description)
 			}
-			fmt.Fprint(a.t.out, "\n")
+			b.WriteString("\n")
 		}
-		fmt.Fprint(a.t.out, "> ")
-		line, ok := readAnswer(a.t.in)
-		a.t.mu.Unlock()
+		b.WriteString("> ")
+		line, ok := a.ask(ctx, b.String())
 		if !ok {
 			return nil, errNonInteractive
 		}
@@ -200,14 +218,6 @@ func (a *approver) RequestUserInput(ctx context.Context, req session.UserInputRe
 
 var errNonInteractive = fmt.Errorf("user input is required but the run is non-interactive")
 
-func readAnswer(r *bufio.Reader) (string, bool) {
-	line, err := r.ReadString('\n')
-	if err != nil && line == "" {
-		return "", false
-	}
-	return line, true
-}
-
 func atoi(s string) (int, bool) {
 	n := 0
 	for i := 0; i < len(s); i++ {
@@ -220,8 +230,9 @@ func atoi(s string) (int, bool) {
 }
 
 func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i] + " …"
+	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	if len(s) > 200 {
+		return s[:200] + " …"
 	}
 	return s
 }
@@ -232,6 +243,9 @@ type tokens struct {
 	prof  *config.Profile
 }
 
+// RefreshTokens rotates the refresh token under the state lock and rejects a
+// response that belongs to a different account than the one the server was
+// using, so a rotation race cannot silently move the session elsewhere.
 func (t *tokens) RefreshTokens(ctx context.Context, previousAccountID string) (string, string, string, error) {
 	unlock, err := config.Lock(t.paths)
 	if err != nil {
@@ -242,8 +256,15 @@ func (t *tokens) RefreshTokens(ctx context.Context, previousAccountID string) (s
 	if err != nil {
 		return "", "", "", err
 	}
+	if previousAccountID != "" && prof.AccountID != "" && prof.AccountID != previousAccountID {
+		return "", "", "", fmt.Errorf("auth: server asked for account %s but the active account is %s; refusing to cross accounts",
+			previousAccountID, prof.AccountID)
+	}
 	if err := refreshProfile(ctx, t.paths, &prof); err != nil {
 		return "", "", "", err
+	}
+	if previousAccountID != "" && prof.AccountID != previousAccountID {
+		return "", "", "", fmt.Errorf("auth: refreshed token belongs to a different account; sign in again")
 	}
 	*t.prof = prof
 	return prof.AccessToken, prof.AccountID, prof.PlanType, nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -16,11 +17,15 @@ type Process struct {
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	stderr *tailBuffer
+
+	stopOnce sync.Once
+	stopErr  error
 }
 
 // Start spawns app-server with the given executable, argument vector, working
 // directory and environment. Output is captured for diagnostics, redacted
-// before it is ever displayed.
+// before it is ever displayed. The child is killed if ctx is cancelled before
+// it exits, so no orphan outlives the wrapper.
 func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, error) {
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = cwd
@@ -42,6 +47,12 @@ func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, 
 	}
 	p := &Process{Cmd: cmd, stdin: stdin, stdout: stdout, stderr: newTailBuffer(16 << 10)}
 	go func() { _, _ = io.Copy(p.stderr, stderrPipe) }()
+	if ctx != nil && ctx.Done() != nil {
+		go func() {
+			<-ctx.Done()
+			_ = p.Cmd.Process.Kill()
+		}()
+	}
 	return p, nil
 }
 
@@ -51,13 +62,19 @@ func (p *Process) Reader() io.Reader { return p.stdout }
 // Writer is the framed protocol sink (stdin).
 func (p *Process) Writer() io.Writer { return p.stdin }
 
-// StderrTail returns the last diagnostic lines captured from the child.
+// StderrTail returns the last diagnostic lines captured from the child. It is
+// safe to call while the child is still writing.
 func (p *Process) StderrTail() string { return p.stderr.String() }
 
 // Stop closes stdin (the signal app-server expects for a clean exit), waits for
 // the process with a bounded grace period, then kills it. Only this client's own
-// process is ever signalled.
+// process is ever signalled. Stop is idempotent.
 func (p *Process) Stop(grace time.Duration) error {
+	p.stopOnce.Do(func() { p.stopErr = p.stop(grace) })
+	return p.stopErr
+}
+
+func (p *Process) stop(grace time.Duration) error {
 	_ = p.stdin.Close()
 	done := make(chan error, 1)
 	go func() { done <- p.Cmd.Wait() }()
@@ -81,15 +98,13 @@ func (p *Process) Stop(grace time.Duration) error {
 
 func isExitOK(err error) bool {
 	var xe *exec.ExitError
-	if errors.As(err, &xe) {
-		return false
-	}
-	return false
+	return errors.As(err, &xe) && xe.Success()
 }
 
-// tailBuffer keeps the last n bytes written to it. Concurrent writes come from a
-// single io.Copy goroutine, so no locking is needed beyond the copy itself.
+// tailBuffer keeps the last n bytes written to it. Writes come from one io.Copy
+// goroutine while StderrTail may be read from another, so it locks.
 type tailBuffer struct {
+	mu  sync.Mutex
 	max int
 	buf []byte
 }
@@ -97,11 +112,17 @@ type tailBuffer struct {
 func newTailBuffer(max int) *tailBuffer { return &tailBuffer{max: max} }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.buf = append(t.buf, p...)
 	if len(t.buf) > t.max {
-		t.buf = t.buf[len(t.buf)-t.max:]
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
 	}
 	return len(p), nil
 }
 
-func (t *tailBuffer) String() string { return string(t.buf) }
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}

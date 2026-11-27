@@ -13,7 +13,9 @@ consent or an unavailable platform), `NOT SUPPORTED` (deliberately absent).
 | Thread start | `thread/start{model,cwd,approvalPolicy,sandbox,serviceName}` → `{thread:{id}}` | `TestTurnStreamsTextAndCompletes` | PASS |
 | Turn start and streaming | `turn/start`, `item/agentMessage/delta`, `item/reasoning/summaryTextDelta`, `item/commandExecution/outputDelta` | `TestTurnStreamsTextAndCompletes` | PASS |
 | Terminal status | `turn/completed{status=completed|failed|interrupted,error}` | `TestFailedTurnIsNotSuccess`, `TestInterrupt` | PASS |
-| Interrupt | `turn/interrupt{turnId}` | `TestInterrupt`, exit code 130 | PASS |
+| Interrupt | `turn/interrupt{turnId}` | `TestInterrupt`; `TestSignalInterruptsTurnAndExits130` (real Ctrl+C, exit 130) | PASS |
+| Wedged server after interrupt | bounded shutdown, second signal exits | `TestSecondSignalExitsImmediately`, `TestForceEndWhenServerIgnoresInterrupt` | PASS |
+| Approval prompt cancellation | approver must unblock on cancel | `TestApprovalCtxCancelUnblocksPrompt` | PASS |
 | Command approval | `item/commandExecution/requestApproval` → `{decision}` | `TestApprovalDecisionReachesServer` | PASS |
 | File-change approval | `item/fileChange/requestApproval` → `{decision}` | same handler path, non-interactive decline test | PASS |
 | Tool question | `item/tool/requestUserInput` → `{answers:{id:{answers:[…]}}}` | `Request` handler; non-interactive refuses | PASS |
@@ -65,7 +67,8 @@ consent or an unavailable platform), `NOT SUPPORTED` (deliberately absent).
 | Windows amd64 (this host) | `go build -trimpath ./cmd/cwl` | `go test ./...` | PASS |
 | Linux amd64 | `GOOS=linux GOARCH=amd64 go build` | not run | BLOCKED (no runner here) |
 | macOS arm64 | `GOOS=darwin GOARCH=arm64 go build` | not run | BLOCKED (no runner here) |
-| `go test -race` | requires cgo | no C compiler on this host | BLOCKED |
+| `go test -race` | requires cgo | `cgo: C compiler "gcc" not found` | BLOCKED |
+| SIGTERM | POSIX only | `supportsSigterm=false` on Windows; `TestSigtermInterruptsTurn` skips | NOT SUPPORTED (Windows) |
 
 ## Deliberate non-goals
 

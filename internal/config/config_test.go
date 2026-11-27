@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
@@ -147,5 +148,72 @@ func TestPlanScopeDetection(t *testing.T) {
 	missing := config.Profile{Scopes: []string{"openid", "resource.invoke"}}
 	if missing.HasPlanScope() {
 		t.Fatal("plan scope claimed without the grant")
+	}
+}
+
+// TestValidProfileIDRejectsTraversal covers stored or typed ids escaping the
+// private profiles directory.
+func TestValidProfileIDRejectsTraversal(t *testing.T) {
+	bad := []string{
+		"", "..", "../x", "../../etc/passwd", "a/b", `a\b`, "a.b", "-lead", "_lead",
+		"with space", "with\nnewline", "con:", strings.Repeat("a", 65),
+	}
+	for _, id := range bad {
+		if config.ValidProfileID(id) {
+			t.Errorf("config.ValidProfileID(%q) = true, want false", id)
+		}
+	}
+	for _, id := range []string{"work", "a", "person-2", "A_b-9"} {
+		if !config.ValidProfileID(id) {
+			t.Errorf("config.ValidProfileID(%q) = false, want true", id)
+		}
+	}
+}
+
+// TestProfilePathRejectsInvalidID covers a path escaping on an empty id.
+func TestProfilePathRejectsInvalidID(t *testing.T) {
+	p := config.Paths{Profiles: filepath.Join(t.TempDir(), "profiles")}
+	if got := p.ProfilePath("../../evil"); got != "" {
+		t.Fatalf("ProfilePath = %q, want empty", got)
+	}
+	if got := p.ProfilePath(""); got != "" {
+		t.Fatalf("empty id produced %q", got)
+	}
+}
+
+// TestLoadProfileRefusesSymlink covers a link planted in the private tree
+// redirecting credential reads.
+func TestLoadProfileRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	p := config.Paths{Root: root, Profiles: filepath.Join(root, "profiles")}
+	if err := os.MkdirAll(p.Profiles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "elsewhere.json")
+	if err := os.WriteFile(target, []byte(`{"id":"work"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := p.ProfilePath("work")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := config.LoadProfile(p, "work"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked profile was accepted: %v", err)
+	}
+	if err := config.SaveProfile(p, config.Profile{ID: "work"}); err == nil {
+		t.Fatal("SaveProfile wrote through a symlink")
+	}
+}
+
+// TestSaveProfileRefusesDirectory covers a directory squatting on the credential
+// path, which would otherwise surface as a confusing write error later.
+func TestSaveProfileRefusesDirectory(t *testing.T) {
+	root := t.TempDir()
+	p := config.Paths{Root: root, Profiles: filepath.Join(root, "profiles")}
+	if err := os.MkdirAll(filepath.Join(p.Profiles, "work.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveProfile(p, config.Profile{ID: "work"}); err == nil {
+		t.Fatal("SaveProfile accepted a directory at the credential path")
 	}
 }
