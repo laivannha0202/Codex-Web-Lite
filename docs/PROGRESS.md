@@ -19,7 +19,7 @@ Go pass.
 | 3 Native integration | DONE (offline) | `internal/rpc` + `internal/session`: initialize/thread/turn, deltas, approvals, tool questions, token refresh request, interrupt, child-death truthfulness. 12 session tests + 9 rpc tests + 2 fuzzers |
 | 4 Context and intelligence | DONE (relay only) | Context, compaction, skills and subagents stay native; `cwl` renders `contextCompaction`, `plan`, `collabAgentToolCall`, MCP and dynamic tool items |
 | 5 Hardening | DONE (offline) | Fail-closed approvals, redaction, provider/account binding on resume, symlink-guarded uninstall, malformed-frame tolerance, fuzzers |
-| 6 Performance and packaging | DONE (Windows) | Reproducible `-trimpath` build; measurements and method in `docs/BENCHMARK.md`; CI matrix in `.github/workflows/ci.yml` (not yet executed — no remote) |
+| 6 Performance and packaging | DONE (Windows) | Reproducible `-trimpath` build; measurements and method in `docs/BENCHMARK.md`; CI matrix committed in `.github/workflows/ci.yml`, published, and its first run was blocked by the account billing lock (see execution log) |
 | 7 Final verification | PARTIAL | Clean build, vet, tests, smoke runs pass on this host. `-race`, Linux and macOS runs, and live inference are BLOCKED |
 
 ## Current environment
@@ -46,6 +46,9 @@ Go pass.
 | 2026-11-27 | Race detector | `CGO_ENABLED=1 go test -race ./...` | BLOCKED: `c compiler "gcc" not found` on this host |
 | 2026-11-27 | Cross-platform | `GOOS=linux`/`darwin` build+test | BLOCKED: no runner on this host |
 | 2026-11-27 | Live login/inference | not run | BLOCKED: needs explicit operator consent and consumes plan allowance |
+| 2026-11-27 | Minimum Go compatibility | `GOTOOLCHAIN=go1.24.11 go vet ./...` then `go test -count=1 ./...` | exit 0 — all eight packages `ok` under Go 1.24.11, matching the `go` directive |
+| 2026-11-27 | Publish | `git push -u origin main` | main at `4af6a3a`; local and remote SHA match |
+| 2026-11-27 | GitHub Actions run 45966709241 | automatic on push | FAILED before any step: annotation reads `The job was not started because your account is locked due to a billing issue.` (GitHub account issue, not a code failure). Logs require admin rights, so the check detail is only the annotation |
 
 ## Decisions
 - Go only for all new source, tests and helpers; the installed native Codex stays external.
@@ -60,6 +63,7 @@ Go pass.
 
 ## Known limitations
 - `go test -race`, Linux and macOS execution, and every live-account path are unverified here.
+- GitHub Actions has not executed this project yet: the first run (45966709241) was refused before any step because the owning account is locked for a billing issue. The workflow is committed but unproven.
 - Rate-limit probing via `account/rateLimits/read` is not implemented; `cwl usage` opens the settings page.
 - The optional official tunnel is not integrated.
 - Windows file secrecy relies on per-user profile ACLs; `0600` chmod is POSIX-only.
