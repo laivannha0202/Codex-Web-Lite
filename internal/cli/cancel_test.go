@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,12 +72,31 @@ func signedInHome(t *testing.T) string {
 	return root
 }
 
+// safeBuf is a buffer that the child's output goroutine fills while the test
+// reads it, so neither side races the other.
+type safeBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // startRun launches a real cwl process against the fake app-server.
-func startRun(t *testing.T, mode string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+func startRun(t *testing.T, mode string) (*exec.Cmd, *safeBuf, *safeBuf) {
 	t.Helper()
 	cmd := exec.Command(buildCwl(t), "run", "--cwd", t.TempDir(), "--", "clean the build dir")
 	cmd.Env = append(childEnv(mode), "CWL_HOME="+signedInHome(t), "CWL_CODEX="+fakeServer)
-	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	stdout, stderr := &safeBuf{}, &safeBuf{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	newProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
@@ -87,7 +107,7 @@ func startRun(t *testing.T, mode string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffe
 
 // waitForOutput polls captured output until the child is deep enough into a turn
 // that a signal exercises the interrupt path.
-func waitForOutput(buf *bytes.Buffer, want string, d time.Duration) bool {
+func waitForOutput(buf *safeBuf, want string, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		if strings.Contains(buf.String(), want) {

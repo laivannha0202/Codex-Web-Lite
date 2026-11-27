@@ -1,7 +1,8 @@
 # Implementation progress — Go Native Edition
 
-Status: source complete for every unblocked phase; **live account validation is
-BLOCKED on operator consent**. Last updated 2026-11-27.
+Status: Phase 3 hardening complete; every offline gate passes including
+`go test -race`. **Live account validation is BLOCKED on operator consent**, and
+CI stays BLOCKED by the GitHub account billing lock. Last updated 2026-11-27.
 
 ## Resume instructions
 Read `AGENTS.md`, `PROJECT_SPEC.md`, `MIGRATION.md`, `docs/UPSTREAM.md`, then this
@@ -22,7 +23,8 @@ Go pass.
 | 4 Context and intelligence | DONE (relay only) | Context, compaction, skills and subagents stay native; `cwl` renders `contextCompaction`, `plan`, `collabAgentToolCall`, MCP and dynamic tool items |
 | 5 Hardening | DONE (offline) | Fail-closed approvals, redaction, provider/account binding on resume, symlink-guarded uninstall, malformed-frame tolerance, fuzzers |
 | 6 Performance and packaging | DONE (Windows) | Reproducible `-trimpath` build; measurements and method in `docs/BENCHMARK.md`; CI matrix committed in `.github/workflows/ci.yml`, published, and its first run was blocked by the account billing lock (see execution log) |
-| 7 Final verification | PARTIAL | Clean build, vet, tests, smoke runs pass on this host. `-race`, Linux and macOS runs, and live inference are BLOCKED |
+| 8 Phase 3 hardening | DONE (offline) | Backpressure, turn ownership, process lifecycle, RPC replay/concurrency and Windows security re-audited: 17 new findings fixed, each with a regression test (`docs/AUDIT.md`). `gofmt -l .` empty, `go vet ./...` exit 0, `go test -count=1 ./...` exit 0, `go test -race ./...` exit 0, `-shuffle=on -count=50` clean |
+| 7 Final verification | PARTIAL | Clean build, vet, tests, race and smoke runs pass on this host. Linux/macOS execution and live inference are BLOCKED (no runner, no consent) |
 
 ## Current environment
 - OS/architecture: Windows 10.0.26100, amd64
@@ -55,7 +57,33 @@ Go pass.
 | 2026-11-27 | Live login/inference | not run | BLOCKED: needs explicit operator consent and consumes plan allowance |
 | 2026-11-27 | Minimum Go compatibility | `GOTOOLCHAIN=go1.24.11 go vet ./...` then `go test -count=1 ./...` | exit 0 — all eight packages `ok` under Go 1.24.11, matching the `go` directive |
 | 2026-11-27 | Publish | `git push -u origin main` | main at `4af6a3a`; local and remote SHA match |
+| 2026-11-27 | Phase 3 format/vet/tests | `gofmt -l .`; `go vet ./...`; `go test -count=1 ./...` | no output; exit 0; 8 packages `ok` |
+| 2026-11-27 | Phase 3 race detector | `PATH` with mingw-w64 `CC`; `go test -race -count=1 ./...` | exit 0 — auth, cli, codex, config, diagnostics, rpc, security, session all `ok` |
+| 2026-11-27 | Phase 3 flake check | `go test -shuffle=on -count=50 ./internal/rpc/ ./internal/session/` | exit 0 (65.9 s / 122.8 s) |
+| 2026-11-27 | Phase 3 fuzzing | `go test -run XXX -fuzz=FuzzDispatch -fuzztime=10s ./internal/rpc/`; same for `FuzzReadLine` | PASS, 1 139 992 and 494 743 execs, no crashers |
+| 2026-11-27 | Phase 3 benchmarks | `go test -run XXX -bench=. -benchmem -count=3 ./internal/rpc/` | readLine 106.5–108.9 ns/op (1 alloc); handleLine 824.9–834.5 ns/op (2 allocs) |
+| 2026-11-27 | Phase 3 release build | `go build -trimpath -o bin/cwl.exe ./cmd/cwl`; `GOOS=linux`/`darwin go build ./...` | exit 0, 11.8 MB; both cross-builds exit 0 |
+| 2026-11-27 | Phase 3 smoke | `CWL_HOME=$(mktemp -d) bin/cwl.exe doctor`; `bin/cwl.exe version` | exit 0 — `go OK`, `state OK`, `host OK`, `codex FAIL` (not installed on this shell), `profile WARN`; `cwl 0.1.0` |
 | 2026-11-27 | GitHub Actions run 45966709241 | automatic on push | FAILED before any step: annotation reads `The job was not started because your account is locked due to a billing issue.` (GitHub account issue, not a code failure). Logs require admin rights, so the check detail is only the annotation |
+
+## Live acceptance plan (not executed: needs operator consent)
+
+Each step consumes plan allowance, so it runs only when the operator says so.
+Record the exact command and output for every row.
+
+| # | Step | Command | Expected |
+|---|---|---|---|
+| L1 | Sign in with ChatGPT | `cwl login` in an interactive console | browser opens the official authorize page; callback on `127.0.0.1:1455`; `signed in as …` printed, profile written to `$CWL_HOME/profiles` |
+| L2 | Account truth | `cwl account status` | plan name and scopes, **no token** in output |
+| L3 | Model list | `cwl models` | server-provided models via `model/list`; exit 0 |
+| L4 | One real turn | `cwl run --cwd <scratch> -- "print hello"` | streamed deltas render, one terminal `completed`, exit 0 |
+| L5 | Approval path | `cwl run --cwd <scratch> -- "create a file named ok.txt"` | prompt shown, decision relayed, file created and item reported |
+| L6 | Interrupt | same as L4 with Ctrl+C mid-turn | `turn/interrupt` sent, authoritative status shown, exit 130 |
+| L7 | Resume | `cwl resume <id>` after L4 | same account/thread, history intact, no provider crossing |
+| L8 | Refresh | wait past access-token expiry, then L4 | `chatgptAuthTokens/refresh` answered; no second account adopted |
+| L9 | Uninstall | `cwl uninstall --yes` | only `cwl`-owned paths removed; no global Codex config touched |
+
+Blocked rows stay BLOCKED; they are never reported as PASS from a mock.
 
 ## Decisions
 - Go only for all new source, tests and helpers; the installed native Codex stays external.
@@ -75,4 +103,8 @@ Go pass.
 - GitHub Actions has not executed this project yet: the first run (45966709241) was refused before any step because the owning account is locked for a billing issue. The workflow is committed but unproven.
 - Rate-limit probing via `account/rateLimits/read` is not implemented; `cwl usage` opens the settings page.
 - The optional official tunnel is not integrated.
-- Windows file secrecy relies on per-user profile ACLs; `0600` chmod is POSIX-only.
+- Windows file secrecy is enforced by a protected DACL written at resolve time
+  (owner, SYSTEM, Administrators only); another process **as the same user** can
+  still read the profiles, because Windows has no per-application isolation.
+- `-race` requires a C toolchain (cgo); it is installed here under `D:\tools`,
+  so race results are real on this host but still depend on the environment.

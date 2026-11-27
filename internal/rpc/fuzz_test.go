@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,7 @@ func FuzzDispatch(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		h := &nopHandler{}
-		c := &Conn{handler: h, pending: map[int64]*pendingCall{}, done: make(chan struct{})}
+		c := &Conn{handler: h, pending: map[int64]*pendingCall{}, done: make(chan struct{}), w: &writeMux{w: io.Discard}}
 		c.handleLine([]byte(s))
 	})
 }

@@ -75,9 +75,10 @@ func TestDuplicateServerRequestAnsweredOnce(t *testing.T) {
 	}
 	p.server(req + "\n")
 	second := p.awaitFrame(t, 42)
-	errObj, ok := second["error"].(map[string]any)
-	if !ok || errObj["code"].(float64) != -32600 {
-		t.Fatalf("duplicate reply = %v", second)
+	// A retransmitted id is answered from the memo: the same reply, never a
+	// contradictory one, and the handler still ran once.
+	if _, ok := second["result"].(map[string]any); !ok || second["followup"] != first["followup"] {
+		t.Fatalf("replayed reply = %v, first = %v", second, first)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -212,6 +213,14 @@ func (h handlerFuncs) Notify(method string, params json.RawMessage) { h.notify(m
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// memoInUse reports whether an answered id is still executing.
+func (c *Conn) memoInUse(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.memo[key]
+	return e != nil && e.inUse
 }
 
 // pendingCount is a test-only view of the pending table.

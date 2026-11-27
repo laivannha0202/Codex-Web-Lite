@@ -3,6 +3,7 @@ package rpc
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func BenchmarkReadLine(b *testing.B) {
 }
 
 func BenchmarkHandleLine(b *testing.B) {
-	c := &Conn{handler: nopHandler{}, pending: map[int64]*pendingCall{}, done: make(chan struct{}), seen: map[string]struct{}{}}
+	c := &Conn{handler: nopHandler{}, pending: map[int64]*pendingCall{}, done: make(chan struct{}), w: &writeMux{w: io.Discard}}
 	line := []byte(frame[:len(frame)-1])
 	b.SetBytes(int64(len(line)))
 	b.ReportAllocs()

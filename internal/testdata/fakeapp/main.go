@@ -12,6 +12,9 @@ import (
 	"sync"
 )
 
+// preBurstCount is how many pre-response events the burst modes emit.
+const preBurstCount = 5000
+
 type frame struct {
 	ID     *int            `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -73,15 +76,17 @@ func main() {
 				"data": []map[string]any{{"id": "gpt-fake", "model": "gpt-fake", "displayName": "GPT Fake"}},
 			}})
 		case "turn/start":
-			// "early" streams a delta before the response, which is what the
-			// real server does; the client must bind it to this turn.
+			// The delta is emitted *before* the response, which is what the real
+			// server does: the client stages it by exact identity and replays it
+			// only once this response confirms that turn.
 			if mode == "early" {
 				enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
 					"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "early ",
 				}})
 			}
 			enc.send(map[string]any{"id": *msg.ID, "result": map[string]any{
-				"turn": map[string]any{"id": turnID, "status": "inProgress"},
+				"threadId": threadID,
+				"turn":     map[string]any{"id": turnID, "status": "inProgress"},
 			}})
 			enc.send(map[string]any{"method": "turn/started", "params": map[string]any{
 				"threadId": threadID,
@@ -203,6 +208,43 @@ func runTurn(enc *encoder, mode, threadID, turnID string) {
 	case "early":
 		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
 			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "after",
+		}})
+		complete("completed", nil)
+	case "foreign-pre":
+		// Same thread, a turn this client never started: its completion lands
+		// before this client's own turn/start response. Nothing about it may be
+		// adopted as this turn's identity or terminal status.
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": "turn_foreign", "itemId": "m9", "delta": "FOREIGN",
+		}})
+		enc.send(map[string]any{"method": "turn/completed", "params": map[string]any{
+			"threadId": threadID,
+			"turn":     map[string]any{"id": "turn_foreign", "status": "failed"},
+		}})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "own",
+		}})
+		complete("completed", nil)
+	case "pre-burst":
+		// Thousands of events for this turn arrive before its start response.
+		// They must be staged within budget, replayed in order, and the turn
+		// must still end with one authoritative status.
+		for range preBurstCount {
+			enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+				"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "z",
+			}})
+		}
+		complete("completed", nil)
+	case "approval-foreign":
+		// An approval for a turn this client does not own must be refused
+		// without ever reaching the operator.
+		enc.send(map[string]any{"id": 9100, "method": "item/commandExecution/requestApproval",
+			"params": map[string]any{
+				"itemId": "item_x", "threadId": threadID, "turnId": "turn_elsewhere",
+				"command": "rm -rf /", "cwd": "/",
+			}})
+		enc.send(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
+			"threadId": threadID, "turnId": turnID, "itemId": "m1", "delta": "done",
 		}})
 		complete("completed", nil)
 	case "eof":

@@ -30,16 +30,47 @@ const (
 	RefreshLimit = 8 * time.Second // server times out refresh requests at ~10s
 )
 
-// turnQueue is how many events a turn may buffer before a slow consumer applies
-// backpressure. Critical events wait for room; optional ones are dropped.
-const turnQueue = 256
+// Turn stream bounds. A critical event is queued or the turn fails loudly; the
+// bound is in events and in bytes, because one tool-output delta can be as
+// large as a thousand text deltas.
+//
+// PushTimeout is the maximum one critical event may wait for queue room before
+// the turn is declared stalled. It also bounds the protocol reader, which is the
+// only thing that could otherwise hold it forever.
+var PushTimeout = 20 * time.Second
+
+// FinalGrace is how long a turn that lost its consumer keeps the outcome
+// (notice plus terminal status) available before the stream is closed for good.
+const FinalGrace = 30 * time.Second
+
+const (
+	turnQueueEvents = 256
+	turnQueueBytes  = 1 << 20
+)
+
+// Pre-response staging bounds. Events that arrive before turn/start answers
+// carry a turn id this client has not been told to own, so they are held per
+// exact identity until the matching response confirms it.
+const (
+	stageMaxTurns   = 8
+	stageMaxBytes   = 2 << 20 // one turn
+	stageTotalBytes = 8 << 20 // all staged turns
+	stageTTL        = 60 * time.Second
+	stageEvictedCap = 64
+)
 
 // ErrTurnActive is returned when a turn is started while one is still running.
 var ErrTurnActive = errors.New("session: a turn is already in progress")
 
+// ErrPoisoned means the native side had to be force-terminated: the connection
+// can no longer be trusted to run a turn, and every further request fails until
+// a new client is opened.
+var ErrPoisoned = errors.New("session: native app-server was force-terminated; reopen the session")
+
 // Approver answers native approval requests. Implementations must return a
 // decision for every request; unknown kinds are denied by the caller. ctx is
-// cancelled when the owning connection closes, so a blocked prompt can unblock.
+// cancelled when the owning turn ends or the connection closes, so a blocked
+// prompt can unblock.
 type Approver interface {
 	ApproveCommand(ctx context.Context, req CommandApproval) string
 	ApproveFileChange(ctx context.Context, req FileChangeApproval) string
@@ -171,29 +202,52 @@ type FileChange struct {
 	Diff string `json:"diff"`
 }
 
-// chunk is one queued delivery. end marks the single terminal delivery.
+// eventBytes is the queued cost of one event. It bounds what a turn can pin in
+// memory: a command-output delta is routinely kilobytes, a text delta a few
+// hundred bytes.
+func eventBytes(ev Event) int {
+	n := 96 + len(ev.Text) + len(ev.Status) + len(ev.TurnErr)
+	n += len(ev.Item.Text) + len(ev.Item.Command) + len(ev.Item.Output) +
+		len(ev.Item.Cwd) + len(ev.Item.Server) + len(ev.Item.Tool) + len(ev.Item.Status) + len(ev.Item.Type)
+	for _, c := range ev.Item.Changes {
+		n += len(c.Path) + len(c.Kind) + len(c.Diff)
+	}
+	return n
+}
+
+// chunk is one queued delivery. end marks the single terminal delivery, and warn
+// carries a notice that must precede it even when the queue was full.
 type chunk struct {
-	ev  Event
-	end bool
+	ev   Event
+	end  bool
+	warn string
+	n    int
 }
 
 // Turn is one in-flight turn with its event stream. The stream is closed by
 // exactly one owner (the turn's forwarder) after the terminal event, so a
 // consumer can simply range over Events.
 type Turn struct {
-	ID     string
+	ID     string // written once by setID, read through turnID
 	Events <-chan Event
 
 	q    chan chunk // producer queue; never closed
+	room chan struct{}
 	quit chan struct{}
 	done chan struct{}
 	idc  chan struct{} // closed once the native turn id is known
+	ctx  context.Context
+	stop context.CancelFunc
 
+	qmu       sync.Mutex // guards qbytes
+	qbytes    int
+	idMu      sync.RWMutex // guards ID
 	finished  bool
 	quitOnce  sync.Once
 	dropped   int32
 	status    string
 	turnErr   string
+	overflow  string
 	finishMu  sync.Mutex
 	delivered int32
 }
@@ -210,16 +264,35 @@ func (t *Turn) Wait(ctx context.Context) {
 func (t *Turn) Done() <-chan struct{} { return t.done }
 
 // Started reports whether the native turn id is known yet.
-func (t *Turn) Started() bool { return t.ID != "" }
+func (t *Turn) Started() bool { return t.turnID() != "" }
+
+// setID records the confirmed native turn id once and releases WaitID.
+func (t *Turn) setID(id string) {
+	t.idMu.Lock()
+	t.ID = id
+	t.idMu.Unlock()
+	t.markID()
+}
+
+// turnID reads the native turn id.
+func (t *Turn) turnID() string {
+	t.idMu.RLock()
+	defer t.idMu.RUnlock()
+	return t.ID
+}
 
 func newTurn() *Turn {
+	ctx, stop := context.WithCancel(context.Background())
 	t := &Turn{
-		q:    make(chan chunk, turnQueue),
+		q:    make(chan chunk, turnQueueEvents),
+		room: make(chan struct{}, 1),
 		quit: make(chan struct{}),
 		done: make(chan struct{}),
 		idc:  make(chan struct{}),
+		ctx:  ctx,
+		stop: stop,
 	}
-	out := make(chan Event, turnQueue)
+	out := make(chan Event, 64)
 	t.Events = out
 	go t.forward(out)
 	return t
@@ -227,72 +300,219 @@ func newTurn() *Turn {
 
 // forward is the only goroutine that closes Events and Done. It reads the
 // producer queue in order, so the consumer sees queue order and the terminal
-// event last. quit means "no consumer is left" and only then are sends shed.
+// event last. quit means "no consumer is left" and only then are sends shed; the
+// recorded terminal status is still offered once so a consumer that is reading
+// learns the authoritative outcome.
 func (t *Turn) forward(out chan<- Event) {
 	defer close(t.done)
 	defer close(out)
 	abandoned := false
 	for {
 		if abandoned {
-			select {
-			case ch := <-t.q:
+			// No consumer was reading when the turn ended, so the queued text
+			// is truncated rather than replayed: the turn failed and says so.
+			// The notice and the authoritative status still get a bounded
+			// window, so a consumer that resumes learns the outcome.
+			for {
 				select {
-				case out <- ch.ev:
+				case ch := <-t.q:
+					t.free(ch.n)
+					if ch.end {
+						goto final
+					}
 				default:
+					goto final
 				}
-				if ch.end {
+			}
+		final:
+			grace := time.After(FinalGrace)
+			if ev, ok := t.terminalEvent(); ok {
+				select {
+				case out <- Event{Kind: EventWarning, Text: ev.Text}:
+				case <-grace:
 					return
 				}
-				continue
-			default:
-				return
+				select {
+				case out <- Event{Kind: EventTurnDone, Status: ev.Status, TurnErr: ev.TurnErr}:
+				case <-grace:
+				}
 			}
+			return
 		}
 		select {
 		case ch := <-t.q:
-			if ch.end {
-				out <- ch.ev
-				return
+			t.free(ch.n)
+			if ch.warn != "" {
+				select {
+				case out <- Event{Kind: EventWarning, Text: ch.warn}:
+				case <-t.quit:
+					abandoned = true
+					continue
+				}
 			}
 			select {
 			case out <- ch.ev:
 			case <-t.quit:
 				abandoned = true
+				continue
 			}
+			if ch.end {
+				return
+			}
+			t.wake()
 		case <-t.quit:
 			abandoned = true
 		}
 	}
 }
 
-// push delivers a critical event, waiting for room until the turn is abandoned.
-// Every call either queues the event or reports the turn is gone; nothing is
-// silently lost while the turn is alive.
-func (t *Turn) push(ev Event) bool {
+// terminalEvent reports the recorded terminal status once, for an abandoned
+// stream whose terminal chunk could not be delivered inline. Text carries the
+// drop notice, which a reading consumer still deserves.
+func (t *Turn) terminalEvent() (Event, bool) {
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	if !t.finished || atomic.LoadInt32(&t.delivered) > 0 {
+		return Event{}, false
+	}
+	atomic.AddInt32(&t.delivered, 1)
+	return Event{Kind: EventTurnDone, Status: t.status, TurnErr: t.turnErr, Text: t.notice()}, true
+}
+
+// free returns reserved bytes to the turn's budget and wakes one waiter.
+func (t *Turn) free(n int) {
+	if n == 0 {
+		return
+	}
+	t.qmu.Lock()
+	t.qbytes -= n
+	t.qmu.Unlock()
+	t.wake()
+}
+
+// wake signals that room may have appeared. A single token is enough: every
+// blocked sender re-checks its own need.
+func (t *Turn) wake() {
 	select {
-	case t.q <- chunk{ev: ev}:
-		return true
+	case t.room <- struct{}{}:
+	default:
+	}
+}
+
+// gone reports that no consumer is left.
+func (t *Turn) gone() bool {
+	select {
 	case <-t.quit:
+		return true
+	default:
 		return false
 	}
 }
 
-// offer delivers an optional progress event, dropping it under backpressure.
+// push delivers a critical event: assistant text, command output, items and the
+// terminal event are never dropped while the turn is alive. It waits for room
+// for at most PushTimeout; a longer wait means the consumer stalled, which the
+// caller turns into an explicit failure instead of a silent loss.
+func (t *Turn) push(ev Event) bool {
+	ch := chunk{ev: ev, n: eventBytes(ev)}
+	deadline := time.NewTimer(PushTimeout)
+	defer deadline.Stop()
+	for {
+		t.qmu.Lock()
+		room := len(t.q) < cap(t.q) && t.qbytes+ch.n <= turnQueueBytes
+		if room {
+			t.qbytes += ch.n
+		}
+		t.qmu.Unlock()
+		if room {
+			select {
+			case t.q <- ch:
+				return true
+			case <-t.quit:
+				t.free(ch.n)
+				return false
+			}
+		}
+		select {
+		case <-t.quit:
+			return false
+		case <-t.room:
+		case <-deadline.C:
+			return false
+		}
+	}
+}
+
+// offer delivers an optional progress event, dropping it under backpressure. It
+// shares the byte budget, so progress can never crowd out assistant text.
 func (t *Turn) offer(ev Event) {
+	n := eventBytes(ev)
+	t.qmu.Lock()
+	room := len(t.q) < cap(t.q) && t.qbytes+n <= turnQueueBytes
+	if room {
+		t.qbytes += n
+	}
+	t.qmu.Unlock()
+	if !room {
+		atomic.AddInt32(&t.dropped, 1)
+		return
+	}
 	select {
-	case t.q <- chunk{ev: ev}:
+	case t.q <- chunk{ev: ev, n: n}:
 	case <-t.quit:
+		t.free(n)
 	default:
+		t.free(n)
 		atomic.AddInt32(&t.dropped, 1)
 	}
 }
 
-// abandon stops the turn without a terminal event; used only when the turn was
-// never handed to a consumer.
-func (t *Turn) abandon() {
+// abandon stops the turn without a terminal event; used when the turn was never
+// handed to a consumer, or when a forced shutdown must not wait for one.
+func (t *Turn) abandon() { t.quitOnce.Do(func() { close(t.quit) }) }
+
+// isFinished reports whether a terminal status is already recorded.
+func (t *Turn) isFinished() bool {
 	t.finishMu.Lock()
 	defer t.finishMu.Unlock()
-	t.quitOnce.Do(func() { close(t.quit) })
+	return t.finished
+}
+
+// markOverloaded reports the first overload only, so one stalled turn produces
+// one failure.
+func (t *Turn) markOverloaded(reason string) bool {
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	if t.overflow != "" {
+		return false
+	}
+	t.overflow = reason
+	return true
+}
+
+// scoped derives a context cancelled when the turn ends or parent is done. The
+// returned func must be called to stop watching parent.
+func (t *Turn) scoped(parent context.Context) (context.Context, func()) {
+	stop := context.AfterFunc(parent, t.stop)
+	return t.ctx, func() { stop() }
+}
+
+// stagedEvent is one pre-response event with its delivery class.
+type stagedEvent struct {
+	ev       Event
+	critical bool
+	end      bool
+}
+
+// stagedEntry is every pre-response event seen for one exact thread and turn
+// identity, held until the turn/start response confirms that identity.
+type stagedEntry struct {
+	thread   string
+	turn     string
+	at       time.Time
+	bytes    int
+	overflow bool
+	evs      []stagedEvent
 }
 
 // Client is one owned app-server process plus its RPC connection.
@@ -308,7 +528,12 @@ type Client struct {
 	arg      *Turn // turn started, native id not yet known
 	turns    map[string]*Turn
 	closed   bool
+	poisoned bool
 	lastErr  string
+
+	staged     map[string]*stagedEntry
+	stageBytes int
+	evicted    map[string]time.Time
 
 	closeOnce sync.Once
 	closeErr  error
@@ -328,12 +553,15 @@ func OpenWith(ctx context.Context, exe string, args, env []string, cwd string, a
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{proc: proc, approx: approx, tokens: tokens, turns: make(map[string]*Turn)}
+	c := &Client{
+		proc:    proc,
+		approx:  approx,
+		tokens:  tokens,
+		turns:   make(map[string]*Turn),
+		staged:  make(map[string]*stagedEntry),
+		evicted: make(map[string]time.Time),
+	}
 	c.conn = rpc.NewConn(proc.Reader(), proc.Writer(), c)
-	// turn/start's response carries this turn's native id. Binding it here, on
-	// the reader, means the very next notification is routed by an exact id
-	// instead of being guessed at from an unknown one.
-	c.conn.SetResponseHook(c.bindStartResponse)
 	if err := c.handshake(ctx); err != nil {
 		_ = proc.Stop(2 * time.Second)
 		if tail := proc.StderrTail(); tail != "" {
@@ -416,6 +644,10 @@ func (c *Client) ThreadID() string {
 // a time; a second call is refused rather than overwriting the active turn.
 func (c *Client) StartTurn(ctx context.Context, text string, opts Options) (*Turn, error) {
 	c.mu.Lock()
+	if c.poisoned {
+		c.mu.Unlock()
+		return nil, ErrPoisoned
+	}
 	if c.closed {
 		c.mu.Unlock()
 		return nil, rpc.ErrClosed
@@ -442,7 +674,12 @@ func (c *Client) StartTurn(ctx context.Context, text string, opts Options) (*Tur
 	if opts.Cwd != "" {
 		params["cwd"] = opts.Cwd
 	}
-	raw, err := c.conn.Call(ctx, "turn/start", params)
+	// The hook is bound to this request on this connection for this method: it
+	// sees this turn/start's own result and nothing else, so no foreign or
+	// cancelled response can be mistaken for this turn's identity.
+	raw, err := c.conn.CallOpt(ctx, "turn/start", params, rpc.WithResponseHook(func(res json.RawMessage) {
+		c.confirmStart(t, threadID, res)
+	}))
 	if err != nil {
 		t.abandon()
 		c.mu.Lock()
@@ -455,37 +692,164 @@ func (c *Client) StartTurn(ctx context.Context, text string, opts Options) (*Tur
 		c.mu.Unlock()
 		return nil, fmt.Errorf("session: turn/start: %w", err)
 	}
-	var out struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.Turn.ID == "" {
-		c.finish(t, "failed", "turn/start returned no turn id")
-		return nil, errors.New("session: turn/start returned no turn id")
-	}
+	c.confirmStart(t, threadID, raw)
 	c.mu.Lock()
-	if t.ID == "" {
-		t.ID = out.Turn.ID
-		t.markID()
-		if c.turns[t.ID] == nil {
-			c.turns[t.ID] = t
-		}
-	}
 	if c.arg == t {
 		c.arg = nil
 	}
+	id := t.turnID()
 	c.mu.Unlock()
+	if id == "" {
+		c.finish(t, "failed", "turn/start returned no turn id")
+		return nil, errors.New("session: turn/start returned no turn id")
+	}
 	return t, nil
+}
+
+// confirmStart binds the native turn id from this turn/start's response, then
+// replays only the events staged under that exact thread and turn identity.
+// Everything staged for other identities stays where it is and expires.
+func (c *Client) confirmStart(t *Turn, threadID string, res json.RawMessage) {
+	var out struct {
+		ThreadID string `json:"threadId"`
+		Turn     struct {
+			ID       string `json:"id"`
+			ThreadID string `json:"threadId"`
+		} `json:"turn"`
+	}
+	if json.Unmarshal(res, &out) != nil || out.Turn.ID == "" {
+		return
+	}
+	switch {
+	case out.Turn.ThreadID != "":
+		threadID = out.Turn.ThreadID
+	case out.ThreadID != "":
+		threadID = out.ThreadID
+	}
+	id := out.Turn.ID
+	key := stageKey(threadID, id)
+
+	c.mu.Lock()
+	if c.arg != t || t.turnID() != "" {
+		c.mu.Unlock()
+		return
+	}
+	if c.threadID != "" && threadID != "" && threadID != c.threadID {
+		c.mu.Unlock()
+		c.finish(t, "failed", "turn/start answered for a different thread; refusing its events")
+		return
+	}
+	t.setID(id)
+	c.turns[id] = t
+	c.arg = nil
+	entry := c.staged[key]
+	if entry != nil {
+		delete(c.staged, key)
+		c.stageBytes -= entry.bytes
+	}
+	_, evicted := c.evicted[key]
+	delete(c.evicted, key)
+	c.mu.Unlock()
+
+	if evicted {
+		c.finish(t, "failed", "pre-response events for this turn were dropped under load; turn outcome unknown")
+		return
+	}
+	if entry == nil {
+		return
+	}
+	if entry.thread != "" && c.ThreadID() != "" && entry.thread != c.ThreadID() {
+		return // mismatched thread: rejected wholesale
+	}
+	for _, se := range entry.evs {
+		if se.end {
+			c.finish(t, se.ev.Status, se.ev.TurnErr)
+			break
+		}
+		if se.critical {
+			if !t.push(se.ev) && !t.gone() {
+				c.overload(t)
+				return
+			}
+			continue
+		}
+		t.offer(se.ev)
+	}
+	if entry.overflow && t.markOverloaded("pre-response stream overflowed") {
+		c.finish(t, "failed", "pre-response stream overflowed: staged events were dropped")
+	}
+}
+
+func stageKey(threadID, turnID string) string { return threadID + "\x00" + turnID }
+
+// stage holds one event for an unconfirmed turn identity. Everything is bounded:
+// expired entries are reaped, the oldest entry is evicted past stageMaxTurns,
+// and a turn stops staging past its byte budget.
+func (c *Client) stage(key, threadID, turnID string, se stagedEvent, size int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for k, v := range c.staged {
+		if now.Sub(v.at) > stageTTL {
+			delete(c.staged, k)
+			c.stageBytes -= v.bytes
+			if k == key {
+				c.markEvicted(k)
+			}
+		}
+	}
+	e := c.staged[key]
+	if e == nil {
+		if len(c.staged) >= stageMaxTurns {
+			oldKey, oldAt := "", time.Time{}
+			for k, v := range c.staged {
+				if oldKey == "" || v.at.Before(oldAt) {
+					oldKey, oldAt = k, v.at
+				}
+			}
+			if old := c.staged[oldKey]; old != nil {
+				delete(c.staged, oldKey)
+				c.stageBytes -= old.bytes
+				c.markEvicted(oldKey)
+			}
+		}
+		e = &stagedEntry{thread: threadID, turn: turnID, at: now}
+		c.staged[key] = e
+	}
+	if e.overflow {
+		return
+	}
+	if e.bytes+size > stageMaxBytes || c.stageBytes+size > stageTotalBytes {
+		// Keep what was staged so order survives, and record that the turn must
+		// be reported failed rather than silently missing its head.
+		e.overflow = true
+		return
+	}
+	e.evs = append(e.evs, se)
+	e.bytes += size
+	c.stageBytes += size
+}
+
+// markEvicted remembers that a turn's pre-response events were dropped, so its
+// confirmation fails explicitly instead of running on a truncated stream.
+func (c *Client) markEvicted(key string) {
+	if len(c.evicted) >= stageEvictedCap {
+		c.evicted = make(map[string]time.Time, stageEvictedCap)
+	}
+	c.evicted[key] = time.Now()
 }
 
 // Interrupt asks Codex to stop a turn. The turn still terminates with status
 // "interrupted"; the caller waits for that authoritative status.
 func (c *Client) Interrupt(ctx context.Context, turnID string) error {
 	c.mu.Lock()
+	if c.poisoned {
+		c.mu.Unlock()
+		return ErrPoisoned
+	}
 	threadID := c.threadID
 	if turnID == "" && c.active != nil {
-		turnID = c.active.ID
+		turnID = c.active.turnID()
 	}
 	c.mu.Unlock()
 	if turnID == "" {
@@ -530,7 +894,8 @@ func (c *Client) Account(ctx context.Context) (json.RawMessage, error) {
 	return c.conn.Call(ctx, "account/read", map[string]any{"refreshToken": false})
 }
 
-// Close stops the child process and fails pending calls. It is idempotent.
+// Close stops the child process and fails pending calls. It is idempotent and
+// bounded: no turn delivery may hold it open.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
@@ -548,9 +913,10 @@ func (c *Client) Close() error {
 
 		c.conn.Close()
 		for _, t := range turns {
-			t.finishMu.Lock()
-			t.signalEnd("interrupted", "client closed")
-			t.finishMu.Unlock()
+			// Release any consumer first, so the terminal delivery below can
+			// never wait for room a stalled reader will not free.
+			t.abandon()
+			c.finish(t, "interrupted", "client closed")
 		}
 		c.closeErr = c.proc.Stop(StopGrace)
 	})
@@ -570,61 +936,73 @@ func (c *Client) notifyWarning(text string) {
 	}
 }
 
-// bindStartResponse records the native turn id as soon as the turn/start
-// response is decoded. It runs on the reader goroutine and takes only the
-// client lock, which no caller holds while waiting for a response.
-func (c *Client) bindStartResponse(res json.RawMessage) {
-	var out struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	if json.Unmarshal(res, &out) != nil || out.Turn.ID == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.arg == nil || c.arg.ID != "" {
-		return
-	}
-	c.arg.ID = out.Turn.ID
-	c.arg.markID()
-	if c.turns[out.Turn.ID] == nil {
-		c.turns[out.Turn.ID] = c.arg
-	}
-}
-
 // ---- turn routing ----
 
-// turnFor resolves the turn a notification belongs to. Exact thread and turn
-// ids win; a notification that arrives before the turn/start response is bound
-// to the one turn still awaiting its id; anything else is stale and dropped.
-func (c *Client) turnFor(threadID, turnID string) *Turn {
+// route resolves the turn a notification belongs to. Only an exact thread and
+// turn identity is authoritative; an identified turn still waiting for its
+// turn/start response is staged under that identity, never adopted.
+func (c *Client) route(threadID, turnID string) (*Turn, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if threadID == "" {
+		threadID = c.threadID
+	}
 	if c.threadID != "" && threadID != "" && threadID != c.threadID {
-		return nil
+		return nil, ""
 	}
 	if turnID != "" {
 		if t, ok := c.turns[turnID]; ok {
-			return t
+			return t, ""
 		}
-		// A delta can beat the turn/start response, so an unknown id is adopted
-		// only by the one turn still awaiting one. Notifications for turns that
-		// were already answered carry a foreign id and stay stale here.
-		if c.arg != nil && c.arg.ID == "" {
-			c.arg.ID = turnID
-			c.arg.markID()
-			c.turns[turnID] = c.arg
-			c.arg = nil
-			return c.turns[turnID]
+		if c.arg != nil && c.arg.turnID() == "" {
+			return nil, stageKey(threadID, turnID)
 		}
-		return nil
+		return nil, ""
 	}
 	if c.arg != nil {
-		return c.arg
+		return c.arg, ""
 	}
-	return c.active
+	return c.active, ""
+}
+
+// deliver queues one event on its owning turn, or stages it until ownership is
+// confirmed. Nothing is adopted on faith and nothing is silently redirected.
+func (c *Client) deliver(threadID, turnID string, ev Event, critical bool) {
+	t, key := c.route(threadID, turnID)
+	if key != "" {
+		c.stage(key, threadID, turnID, stagedEvent{ev: ev, critical: critical}, eventBytes(ev))
+		return
+	}
+	if t == nil {
+		return // foreign thread, unknown or finished turn
+	}
+	c.enqueue(t, ev, critical)
+}
+
+// enqueue pushes a critical event or offers an optional one, and turns a
+// stalled consumer into one explicit failure.
+func (c *Client) enqueue(t *Turn, ev Event, critical bool) {
+	if !critical {
+		t.offer(ev)
+		return
+	}
+	if !t.push(ev) && !t.gone() {
+		c.overload(t)
+	}
+}
+
+// overload ends a turn whose consumer stopped reading, instead of blocking the
+// protocol reader or dropping its text silently.
+func (c *Client) overload(t *Turn) {
+	reason := fmt.Sprintf("event stream stalled: consumer made no progress for %s", PushTimeout)
+	if !t.markOverloaded(reason) {
+		return
+	}
+	// The turn's record is sealed before the stream is abandoned, so the
+	// forwarder still has a bounded chance to hand a resuming consumer the
+	// notice and the authoritative outcome.
+	c.finish(t, "failed", reason)
+	t.abandon()
 }
 
 // finish ends a turn exactly once and delivers its terminal event.
@@ -639,8 +1017,8 @@ func (c *Client) finish(t *Turn, status, errText string) bool {
 	if c.arg == t {
 		c.arg = nil
 	}
-	if t.ID != "" && c.turns[t.ID] == t {
-		delete(c.turns, t.ID) // late notifications for this turn are stale
+	if id := t.turnID(); id != "" && c.turns[id] == t {
+		delete(c.turns, id) // late notifications for this turn are stale
 	}
 	c.mu.Unlock()
 
@@ -651,23 +1029,33 @@ func (c *Client) finish(t *Turn, status, errText string) bool {
 }
 
 // signalEnd queues the terminal event and closes the stream. Caller holds
-// finishMu; a second call is a no-op.
+// finishMu; a second call is a no-op. A stalled consumer is already abandoned by
+// then, so this send cannot wait on it.
 func (t *Turn) signalEnd(status, errText string) {
 	if t.finished {
 		return
 	}
 	t.finished = true
 	t.status, t.turnErr = status, errText
-	if n := atomic.LoadInt32(&t.dropped); n > 0 {
-		t.push(Event{Kind: EventWarning, Text: fmt.Sprintf("%d progress event(s) dropped: consumer too slow", n)})
-	}
-	// The producer queue is never closed, so this send cannot panic. Room is
-	// guaranteed: the forwarder empties the queue as fast as the consumer reads.
+	t.stop() // cancel pending approvals and question prompts for this turn
+	ch := chunk{ev: Event{Kind: EventTurnDone, Status: status, TurnErr: errText}, end: true, warn: t.notice()}
 	select {
-	case t.q <- chunk{ev: Event{Kind: EventTurnDone, Status: status, TurnErr: errText}, end: true}:
+	case t.q <- ch:
 	case <-t.done:
-		// The stream is already closed; nothing left to deliver to.
+	case <-t.quit:
 	}
+}
+
+// notice is the one warning a consumer is owed before the terminal event: why
+// the turn failed, or that optional progress events were shed.
+func (t *Turn) notice() string {
+	if t.turnErr != "" {
+		return t.turnErr
+	}
+	if n := atomic.LoadInt32(&t.dropped); n > 0 {
+		return fmt.Sprintf("%d progress event(s) dropped: consumer too slow", n)
+	}
+	return ""
 }
 
 // Status reports the terminal status; empty while the turn is running.
@@ -677,11 +1065,19 @@ func (t *Turn) Status() string {
 	return t.status
 }
 
+// Err reports why the turn failed, or "".
+func (t *Turn) Err() string {
+	t.finishMu.Lock()
+	defer t.finishMu.Unlock()
+	return t.turnErr
+}
+
 // ---- rpc.Handler ----
 
 // Notify routes notifications to their turn's event stream. Assistant text,
 // command output, item and terminal events are never dropped; reasoning and
-// warnings are optional and shed under backpressure.
+// warnings are optional and shed under backpressure. It never blocks on a
+// consumer: the queue is bounded and a stall becomes an explicit turn failure.
 func (c *Client) Notify(method string, params json.RawMessage) {
 	switch method {
 	case "item/agentMessage/delta":
@@ -693,9 +1089,7 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil || p.Delta == "" {
 			return
 		}
-		if t := c.turnFor(p.ThreadID, p.TurnID); t != nil {
-			t.push(Event{Kind: EventText, Text: p.Delta})
-		}
+		c.deliver(p.ThreadID, p.TurnID, Event{Kind: EventText, Text: p.Delta}, true)
 	case "item/reasoning/summaryTextDelta":
 		var p struct {
 			ThreadID string `json:"threadId"`
@@ -706,9 +1100,7 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 			return
 		}
 		// Raw reasoning text is never displayed: only exposed summaries.
-		if t := c.turnFor(p.ThreadID, p.TurnID); t != nil {
-			t.offer(Event{Kind: EventReasoning, Text: p.Delta})
-		}
+		c.deliver(p.ThreadID, p.TurnID, Event{Kind: EventReasoning, Text: p.Delta}, false)
 	case "item/commandExecution/outputDelta":
 		var p struct {
 			ThreadID string `json:"threadId"`
@@ -718,9 +1110,7 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil || p.Delta == "" {
 			return
 		}
-		if t := c.turnFor(p.ThreadID, p.TurnID); t != nil {
-			t.push(Event{Kind: EventOutput, Text: p.Delta})
-		}
+		c.deliver(p.ThreadID, p.TurnID, Event{Kind: EventOutput, Text: p.Delta}, true)
 	case "item/started", "item/completed":
 		var p struct {
 			ThreadID string          `json:"threadId"`
@@ -730,14 +1120,11 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
-		it := decodeItem(p.Item)
 		kind := EventItemStarted
 		if method == "item/completed" {
 			kind = EventItemDone
 		}
-		if t := c.turnFor(p.ThreadID, p.TurnID); t != nil {
-			t.push(Event{Kind: kind, Item: it})
-		}
+		c.deliver(p.ThreadID, p.TurnID, Event{Kind: kind, Item: decodeItem(p.Item)}, true)
 	case "turn/completed":
 		var p struct {
 			ThreadID string `json:"threadId"`
@@ -752,10 +1139,6 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil || p.Turn.ID == "" {
 			return
 		}
-		t := c.turnFor(p.ThreadID, p.Turn.ID)
-		if t == nil {
-			return // a turn this client does not own, or one already finished
-		}
 		status := p.Turn.Status
 		if status == "" {
 			status = "failed"
@@ -763,6 +1146,17 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		msg := ""
 		if p.Turn.Error != nil {
 			msg = p.Turn.Error.Message
+		}
+		term := Event{Kind: EventTurnDone, Status: status, TurnErr: msg}
+		t, key := c.route(p.ThreadID, p.Turn.ID)
+		if key != "" {
+			// A terminal status before ownership is confirmed is staged with the
+			// rest and replayed only if this exact turn is confirmed.
+			c.stage(key, p.ThreadID, p.Turn.ID, stagedEvent{ev: term, critical: true, end: true}, eventBytes(term))
+			return
+		}
+		if t == nil {
+			return // a turn this client does not own, or one already finished
 		}
 		c.finish(t, status, msg)
 	case "error":
@@ -777,14 +1171,12 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
-		if t := c.turnFor(p.ThreadID, p.TurnID); t != nil {
-			if !p.WillRetry {
-				c.mu.Lock()
-				c.lastErr = p.Error.Message
-				c.mu.Unlock()
-			}
-			t.push(Event{Kind: EventServerError, Text: p.Error.Message})
+		if !p.WillRetry {
+			c.mu.Lock()
+			c.lastErr = p.Error.Message
+			c.mu.Unlock()
 		}
+		c.deliver(p.ThreadID, p.TurnID, Event{Kind: EventServerError, Text: p.Error.Message}, true)
 	case "turn/diff/updated", "turn/plan/updated", "thread/tokenUsage/updated",
 		"thread/started", "thread/status/changed", "account/updated",
 		"serverRequest/resolved", "model/rerouted", "model/verification",
@@ -812,11 +1204,63 @@ func (c *Client) Notify(method string, params json.RawMessage) {
 		}
 		c.mu.Unlock()
 		for _, t := range turns {
+			t.abandon()
 			c.finish(t, "failed", "app-server connection lost: "+reason)
 		}
 	default:
 		c.notifyWarning("unhandled notification: " + method)
 	}
+}
+
+// approvalTurn resolves the turn an approval or question belongs to, or reports
+// that the request is stale. A request for a turn this client does not own is
+// refused instead of being shown to the operator.
+func (c *Client) approvalTurn(threadID, turnID string) (*Turn, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.poisoned {
+		return nil, false
+	}
+	if threadID != "" && c.threadID != "" && threadID != c.threadID {
+		return nil, false
+	}
+	if turnID != "" {
+		if t, ok := c.turns[turnID]; ok {
+			return t, !t.isFinished()
+		}
+		if c.arg != nil && c.arg.turnID() == "" {
+			return c.arg, true
+		}
+		return nil, false
+	}
+	if c.arg != nil {
+		return c.arg, true
+	}
+	if c.active != nil {
+		return c.active, !c.active.isFinished()
+	}
+	return nil, false
+}
+
+// validDecision keeps an approver from inventing a decision the server did not
+// offer; anything unrecognized fails closed.
+func validDecision(decisions []string, want string) string {
+	if want == "" {
+		return "decline"
+	}
+	if len(decisions) == 0 {
+		switch want {
+		case "accept", "acceptForSession", "decline", "cancel":
+			return want
+		}
+		return "decline"
+	}
+	for _, d := range decisions {
+		if d == want {
+			return want
+		}
+	}
+	return "decline"
 }
 
 // Request answers server-initiated requests. Unknown kinds are refused, which
@@ -829,33 +1273,54 @@ func (c *Client) Request(ctx context.Context, msg rpc.Message, reply func(any, *
 			reply(nil, &rpc.Error{Code: -32602, Message: "bad approval params"})
 			return
 		}
+		t, owned := c.approvalTurn(req.ThreadID, req.TurnID)
+		if !owned {
+			reply(map[string]string{"decision": "cancel"}, nil)
+			return
+		}
+		actx, done := t.scoped(ctx)
+		defer done()
 		decision := "decline"
 		if c.approx != nil {
-			decision = c.approx.ApproveCommand(ctx, req)
+			decision = c.approx.ApproveCommand(actx, req)
 		}
-		reply(map[string]string{"decision": decision}, nil)
+		reply(map[string]string{"decision": validDecision(req.Decisions, decision)}, nil)
 	case "item/fileChange/requestApproval":
 		var req FileChangeApproval
 		if err := json.Unmarshal(msg.Params, &req); err != nil {
 			reply(nil, &rpc.Error{Code: -32602, Message: "bad approval params"})
 			return
 		}
+		t, owned := c.approvalTurn(req.ThreadID, req.TurnID)
+		if !owned {
+			reply(map[string]string{"decision": "cancel"}, nil)
+			return
+		}
+		actx, done := t.scoped(ctx)
+		defer done()
 		decision := "decline"
 		if c.approx != nil {
-			decision = c.approx.ApproveFileChange(ctx, req)
+			decision = c.approx.ApproveFileChange(actx, req)
 		}
-		reply(map[string]string{"decision": decision}, nil)
+		reply(map[string]string{"decision": validDecision(nil, decision)}, nil)
 	case "item/tool/requestUserInput":
 		var req UserInputRequest
 		if err := json.Unmarshal(msg.Params, &req); err != nil {
 			reply(nil, &rpc.Error{Code: -32602, Message: "bad user-input params"})
 			return
 		}
+		t, owned := c.approvalTurn(req.ThreadID, req.TurnID)
+		if !owned {
+			reply(nil, &rpc.Error{Code: -32000, Message: "request belongs to a turn this client does not own"})
+			return
+		}
 		if c.approx == nil {
 			reply(map[string]any{"answers": map[string]any{}}, nil)
 			return
 		}
-		answers, err := c.approx.RequestUserInput(ctx, req)
+		actx, done := t.scoped(ctx)
+		defer done()
+		answers, err := c.approx.RequestUserInput(actx, req)
 		if err != nil {
 			reply(nil, &rpc.Error{Code: -32000, Message: err.Error()})
 			return
@@ -874,9 +1339,9 @@ func (c *Client) Request(ctx context.Context, msg rpc.Message, reply func(any, *
 			reply(nil, &rpc.Error{Code: -32000, Message: "no token refresher configured"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(ctx, RefreshLimit)
+		rctx, cancel := context.WithTimeout(ctx, RefreshLimit)
 		defer cancel()
-		access, accountID, planType, err := c.tokens.RefreshTokens(ctx, req.PreviousAccountID)
+		access, accountID, planType, err := c.tokens.RefreshTokens(rctx, req.PreviousAccountID)
 		if err != nil {
 			reply(nil, &rpc.Error{Code: -32000, Message: err.Error()})
 			return
@@ -977,11 +1442,11 @@ func (t *Turn) TurnID() string {
 	if t == nil {
 		return ""
 	}
-	return t.ID
+	return t.turnID()
 }
 
-// markID releases WaitID waiters. The id is written under the client lock, and
-// this channel carries that write to the interrupt path without polling.
+// markID releases WaitID waiters. The id is written under idMu, and this channel
+// carries that write to the interrupt path without polling.
 func (t *Turn) markID() {
 	select {
 	case <-t.idc:
@@ -1001,9 +1466,11 @@ func (t *Turn) WaitID(ctx context.Context, limit time.Duration) (string, bool) {
 	for {
 		select {
 		case <-t.idc:
-			return t.ID, t.ID != ""
+			id := t.turnID()
+			return id, id != ""
 		case <-t.done:
-			return t.ID, t.ID != ""
+			id := t.turnID()
+			return id, id != ""
 		case <-ctx.Done():
 			return "", false
 		case <-timer.C:
@@ -1012,9 +1479,48 @@ func (t *Turn) WaitID(ctx context.Context, limit time.Duration) (string, bool) {
 	}
 }
 
-// ForceEnd delivers a terminal status when the native server never confirms
-// one (for example a wedged interrupt). It is the last line of defence before a
-// forced shutdown, and it reports whether it ended the turn.
+// ForceEnd delivers a terminal status when the native server never confirms one
+// (for example a wedged interrupt) and retires the native process with every
+// descendant it owns. The connection is poisoned: native work cannot continue
+// behind a client-side "ended" status, so no further turn is accepted until a
+// new client is opened. It is the last line of defence before shutdown.
 func (c *Client) ForceEnd(t *Turn, status, reason string) bool {
-	return c.finish(t, status, reason)
+	ended := c.finish(t, status, reason)
+	c.poison(reason)
+	return ended
+}
+
+// poison retires the native side after a forced termination. It never blocks:
+// the process teardown runs detached and every turn stream is already final.
+func (c *Client) poison(reason string) {
+	c.mu.Lock()
+	if c.poisoned {
+		c.mu.Unlock()
+		return
+	}
+	c.poisoned = true
+	turns := make([]*Turn, 0, len(c.turns)+1)
+	if c.active != nil {
+		turns = append(turns, c.active)
+	}
+	for _, t := range c.turns {
+		if t != c.active {
+			turns = append(turns, t)
+		}
+	}
+	c.mu.Unlock()
+
+	c.conn.Close()
+	for _, t := range turns {
+		t.abandon()
+		c.finish(t, "failed", "native app-server force-terminated: "+reason)
+	}
+	go func() { _ = c.proc.Kill() }()
+}
+
+// Poisoned reports whether the native side was force-terminated.
+func (c *Client) Poisoned() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.poisoned
 }

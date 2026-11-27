@@ -18,18 +18,25 @@ type Process struct {
 	stdout io.ReadCloser
 	stderr *tailBuffer
 
+	tree     *treeGuard
+	reaped   chan struct{} // closed once Cmd.Wait has returned
+	killOnce sync.Once
+	killErr  error
+
 	stopOnce sync.Once
 	stopErr  error
 }
 
 // Start spawns app-server with the given executable, argument vector, working
 // directory and environment. Output is captured for diagnostics, redacted
-// before it is ever displayed. The child is killed if ctx is cancelled before
-// it exits, so no orphan outlives the wrapper.
+// before it is ever displayed. The child owns its own process group (or Windows
+// job object) so the whole native tree can be retired together, and it is
+// killed if ctx is cancelled before it exits, so no orphan outlives the wrapper.
 func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, error) {
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
+	setProcessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("codex: stdin pipe: %w", err)
@@ -45,12 +52,22 @@ func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("codex: start app-server: %w", err)
 	}
-	p := &Process{Cmd: cmd, stdin: stdin, stdout: stdout, stderr: newTailBuffer(16 << 10)}
+	p := &Process{Cmd: cmd, stdin: stdin, stdout: stdout, stderr: newTailBuffer(16 << 10), reaped: make(chan struct{})}
+	// The job/group must be attached before the child forks any work; app-server
+	// starts listening only after the handshake, which is later.
+	p.tree, _ = attachTree(cmd.Process)
 	go func() { _, _ = io.Copy(p.stderr, stderrPipe) }()
+	go func() {
+		_ = cmd.Wait()
+		close(p.reaped)
+	}()
 	if ctx != nil && ctx.Done() != nil {
 		go func() {
-			<-ctx.Done()
-			_ = p.Cmd.Process.Kill()
+			select {
+			case <-ctx.Done():
+				_ = p.Kill()
+			case <-p.reaped:
+			}
 		}()
 	}
 	return p, nil
@@ -66,39 +83,55 @@ func (p *Process) Writer() io.Writer { return p.stdin }
 // safe to call while the child is still writing.
 func (p *Process) StderrTail() string { return p.stderr.String() }
 
+// errProcessDone is what os.Process.Kill returns when the child has exited.
+var errProcessDone = errors.New("os: process already finished")
+
+// Kill retires the child and every descendant it owns. It is idempotent and
+// never waits: the job object terminates the tree, so no grandchild survives a
+// killed parent.
+func (p *Process) Kill() error {
+	p.killOnce.Do(func() {
+		if p.tree != nil {
+			p.killErr = p.tree.kill()
+		}
+		if err := p.Cmd.Process.Kill(); err != nil && !errors.Is(err, errProcessDone) && p.killErr == nil {
+			p.killErr = fmt.Errorf("codex: kill app-server: %w", err)
+		}
+	})
+	return p.killErr
+}
+
 // Stop closes stdin (the signal app-server expects for a clean exit), waits for
-// the process with a bounded grace period, then kills it. Only this client's own
-// process is ever signalled. Stop is idempotent.
+// the process with a bounded grace period, then retires the whole tree. Only
+// this client's own process is ever signalled. Stop is idempotent and always
+// bounded by grace.
 func (p *Process) Stop(grace time.Duration) error {
 	p.stopOnce.Do(func() { p.stopErr = p.stop(grace) })
 	return p.stopErr
 }
 
 func (p *Process) stop(grace time.Duration) error {
+	if grace <= 0 {
+		grace = time.Second
+	}
 	_ = p.stdin.Close()
-	done := make(chan error, 1)
-	go func() { done <- p.Cmd.Wait() }()
 	select {
-	case err := <-done:
-		if err != nil && !isExitOK(err) {
-			return fmt.Errorf("codex: app-server exited: %w", err)
-		}
+	case <-p.reaped:
 		return nil
 	case <-time.After(grace):
 	}
-	if err := p.Cmd.Process.Kill(); err != nil {
-		return fmt.Errorf("codex: kill app-server: %w", err)
+	killErr := p.Kill()
+	// A second, shorter wait: the OS reports the exit as soon as the tree is
+	// terminated, and a wedged child must not extend shutdown past this bound.
+	select {
+	case <-p.reaped:
+		return nil
+	case <-time.After(grace / 2):
 	}
-	err := <-done
-	if err != nil && !isExitOK(err) {
-		return fmt.Errorf("codex: app-server exited after kill: %w", err)
+	if killErr != nil {
+		return fmt.Errorf("codex: app-server did not exit after kill: %w", killErr)
 	}
-	return nil
-}
-
-func isExitOK(err error) bool {
-	var xe *exec.ExitError
-	return errors.As(err, &xe) && xe.Success()
+	return fmt.Errorf("codex: app-server did not exit within %s after kill", grace/2)
 }
 
 // tailBuffer keeps the last n bytes written to it. Writes come from one io.Copy

@@ -67,7 +67,7 @@ consent or an unavailable platform), `NOT SUPPORTED` (deliberately absent).
 | Windows amd64 (this host) | `go build -trimpath ./cmd/cwl` | `go test ./...` | PASS |
 | Linux amd64 | `GOOS=linux GOARCH=amd64 go build` | not run | BLOCKED (no runner here) |
 | macOS arm64 | `GOOS=darwin GOARCH=arm64 go build` | not run | BLOCKED (no runner here) |
-| `go test -race` | requires cgo | `cgo: C compiler "gcc" not found` | BLOCKED |
+| `go test -race` | requires cgo | `go test -race -count=1 ./...` → all 8 packages `ok` (mingw-w64 gcc 16.2.0 under `D:\tools`) | PASS |
 | SIGTERM | POSIX only | `supportsSigterm=false` on Windows; `TestSigtermInterruptsTurn` skips | NOT SUPPORTED (Windows) |
 
 ## Deliberate non-goals

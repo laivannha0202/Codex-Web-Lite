@@ -33,15 +33,18 @@ func refreshProfile(ctx context.Context, paths config.Paths, prof *config.Profil
 // openBrowser opens a URL in the system browser. Only a URL the user could have
 // typed is ever passed; no shell is involved.
 func openBrowser(url string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+	// Windows hands the URL to the shell in-process: no child argv carries it,
+	// so the id_token_hint a reauthorization URL contains never appears in
+	// another process list. Other platforms pass it as an argument, which is
+	// only readable by the same user (see docs/SECURITY.md).
+	if runtime.GOOS == "windows" {
+		return shellOpen(url)
 	}
+	name := "open"
+	if runtime.GOOS != "darwin" {
+		name = "xdg-open"
+	}
+	cmd := exec.Command(name, url)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("open browser: %w", err)
 	}

@@ -3,7 +3,8 @@
 All numbers below were measured on this host; nothing is extrapolated.
 
 Host: Windows 10.0.26100, Intel Core i9-8950HK (12 threads), amd64,
-Go 1.27.4, Codex CLI 0.172.0, released build `-trimpath`, CGO disabled.
+Go 1.27.4, Codex CLI 0.172.0, released build `-trimpath`, CGO enabled for the
+race gate only (mingw-w64 gcc 16.2.0).
 
 ## What is measured
 
@@ -16,10 +17,18 @@ Go 1.27.4, Codex CLI 0.172.0, released build `-trimpath`, CGO disabled.
 | Fuzz robustness | `FuzzReadLine`, `FuzzDispatch` for 10 s each | `go test -run=NONE -fuzz=FuzzReadLine -fuzztime=10s ./internal/rpc/` |
 | Native baseline | 7 sequential runs of `codex --version`, wall clock | PowerShell stopwatch |
 
-The Phase 2 audit rerun (2026-11-27, same host, `-trimpath` release build) gave
-`BenchmarkReadLine` 133.8 ns/op, 1510.02 MB/s, 208 B/op, 1 alloc/op and
-`BenchmarkHandleLine` 874.9 ns/op, 229.73 MB/s, 240 B/op, 2 allocs/op. Those are
-this build's numbers; the figures below are the earlier baseline run.
+Measured on this build, three runs each (2026-11-27, Phase 3):
+
+| Benchmark | ns/op | Throughput | Allocations |
+|---|---|---|---|
+| `BenchmarkReadLine` | 106.5 / 108.9 / 107.8 | 1897 / 1855 / 1873 MB/s | 208 B, 1 alloc |
+| `BenchmarkHandleLine` | 834.5 / 824.9 / 831.2 | 240.9 / 243.7 / 241.8 MB/s | 240 B, 2 allocs |
+
+Previous runs on the same host: Phase 2 `readLine` 133.8 ns/op and `handleLine`
+874.9 ns/op; first baseline `readLine` 117 ns/op and `handleLine` 781 ns/op.
+`handleLine` slowed by ~6 % because a response now settles through a locked memo
+and, for retransmissions, replays stored bytes; `readLine` improved because the
+frame buffer is reused. The figures below are the first baseline run.
 
 ## Results
 
@@ -50,7 +59,7 @@ allocations beyond the returned slice header.
 - **Comparison against the reference bridge.** Its transport differs (browser
   automation), so identical workloads do not exist. Comparing them would
   manufacture a figure.
-- **`go test -race`.** Needs a C toolchain; none is installed on this host
-  (documented blocker, not a pass).
+- **Cross-platform runtime.** The `-race` gate runs on Windows here; Linux and
+  macOS builds are compiled but not executed, so their performance is unmeasured.
 - **macOS/Linux runtime.** No runner available; only the Windows build is
   executed here.

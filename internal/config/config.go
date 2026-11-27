@@ -51,6 +51,12 @@ func Resolve() (Paths, error) {
 	if err := os.MkdirAll(p.Profiles, 0o700); err != nil {
 		return Paths{}, fmt.Errorf("config: create %q: %w", p.Profiles, err)
 	}
+	if err := secureDir(p.Root); err != nil {
+		return Paths{}, err
+	}
+	if err := CheckPrivateDir(p.Root); err != nil {
+		return Paths{}, err
+	}
 	return p, nil
 }
 
@@ -248,7 +254,7 @@ func checkStateFile(path string) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("config: %s is not a regular file", filepath.Base(path))
 	}
-	if n, ok := hardLinkCount(fi); ok && n > 1 {
+	if n, ok := hardLinkCount(path); ok && n > 1 {
 		return fmt.Errorf("config: %s has %d hard links; refusing to use it", filepath.Base(path), n)
 	}
 	return nil

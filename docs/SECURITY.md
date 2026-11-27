@@ -9,10 +9,13 @@ transport of its own, never scrapes a browser, and never guesses an endpoint.
   `CTRL_BREAK`; `supportsSigterm=false` and the SIGTERM test skips. Console
   control events require an attached console, so a run detached from one can
   only be killed (no graceful interrupt).
-- `go test -race` is BLOCKED on this host (no C compiler), so the mutex fixes in
-  `internal/rpc`, `internal/codex` and `internal/session` are reasoned, not
-  race-verified.
-- File secrecy on Windows relies on per-user profile ACLs; `0600` is POSIX-only.
+- `-race` needs a C toolchain (cgo). One is installed here, so the mutex fixes in
+  `internal/rpc`, `internal/codex`, `internal/session` and `internal/config` are
+  race-verified on this host; a host without a compiler cannot run that gate.
+- File secrecy on Windows is enforced by a protected DACL (owner, SYSTEM,
+  BUILTIN\Administrators), not by `0600`, which is POSIX-only. A process running
+  as the same user is still able to read the profile directory: Windows has no
+  per-application isolation, and `cwl` does not claim otherwise.
 
 ## Assets
 
@@ -29,7 +32,14 @@ transport of its own, never scrapes a browser, and never guesses an endpoint.
 | Risk | Control | Evidence |
 |---|---|---|
 | Path traversal through a profile id | `ValidProfileID` charset whitelist (≤64 chars, no separators/dots, no leading `-`/`_`); `ProfilePath` returns "" otherwise | `TestValidProfileIDRejectsTraversal`, `TestProfilePathRejectsInvalidID` |
-| Symlink or hard link planted at a credential/state path | `checkStateFile` rejects symlinks, non-regular files and `nlink>1` (POSIX) on load and save | `TestLoadProfileRefusesSymlink`, `TestSaveProfileRefusesDirectory` |
+| Symlink or hard link planted at a credential/state path | `checkStateFile` rejects symlinks, non-regular files and `nlink>1` on load and save; the link count comes from `Stat_t.Nlink` (POSIX) or `GetFileInformationByHandle` (Windows) | `TestLoadProfileRefusesSymlink`, `TestSaveProfileRefusesDirectory` |
+| Credential root readable by another principal | `Resolve` writes a protected DACL (owner, SYSTEM, Administrators) and `CheckPrivateDir` then verifies owner, DACL and inherited ACEs for the root and `profiles` | `TestResolveRestrictsRoot`, `internal/config/acl_windows.go` |
+| Authorization URL carrying `id_token_hint` exposed through another process's argv | on Windows the URL is opened with in-process `ShellExecuteW`, so no child process list contains it; other platforms pass an argument, which only the same user can read | `internal/cli/shellopen_windows.go`, `TestReauthorizeDoesNotPrintTokenURL` |
+| A wedged consumer holding the protocol reader (one turn freezing the others) | critical pushes are bounded in events and bytes; a wait past `PushTimeout` fails that turn explicitly | `TestStalledConsumerFailsExplicitly`, `TestOptionalEventsShedUnderBackpressure` |
+| A forced end that leaves native work running | `ForceEnd` poisons the connection and kills the process *tree* (Windows Job object, POSIX process group); later `StartTurn` returns `ErrPoisoned` | `TestForceEndPoisonsConnection`, `TestConcurrentCloseIsSafe` |
+| A foreign turn's approval reaching the operator | ownership is exact; unowned or stale prompts answer `{"decision":"cancel"}` / `-32000` without prompting | `TestStaleApprovalIsRefused` |
+| A per-call response hook binding another call's result | hooks are per call (`WithResponseHook`), executed on the reader inside that request's own pending entry | `TestResponseHookIsScopedToItsRequest` |
+| A retransmitted request re-executed with a contradictory answer | the memo replays the byte-identical reply; executing ids are never evicted | `TestDuplicateServerRequestAnsweredOnce`, `TestReplayWindowKeepsActiveIDs` |
 | `id_token_hint` URL printed on reauth (it is a credential) | not printed when a profile with an ID token exists; otherwise `security.RedactURL` | `TestRedactURLDropsSecrets` |
 | Server text driving the terminal (`CSI`/`OSC`, bare CR) | `security.Sanitize` on every streamed delta and server message; newline and tab survive | `TestSanitizeStripsTerminalEscapes`, `TestSanitizeKeepsUnicode` |
 | Identity swap during refresh | `RefreshTokens` refuses a changed `previousAccountId` and a post-refresh account change | `TestRefreshRefusesIdentitySwap` |

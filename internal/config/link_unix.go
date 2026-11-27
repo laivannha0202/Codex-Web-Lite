@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build unix
 
 package config
 
@@ -9,7 +9,11 @@ import (
 
 // hardLinkCount reports the link count. A second hard link to a credential file
 // lets another path read it after the private tree is deleted.
-func hardLinkCount(fi os.FileInfo) (uint64, bool) {
+func hardLinkCount(path string) (uint64, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return 0, false
+	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 		return uint64(st.Nlink), true
 	}

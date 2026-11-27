@@ -1,0 +1,95 @@
+//go:build windows
+
+package codex
+
+import (
+	"os"
+	"runtime"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW         = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
+	procTerminateJobObject       = kernel32.NewProc("TerminateJobObject")
+)
+
+// jobInfoLimitKillOnClose is JobObjectExtendedLimitInformation (9) with
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000), so closing our last handle
+// terminates every process still in the job, including grandchildren.
+const (
+	jobObjectExtendedLimitInformation = 9
+	jobObjectLimitKillOnJobClose      = 0x2000
+)
+
+// treeGuard owns a job object that holds the whole native process tree.
+type treeGuard struct{ h syscall.Handle }
+
+// attachTree puts the child in a kill-on-close job object. Every descendant it
+// creates inherits the job, so one TerminateJobObject ends native work that a
+// bare Process.Kill would leave running.
+func attachTree(proc *os.Process) (*treeGuard, error) {
+	h, _, err := procCreateJobObjectW.Call(0, 0)
+	if h == 0 {
+		return nil, err
+	}
+	job := &treeGuard{h: syscall.Handle(h)}
+	var info struct {
+		PerProcessUserTimeLimit int64
+		PerJobUserTimeLimit     int64
+		LimitFlags              uint32
+		MinimumWorkingSetSize   uintptr
+		MaximumWorkingSetSize   uintptr
+		ActiveProcessLimit      uint32
+		Affinity                uintptr
+		PriorityClass           uint32
+		SchedulingClass         uint32
+		_                       [16]byte // IO_COUNTERS
+		ProcessMemoryLimit      uintptr
+		JobMemoryLimit          uintptr
+		PeakProcessMemoryUsed   uintptr
+		PeakJobMemoryUsed       uintptr
+	}
+	info.LimitFlags = jobObjectLimitKillOnJobClose
+	if r, _, err := procSetInformationJobObject.Call(uintptr(job.h),
+		jobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
+		job.close()
+		return nil, err
+	}
+	const processSetQuota = 0x0100
+	const processTerminate = 0x0001
+	ph, err := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(proc.Pid))
+	if err != nil {
+		job.close()
+		return nil, err
+	}
+	defer syscall.CloseHandle(ph)
+	if r, _, err := procAssignProcessToJobObject.Call(uintptr(job.h), uintptr(ph)); r == 0 {
+		job.close()
+		return nil, err
+	}
+	runtime.KeepAlive(proc)
+	return job, nil
+}
+
+// kill ends every process in the job.
+func (j *treeGuard) kill() error {
+	if j == nil || j.h == 0 {
+		return nil
+	}
+	r, _, err := procTerminateJobObject.Call(uintptr(j.h), 1)
+	if r == 0 {
+		return err
+	}
+	return nil
+}
+
+func (j *treeGuard) close() {
+	if j != nil && j.h != 0 {
+		syscall.CloseHandle(j.h)
+		j.h = 0
+	}
+}

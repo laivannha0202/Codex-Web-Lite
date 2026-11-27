@@ -217,3 +217,24 @@ func TestSaveProfileRefusesDirectory(t *testing.T) {
 		t.Fatal("SaveProfile accepted a directory at the credential path")
 	}
 }
+
+// TestResolveRestrictsRoot is the regression for a credential directory that
+// simply inherited read access from its parent: resolving the paths must make
+// the root private, not merely report that it is not.
+func TestResolveRestrictsRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "cwl")
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvDir, root)
+	p, err := config.Resolve()
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := config.CheckPrivateDir(p.Root); err != nil {
+		t.Fatalf("root is still not private after resolve: %v", err)
+	}
+	if err := config.CheckPrivateDir(p.Profiles); err != nil {
+		t.Fatalf("profiles directory is not private: %v", err)
+	}
+}
