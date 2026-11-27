@@ -104,7 +104,7 @@ func cmdLogin(ctx context.Context, env Env, args []string) error {
 				fmt.Fprintln(env.Stdout, "opening your browser; if it does not open, visit the URL printed below.")
 				fmt.Fprintln(env.Stdout, "authorize: "+security.RedactURL(u))
 			}
-			if err := openBrowser(u); err != nil {
+			if err := openInBrowser(u); err != nil {
 				fmt.Fprintf(env.Stderr, "note: %v\n", err)
 				if hideURL {
 					fmt.Fprintln(env.Stderr, "open the sign-in link from the browser prompt, or sign out and sign in again.")
@@ -412,13 +412,24 @@ func trimMiddle(s string, n int) string {
 	return s[:n/2-1] + "…" + s[len(s)-n/2+2:]
 }
 
+// planUsageURL is the official ChatGPT plan-usage page. It is printed, never
+// opened unless the operator asks with --open: a plain command must have no
+// side effect outside the terminal.
+const planUsageURL = "https://chatgpt.com/settings/usage"
+
 func cmdUsage(ctx context.Context, env Env, args []string) error {
 	_ = ctx
-	_ = args
-	url := "https://chatgpt.com/settings/usage"
-	fmt.Fprintln(env.Stdout, "opening ChatGPT usage settings: "+url)
-	if err := openBrowser(url); err != nil {
-		fmt.Fprintf(env.Stderr, "note: %v\n", err)
+	open, rest := flagBool(args, "open")
+	if len(rest) > 0 {
+		return fmt.Errorf("usage: unexpected argument %q (usage: cwl usage [--open])", rest[0])
+	}
+	fmt.Fprintf(env.Stdout, "usage: %s\n", planUsageURL)
+	if !open {
+		fmt.Fprintln(env.Stdout, "add --open to launch it in your browser.")
+		return nil
+	}
+	if err := openInBrowser(planUsageURL); err != nil {
+		return fmt.Errorf("usage: %w", err)
 	}
 	return nil
 }

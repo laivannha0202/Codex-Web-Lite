@@ -44,13 +44,16 @@ cwl chat --cwd ./repo      # REPL, /exit, /help
 cwl sessions               # chỉ mục thread cục bộ
 cwl resume <local-id>      # tiếp tục thread; từ chối khác account/provider
 cwl models                 # GET /v1/models; fallback catalog của app-server có nhãn
-cwl usage                  # mở trang usage của ChatGPT
+cwl usage                  # in URL trang usage của ChatGPT (không mở browser)
+cwl usage --open           # mở trang usage trong browser
 cwl logout --yes
 cwl uninstall --yes        # chỉ xoá state do cwl tạo
 ```
 
 Exit code: `0` xong, `1` lỗi/bị từ chối, `2` sai cú pháp, `130` bị ngắt.
 Chạy không tương tác thì mọi approval bị **từ chối**, không tự duyệt.
+`cwl usage` chỉ in URL; browser chỉ mở khi có `--open`, và mở thất bại là exit 1.
+`usage` từ chối mọi tham số khác.
 
 State riêng nằm ở `CWL_HOME` (mặc định `<user config dir>/cwl`): profile từng
 tài khoản `0600`, `host.json`, `state.json`, `state.lock`.
@@ -74,6 +77,6 @@ Sign in with ChatGPT là tích hợp chính thức có điều kiện, khác phi
 Model, hạn mức và tính năng phụ thuộc tài khoản và trạng thái preview. Dự án chưa
 chạy live login/suy luận, chưa chạy `go test -race` hay CI trên Linux/macOS (máy
 này thiếu C toolchain và runner). Tunnel chính thức chưa tích hợp; rate-limit
-API chưa dùng — `cwl usage` chỉ mở trang cài đặt.
+API chưa dùng — `cwl usage` chỉ in URL cài đặt; chỉ `--open` mới mở browser.
 
 License: MIT (`LICENSE`); thành phần bên thứ ba: `THIRD_PARTY_NOTICES.md`.

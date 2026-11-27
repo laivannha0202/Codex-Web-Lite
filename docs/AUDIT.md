@@ -137,3 +137,21 @@ fixed with a locked buffer.
   echoes a request id on deltas would remove this ambiguity.
 - Live sign-in and live inference are untested: they need operator consent and
   consume plan allowance.
+
+## Phase 3.1 audit (2026-11-27, baseline `bf67420`)
+
+Scope: unwanted OS side effects. The defect was reported, not hypothesised: the
+system browser opened `https://chatgpt.com/settings/usage` during test runs.
+
+| # | Defect | Sev | Evidence | Fix |
+|---|---|---|---|---|
+| 48 | `cmdUsage` called `openBrowser` unconditionally, so a plain `cwl usage` — and every `go test` run of the CLI — launched the real system browser | S2 (unwanted OS side effect, untestable) | `TestUsagePointsAtChatGPTSettings` invoked the command; the browser opened | `usage` prints `planUsageURL` and returns; the launch is opt-in |
+| 49 | The browser launch was a package function, so no test could prove a command had no side effect | S2 | the same test could only assert on stdout | `var openInBrowser = openBrowser` (`internal/cli/term.go`); `newFakeEnv` replaces it with a recorder, so every CLI test is side-effect free |
+| 50 | No `--open` and no argument rejection: `cwl usage extra` was silently ignored | S3 | `TestUsageRejectsUnexpectedArguments` | `flagBool(args, "open")`; any leftover argument is an error |
+| 51 | A failed launch was a stderr note with exit 0 | S3 | `TestUsageOpenReportsLauncherFailure` | an explicitly requested launch that fails returns `usage: …` and exit 1 |
+| 52 | `TestDoctorReportsCodexAndState` accepted exit 0 *or* 1 and never asserted the `FAIL` line, so it could not catch doctor reporting `codex FAIL` while exiting 0 | S2 (falsified exit-code contract) | the test passed on both codes | pinned to exit 1 plus a `FAIL` line; `docs/PROGRESS.md` row that recorded `codex FAIL` with exit 0 was corrected |
+
+Interactive OAuth login is unchanged and still opens the browser through the
+same injected operation: only `login` and `usage --open` reach it. Startup,
+`doctor`, `run`, `chat`, `resume`, `models`, `account`, `sessions`, `logout`,
+`uninstall` and token refresh never do.

@@ -113,7 +113,7 @@ Usage: cwl <command> [flags]
                          One native task; approvals fail closed
   sessions               Local thread index
   resume <local-id>      Continue a stored native thread
-  usage                  Open ChatGPT usage settings in the browser
+  usage [--open]         Print the ChatGPT usage URL; --open launches a browser
   uninstall [--yes]      Remove only cwl-owned private state
 
 Environment:

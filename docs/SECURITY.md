@@ -70,6 +70,10 @@ transport of its own, never scrapes a browser, and never guesses an endpoint.
 - Secrets never reach stdout/stderr: `security.Redact` covers bearer tokens,
   JWTs, `sk-…`, `oaiapp_…`, token form fields and `code=` values;
   `security.RedactURL` drops callback query strings.
+- No command opens an external application as a side effect: the browser is
+  reached only by `cwl login` (official OAuth consent) and `cwl usage --open`.
+  `openInBrowser` is injected and tests replace it, so `go test` cannot launch a
+  real browser (`TestUsagePointsAtChatGPTSettings` asserts nothing opens).
 
 ## Verification
 

@@ -57,7 +57,9 @@ consent or an unavailable platform), `NOT SUPPORTED` (deliberately absent).
 | `cwl chat` | REPL, `/exit`, `/help` | 0, 1, 130 | PASS (wiring), BLOCKED (live) |
 | `cwl sessions` | local thread index | 0 | PASS |
 | `cwl resume <id>` | refuses account/provider crossing | 0, 1 | PASS |
-| `cwl usage` | opens the ChatGPT usage page | 0 | PASS |
+| `cwl usage` | prints the ChatGPT usage URL; no side effect | 0 | PASS |
+| `cwl usage --open` | prints the URL, then asks the OS to open it; a refused launch is an error | 0, 1 (launch failed) | PASS |
+| `cwl usage <extra>` | rejected as a syntax error | 1 | PASS |
 | `cwl uninstall [--yes]` | removes only cwl-owned state | 0, 1 | PASS |
 
 ## Platforms

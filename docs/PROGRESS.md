@@ -24,6 +24,7 @@ Go pass.
 | 5 Hardening | DONE (offline) | Fail-closed approvals, redaction, provider/account binding on resume, symlink-guarded uninstall, malformed-frame tolerance, fuzzers |
 | 6 Performance and packaging | DONE (Windows) | Reproducible `-trimpath` build; measurements and method in `docs/BENCHMARK.md`; CI matrix committed in `.github/workflows/ci.yml`, published, and its first run was blocked by the account billing lock (see execution log) |
 | 8 Phase 3 hardening | DONE (offline) | Backpressure, turn ownership, process lifecycle, RPC replay/concurrency and Windows security re-audited: 17 new findings fixed, each with a regression test (`docs/AUDIT.md`). `gofmt -l .` empty, `go vet ./...` exit 0, `go test -count=1 ./...` exit 0, `go test -race ./...` exit 0, `-shuffle=on -count=50` clean |
+| 8.1 Phase 3.1 side effects | DONE (offline) | `cwl usage` no longer opens a browser: it prints the URL, `--open` is the only opt-in launch, and the launcher is injected (`openInBrowser`) so every CLI test is side-effect free (`TestMain` refuses a real launch). Doctor exit-code contract pinned to 1 on FAIL. 5 new tests; `gofmt -l .` empty, `go vet ./...` exit 0, `go test -count=1 ./...` exit 0, `CGO_ENABLED=1 go test -race -count=1 ./...` exit 0, build exit 0 |
 | 7 Final verification | PARTIAL | Clean build, vet, tests, race and smoke runs pass on this host. Linux/macOS execution and live inference are BLOCKED (no runner, no consent) |
 
 ## Current environment
@@ -63,8 +64,13 @@ Go pass.
 | 2026-11-27 | Phase 3 fuzzing | `go test -run XXX -fuzz=FuzzDispatch -fuzztime=10s ./internal/rpc/`; same for `FuzzReadLine` | PASS, 1 139 992 and 494 743 execs, no crashers |
 | 2026-11-27 | Phase 3 benchmarks | `go test -run XXX -bench=. -benchmem -count=3 ./internal/rpc/` | readLine 106.5–108.9 ns/op (1 alloc); handleLine 824.9–834.5 ns/op (2 allocs) |
 | 2026-11-27 | Phase 3 release build | `go build -trimpath -o bin/cwl.exe ./cmd/cwl`; `GOOS=linux`/`darwin go build ./...` | exit 0, 11.8 MB; both cross-builds exit 0 |
-| 2026-11-27 | Phase 3 smoke | `CWL_HOME=$(mktemp -d) bin/cwl.exe doctor`; `bin/cwl.exe version` | exit 0 — `go OK`, `state OK`, `host OK`, `codex FAIL` (not installed on this shell), `profile WARN`; `cwl 0.1.0` |
+| 2026-11-27 | Phase 3 smoke | `CWL_HOME=$(mktemp -d) bin/cwl.exe doctor`; `bin/cwl.exe version` | `version` exit 0 (`cwl 0.1.0`); `doctor` **exit 1** — `go OK`, `state OK`, `host OK`, `codex FAIL` (not installed on this shell), `profile WARN`. The earlier "exit 0" in this row was wrong: `cmdDoctor` returns `exitError{1}` when any check is FAIL, and `TestDoctorReportsCodexAndState` now pins that |
 | 2026-11-27 | GitHub Actions run 45966709241 | automatic on push | FAILED before any step: annotation reads `The job was not started because your account is locked due to a billing issue.` (GitHub account issue, not a code failure). Logs require admin rights, so the check detail is only the annotation |
+| 2026-11-27 | Phase 3.1 format/vet/tests | `gofmt -l .`; `go vet ./...`; `go test -count=1 ./...` | no output; exit 0; 8 packages `ok` |
+| 2026-11-27 | Phase 3.1 race detector | `CGO_ENABLED=1 go test -race -count=1 ./...` (mingw-w64 `CC`) | exit 0 — all eight packages `ok` |
+| 2026-11-27 | Phase 3.1 build | `go build -trimpath -o bin/cwl.exe ./cmd/cwl`; `go mod tidy`; `go mod verify` | exit 0; no module change; `all modules verified` |
+| 2026-11-27 | Phase 3.1 smoke: `usage` has no side effect | `CWL_HOME=$(mktemp -d) bin/cwl.exe usage`; `… usage now`; `… doctor` | `usage` printed the URL and exited 0 with no browser; `usage now` exit 1 (`unexpected argument "now"`); `doctor` exit 1 with `codex FAIL` on this shell — consistent, no browser launched |
+| 2026-11-27 | Phase 3.1 side-effect audit | every `openBrowser`/`shellOpen` call site and every test that spawns a process | two reachable sites remain, both operator-initiated: `login` (official OAuth consent) and `usage --open`. No startup, `doctor`, `run`, `chat`, `resume`, `models`, `account`, `sessions`, `logout`, `uninstall` or token refresh reaches them. Tests spawn only `go build` of the local `fakeapp`, the built `cwl` binary and the stand-in server; none starts a browser or opens a real network connection |
 
 ## Live acceptance plan (not executed: needs operator consent)
 

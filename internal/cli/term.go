@@ -51,6 +51,10 @@ func openBrowser(url string) error {
 	return cmd.Process.Release()
 }
 
+// openInBrowser is the browser-launch operation. It is a package variable so
+// tests inject a fake: no offline test may start a real browser.
+var openInBrowser = openBrowser
+
 // term is the single owner of terminal input. One goroutine reads lines and
 // hands them to whoever holds the prompt lock, so a prompt can be abandoned on
 // cancellation without losing the reader or stealing the next line.

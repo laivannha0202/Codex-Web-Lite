@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,9 @@ func TestMain(m *testing.M) {
 	if runtime.GOOS == "windows" {
 		fakeServer += ".exe"
 	}
+	// No test in this binary may reach the real system browser, whatever a
+	// future command does: the default launcher refuses and says why.
+	openInBrowser = func(string) error { return errors.New("test binary: real browser launch refused") }
 	build := exec.Command("go", "build", "-o", fakeServer, "../testdata/fakeapp")
 	build.Env = os.Environ()
 	if out, err := build.CombinedOutput(); err != nil {
@@ -58,10 +62,13 @@ func childEnv(mode string) []string {
 // routes the engine factory at the stand-in app-server.
 type fakeEnv struct {
 	dir string
-	env Env
-	out *bytes.Buffer
-	err *bytes.Buffer
 	eng *session.Client
+	// opened records every browser launch the CLI attempted, so a test can
+	// prove a command has no OS side effect.
+	opened []string
+	env    Env
+	out    *bytes.Buffer
+	err    *bytes.Buffer
 }
 
 func newFakeEnv(t *testing.T, mode string) *fakeEnv {
@@ -118,7 +125,12 @@ func newFakeEnv(t *testing.T, mode string) *fakeEnv {
 		f.eng = c
 		return c, nil
 	}
-	t.Cleanup(func() { engineFactory = prev })
+	prevBrowser := openInBrowser
+	openInBrowser = func(u string) error { f.opened = append(f.opened, u); return nil }
+	t.Cleanup(func() {
+		engineFactory = prev
+		openInBrowser = prevBrowser
+	})
 	return f
 }
 
@@ -336,13 +348,53 @@ func TestResumeRefusesForeignAccount(t *testing.T) {
 	}
 }
 
+// TestUsagePointsAtChatGPTSettings is the regression for `cwl usage` launching
+// the real system browser: the URL is printed and nothing is opened.
 func TestUsagePointsAtChatGPTSettings(t *testing.T) {
 	f := newFakeEnv(t, "")
-	if code := f.run(t, "usage"); code != 0 {
-		t.Fatalf("exit = %d", code)
+	for i := 0; i < 2; i++ {
+		if code := f.run(t, "usage"); code != 0 {
+			t.Fatalf("exit = %d (%s)", code, f.err.String())
+		}
 	}
-	if !strings.Contains(f.out.String(), "chatgpt.com/settings/usage") {
+	if !strings.Contains(f.out.String(), planUsageURL) {
 		t.Fatalf("stdout = %q", f.out.String())
+	}
+	if len(f.opened) != 0 {
+		t.Fatalf("usage launched a browser without --open: %v", f.opened)
+	}
+}
+
+func TestUsageOpenUsesLauncher(t *testing.T) {
+	f := newFakeEnv(t, "")
+	if code := f.run(t, "usage", "--open"); code != 0 {
+		t.Fatalf("exit = %d (%s)", code, f.err.String())
+	}
+	if len(f.opened) != 1 || f.opened[0] != planUsageURL {
+		t.Fatalf("opened = %v, want [%s]", f.opened, planUsageURL)
+	}
+}
+
+// TestUsageOpenReportsLauncherFailure: an explicitly requested launch that
+// fails is an error, not a note with exit 0.
+func TestUsageOpenReportsLauncherFailure(t *testing.T) {
+	f := newFakeEnv(t, "")
+	openInBrowser = func(string) error { return errors.New("no handler for https") }
+	if code := f.run(t, "usage", "--open"); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(f.err.String(), "no handler for https") {
+		t.Fatalf("stderr = %q", f.err.String())
+	}
+}
+
+func TestUsageRejectsUnexpectedArguments(t *testing.T) {
+	f := newFakeEnv(t, "")
+	if code := f.run(t, "usage", "now"); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if len(f.opened) != 0 {
+		t.Fatalf("rejected arguments still launched: %v", f.opened)
 	}
 }
 
@@ -366,16 +418,20 @@ func TestUninstallRequiresConfirmation(t *testing.T) {
 	}
 }
 
+// TestDoctorReportsCodexAndState pins the exit-code contract: a required check
+// is FAIL (the stub "codex" is a text file, so the version probe fails), so
+// doctor must exit 1 rather than reporting FAIL and returning success.
 func TestDoctorReportsCodexAndState(t *testing.T) {
 	f := newFakeEnv(t, "")
-	// The stub "codex" is not a runnable binary, so the version probe fails and
-	// doctor reports FAIL; what matters is that it reports and leaks nothing.
-	if code := f.run(t, "doctor"); code != 0 && code != 1 {
-		t.Fatalf("unexpected doctor exit = %d (%s)", code, f.err.String())
+	if code := f.run(t, "doctor"); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1 for a FAIL check (%s)", code, f.err.String())
 	}
 	out := f.out.String()
 	if !strings.Contains(out, "codex") || !strings.Contains(out, "state") {
 		t.Fatalf("doctor output = %q", out)
+	}
+	if !strings.Contains(out, "FAIL") {
+		t.Fatalf("doctor reported no FAIL line: %q", out)
 	}
 	if strings.Contains(out, "access-token=") || strings.Contains(out, "refresh-token=") {
 		t.Fatalf("token leaked in doctor output: %q", out)
