@@ -1,8 +1,10 @@
 # Implementation progress — zero-inference MCP runtime (MCP-2)
 
 Status: product path is pure MCP over stdio/HTTP, with the official tunnel
-supervised. All offline gates pass; live ChatGPT and live tunnel gates are
-BLOCKED on the operator's account. Last updated 2026-11-27.
+supervised. Offline gates and the local read-only HTTP/doctor gates pass;
+MCP-3 (this session) installs and verifies the official `tunnel-client` v0.0.21
+and prepares the live tunnel start. Live ChatGPT and live tunnel gates are
+BLOCKED on the operator entering a tunnel id and runtime key.
 
 ## Resume instructions
 
@@ -25,14 +27,19 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | MCP-2f CLI | DONE | `mcp`, `mcp-probe`, `tunnel`, `doctor`, `version`, `help` in `internal/cli` |
 | MCP-2g Verification | DONE (offline) | commands and exit codes below |
 | MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
+| MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
 ## Current environment
 
 - Windows 10.0.26100 amd64; Go 1.27.4 at `D:\tools\go\bin\go.exe` (not on PATH)
 - mingw-w64 gcc 16.2.0 at `D:\tools\mingw\mingw64\bin\gcc.exe` (race gate only)
 - One module: `github.com/modelcontextprotocol/go-sdk` v1.8.0
-- `tunnel-client`: not installed here; no Platform org/tunnel id; no ChatGPT
-  account action taken
+- `tunnel-client` v0.0.21 (`714f2d6`) installed at
+  `%LOCALAPPDATA%\Programs\tunnel-client\`; SHA-256 of the release zip matches
+  `SHA256SUMS.txt`; `--version` and `doctor --explain` run clean
+- Test workspace: `%LOCALAPPDATA%\cwl-testws` (read-only run, no real project)
+- No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
+  action taken
 
 ## Execution log (MCP-2, this session)
 
@@ -72,7 +79,83 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 ## Known gaps
 
 - No OS sandbox: `os.Root` confines paths, not an approved command's rights.
-- The tunnel supervisor is proven against a fake client that mimics
-  `/healthz`+`/readyz`; the real client's flag surface is taken from its source
-  and is not exercised here.
+- The supervisor is proven against a fake client and against the real v0.0.21
+  flag surface (verified by `run --help`), but no live control-plane poll has
+  been observed: that needs the operator's tunnel id and runtime key.
 - Fuzz runs are short (10 s each), not a proof.
+
+## MCP-3 execution log (live-connection preparation, this session)
+
+| # | Action | Command | Exit / result |
+|---|---|---|---|
+| 1 | Build | `go build -trimpath -o bin/cwl.exe ./cmd/cwl` | 0 |
+| 2 | Vet + CLI tests | `go vet ./...`; `go test -count=1 ./internal/cli/` | 0 — `ok` |
+| 3 | Checksum | `sha256sum tunnel-client-v0.0.21-windows-amd64.zip` vs `SHA256SUMS.txt` | match `2faf80ae…c575a` |
+| 4 | Client version | `tunnel-client --version` | `0.0.21+714f2d6…` |
+| 5 | Client flags | `tunnel-client run --help` | every flag `internal/tunnel.Build` emits exists (`--control-plane.tunnel-id`, `--control-plane.api-key`, `--mcp.server-url`, `--mcp.extra-headers`, `--mcp.discovery-extra-headers`, `--mcp.oauth-discovery`, `--mcp.startup-wait-timeout`, `--health.listen-addr`) |
+| 6 | Doctor (clean env) | `bin/cwl.exe doctor --root %LOCALAPPDATA%\cwl-testws` | 0 — tunnel-client pass; tunnel id and key correctly `warn` (bug fixed below) |
+| 7 | Client doctor | `tunnel-client doctor --explain --control-plane.tunnel-id=dummy…` | 0 — rejects a malformed id with the real grammar `tunnel_<32>` |
+| 8 | Probe | `bin/cwl.exe mcp-probe --root %LOCALAPPDATA%\cwl-testws --invoke workspace_status` | 0 — 19 tools (14 read-only), `write:false exec:false inference:none credentials:none` |
+| 9 | HTTP smoke | `cwl mcp --transport http --addr 127.0.0.1:8765` (read-only) | `/healthz` 200, unauthenticated `POST /mcp` 401 |
+| 10 | Tunnel dry run (fake key) | `cwl tunnel --root %LOCALAPPDATA%\cwl-testws` + `tunnel_0123…`/`sk-fake…` | client starts; `/healthz` 200 `live`, `/readyz` 200 but `tunnel-client health --require-control-plane-poll` FAILs (`startup catalog failed`) — a fake key cannot poll |
+| 11 | Full tests | `go test -count=1 ./internal/...` | 0 — 6 packages ok |
+| 12 | Live tunnel | not run | BLOCKED — operator enters a real tunnel id + runtime key |
+
+Fixed this session:
+
+1. `cwl doctor` reported `pass tunnel id`/`pass runtime api key` with both
+   variables unset (`firstEnv` returned `filepath.Base("")` = `"."`).
+   Regression test: `TestDoctorReportsUnsetTunnelIdentity`.
+2. `cwl tunnel --doctor` printed nothing and returned 0 on failure: the client
+   writes its report to **stdout** while the supervisor read only stderr.
+   One-shot capture now returns both streams redacted and propagates the exit
+   code (`TestDoctorReportsStdoutAndExitStatus`).
+3. Supervisor readiness was tautological: `/readyz` answers 200 as soon as the
+   daemon is up, so `tunnel ready: control-plane polling confirmed` was logged
+   with an invalid key. Readiness now requires
+   `commands_poll_last_successful_timestamp_seconds > 0` from the client's own
+   `/metrics` (`TestCheckUsesHealthEndpoints`), and every state transition is
+   published to `/healthz`, so an unpolled tunnel shows `starting`, never
+   `ready`.
+
+## MCP-4 live discovery failure (root cause, this session)
+
+ChatGPT answered "The server could not complete MCP setup" while the tunnel
+was healthy. Root cause is not the tunnel: the local listener ran the SDK's
+**stateful** Streamable HTTP handler, and `tunnel-client` v0.0.21 forwards each
+control-plane command as its own POST without replaying `Mcp-Session-Id`.
+
+Evidence, `tunnel-client source @714f2d6` + live `tunnel-client dev proxy` with
+the real dispatcher against the real listener (read-only test workspace):
+
+| Probe | Stateful (before) | Stateless (after) |
+|---|---|---|
+| `server/discover`, `Mcp-Protocol-Version: 2026-07-28` | HTTP 400 `-32022 protocol version "2026-07-28" is not supported by this server` | 200, `supportedVersions` includes `2026-07-28` |
+| sessionless `tools/list` | 200 with `{"code":0,"message":"method \"tools/list\" is invalid during session initialization"}` | 200, 19 tools |
+| `tools/call read_file` over a self-contained POST | not reachable | 200, file text returned |
+| legacy `initialize` (2025-06-18) | 200 + `Mcp-Session-Id` (session dies before the next command) | 200, no session id |
+| bogus `Mcp-Session-Id` | 404 | n/a |
+
+Why the diagnostic said `unsupported_transport`: `internal/mcpserver`'s
+observation channel only records same-child evidence for stdio, so any HTTP
+main channel stays `not_observed` — it never meant "Streamable HTTP is
+unsupported". `protocol_observation.go:86-92` is the whole reason.
+
+Fixed:
+
+1. `internal/mcpserver/transport.go` serves `StreamableHTTPOptions{Stateless:
+   true}`; the session map in `bindings` was deleted with it (nothing depended
+   on a session surviving between commands).
+2. `internal/tunnel/tunnel.go` `DoctorArgs` now passes `--mcp.server-url`, so
+   `cwl tunnel --doctor` validates the MCP target instead of skipping it
+   (`CHECK mcp_target PASS`, `mcp_server_reachable PASS HTTP 401`).
+3. Regression test `TestStatelessTunnelDiscoverySequence` replays the failing
+   sequence over a real listener (discover, tools/list, sessionless legacy
+   tools/list, no session id in any response).
+
+Gates: `gofmt -l` clean, `go mod verify`, `go vet ./...`, `go test -count=1
+./...`, `go test -race ./internal/...`, `go build -trimpath -o bin/cwl.exe
+./cmd/cwl`, `mcp-probe --invoke workspace_status` (19 tools, 14 read-only).
+
+Still blocked on the operator: creating the ChatGPT connector and invoking a
+read-only tool from a real chat.

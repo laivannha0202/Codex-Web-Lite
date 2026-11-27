@@ -65,12 +65,17 @@ func TestBuildRefusesPublicLocalURL(t *testing.T) {
 }
 
 func TestDoctorArgsReferenceSecrets(t *testing.T) {
-	args := strings.Join(DoctorArgs("tunnel_9"), " ")
+	args := strings.Join(DoctorArgs("tunnel_9", "http://127.0.0.1:8765/mcp"), " ")
 	if !strings.Contains(args, "doctor") || !strings.Contains(args, "--control-plane.tunnel-id=tunnel_9") {
 		t.Fatalf("doctor args: %s", args)
 	}
 	if !strings.Contains(args, "--control-plane.api-key=env:CONTROL_PLANE_API_KEY") {
 		t.Fatalf("doctor must reference the key by env: %s", args)
+	}
+	// Without the target URL the client's report skips MCP entirely, which hid
+	// every transport mismatch from `cwl tunnel --doctor`.
+	if !strings.Contains(args, "--mcp.server-url=http://127.0.0.1:8765/mcp") {
+		t.Fatalf("doctor must be told the MCP URL: %s", args)
 	}
 }
 
@@ -102,7 +107,13 @@ func main() {
 	if err != nil {
 		os.Exit(3)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			_, _ = w.Write([]byte("commands_poll_last_successful_timestamp_seconds 1.7e+09\n"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	go func() { <-ctx.Done(); srv.Shutdown(context.Background()) }()
@@ -183,17 +194,85 @@ func main() {
 
 // TestCheckUsesHealthEndpoints keeps liveness and readiness separate.
 func TestCheckUsesHealthEndpoints(t *testing.T) {
+	metrics := ""
 	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			_, _ = w.Write([]byte(metrics))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ok.Close()
 	s := &Supervisor{health: ok.URL, client: &http.Client{Timeout: time.Second}}
 	s.status.Store(&Status{State: "stopped"})
+	if st := s.Check(context.Background()); st.State != "starting" {
+		t.Fatalf("no poll yet must not read ready: %q", st.State)
+	}
+	metrics = "commands_poll_last_successful_timestamp_seconds{otel_scope_name=\"controlplane\"} 1.7e+09\n"
 	if st := s.Check(context.Background()); st.State != "ready" {
 		t.Fatalf("state = %q", st.State)
+	}
+	metrics = "commands_poll_last_successful_timestamp_seconds 0\n"
+	if st := s.Check(context.Background()); st.State != "starting" {
+		t.Fatalf("zero poll must not read ready: %q", st.State)
 	}
 	s.health = "http://127.0.0.1:1"
 	if st := s.Check(context.Background()); st.State != "stopped" {
 		t.Fatalf("state = %q", st.State)
+	}
+}
+
+// TestDoctorReportsStdoutAndExitStatus pins the one-shot `doctor` path: the
+// client reports on stdout, and a failing check must not look like success.
+func TestDoctorReportsStdoutAndExitStatus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a fake client")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "doctor-fake")
+	if runtime.GOOS == "windows" {
+		fake += ".exe"
+	}
+	src := filepath.Join(dir, "main.go")
+	code := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	fmt.Println("CHECK tunnel_id FAIL fake")
+	os.Exit(2)
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", fake, src)
+	build.Env = append(os.Environ(), "GO111MODULE=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Skipf("cannot build fake client: %v %s", err, out)
+	}
+	tokFile, err := WriteTokenFile("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup, err := NewSupervisor(Config{
+		TunnelID: "tunnel_test", APIKey: "sk-doctor-secret",
+		LocalURL: "http://127.0.0.1:8765/mcp", TokenFile: tokFile, Bin: fake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := sup.Doctor(context.Background())
+	if err == nil {
+		t.Fatal("a failing doctor reported success")
+	}
+	if !strings.Contains(out, "CHECK tunnel_id FAIL fake") {
+		t.Fatalf("stdout diagnostics lost: %q", out)
+	}
+	if strings.Contains(out, "sk-doctor-secret") {
+		t.Fatalf("credential in doctor output: %q", out)
 	}
 }

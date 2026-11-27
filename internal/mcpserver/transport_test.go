@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -106,6 +107,132 @@ func TestHTTPListenerRequiresTokenAndAnswersHealth(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("read_file not advertised over http")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not stop")
+	}
+}
+
+// TestStatelessTunnelDiscoverySequence reproduces the live ChatGPT failure:
+// tunnel-client forwards every command as its own POST and never replays the
+// session created by initialize, so discovery must succeed from one
+// self-contained request. Against a stateful listener the same sequence
+// answered -32022 "protocol version 2026-07-28 is not supported".
+func TestStatelessTunnelDiscoverySequence(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	w, err := workspace.Open(t.TempDir(), workspace.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- ServeHTTP(ctx, w, Version, HTTPOptions{Addr: addr, Token: tok}) }()
+	base := "http://" + addr
+	waitUp(t, base+"/healthz")
+
+	post := func(body string, hdr map[string]string) (int, http.Header, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		payload := ""
+		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				payload += data
+			}
+		}
+		return res.StatusCode, res.Header, payload
+	}
+	// SEP-2575 headers: a 2026-07-28 request must name its method (and its
+	// tool, for tools/call) in HTTP headers as well as in the body.
+	modern := func(method, name string) map[string]string {
+		h := map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+		if name != "" {
+			h["Mcp-Name"] = name
+		}
+		return h
+	}
+
+	meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"probe","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	status, hdr, body := post(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{`+meta+`}}`, modern("server/discover", ""))
+	if status != http.StatusOK {
+		t.Fatalf("server/discover: %d %s", status, body)
+	}
+	if hdr.Get("Mcp-Session-Id") != "" {
+		t.Fatalf("stateless listener issued a session id")
+	}
+	var discover struct {
+		Result struct {
+			Capabilities map[string]json.RawMessage `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &discover); err != nil {
+		t.Fatalf("discover body %q: %v", body, err)
+	}
+	if _, ok := discover.Result.Capabilities["tools"]; !ok {
+		t.Fatalf("discover did not advertise tools: %s", body)
+	}
+
+	status, hdr, body = post(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{`+meta+`}}`, modern("tools/list", ""))
+	if status != http.StatusOK || hdr.Get("Mcp-Session-Id") != "" {
+		t.Fatalf("tools/list: %d %q %s", status, hdr.Get("Mcp-Session-Id"), body)
+	}
+	var listed struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &listed); err != nil {
+		t.Fatalf("tools/list body %q: %v", body, err)
+	}
+	if len(listed.Result.Tools) != 19 {
+		t.Fatalf("tools/list returned %d tools", len(listed.Result.Tools))
+	}
+	for _, tool := range listed.Result.Tools {
+		if tool.InputSchema["type"] != "object" {
+			t.Fatalf("%s has no object input schema", tool.Name)
+		}
+	}
+
+	// Stateless mode serves the legacy shape too: no session id is issued and a
+	// sessionless tools/list still answers the full catalog. The stateful
+	// listener answered code 0 "method \"tools/list\" is invalid during session
+	// initialization", which is the second half of the live discovery failure.
+	status, hdr, body = post(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, nil)
+	if status != http.StatusOK || hdr.Get("Mcp-Session-Id") != "" || !strings.Contains(body, `"read_file"`) {
+		t.Fatalf("sessionless legacy tools/list: %d %q %s", status, hdr.Get("Mcp-Session-Id"), body)
 	}
 
 	cancel()

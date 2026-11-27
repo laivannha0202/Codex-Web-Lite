@@ -164,8 +164,14 @@ func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts
 	}
 
 	srv := New(w, version)
+	// Stateless on purpose. Every tunnel command is its own POST carrying no
+	// Mcp-Session-Id echo, so a stateful listener answers a self-contained
+	// 2026-07-28 request with -32022 (SEP-2575) and a sessionless legacy
+	// tools/list with "invalid during session initialization". Stateless serves
+	// both shapes: initialize is honoured per request and nothing depends on a
+	// session surviving between queued commands.
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
-		&mcp.StreamableHTTPOptions{SessionTimeout: 30 * time.Minute})
+		&mcp.StreamableHTTPOptions{Stateless: true})
 
 	mux := http.NewServeMux()
 	guarded := bearer(opts.Token, handler)

@@ -24,14 +24,19 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Patch safety | `git apply --check` first; nothing written when it fails (`TestApplyPatchFailsClosed`); diff paths checked for credentials before git runs | PASS |
 | Bounded execution | 110 s default / 115 s cap, 64 KiB head+tail output, process tree killed on timeout (`TestRunKillsTreeOnTimeout`) | PASS |
 | Child environment | allowlist; no `CWL_*`, provider keys or proxy credentials reach a command (`TestChildEnvDropsStateAndTokens`) | PASS |
-| Session isolation | one registry, distinct labels, shared read-only workspace only (`TestSessionsAreIsolated`) | PASS |
+| Session reporting | `session_status` reports the transport session id, or `in-process` when the transport has none (`TestSessionStatusNamesTransport`) | PASS |
+| Streamable HTTP is stateless | No `Mcp-Session-Id` issued or required; `server/discover` and `tools/list` succeed as independent POSTs and a sessionless `tools/list` still returns all 19 tools (`TestStatelessTunnelDiscoverySequence`). Live through `tunnel-client dev proxy`: the stateful listener answered `-32022` for 2026-07-28 and code 0 "invalid during session initialization" for the legacy shape | PASS |
 | `/healthz` | `{ok, server, version, health:{listen, tunnel, detail, uptime_s}}`, no secret (`TestHTTPListenerRequiresTokenAndAnswersHealth`) | PASS |
 | Bearer token lifecycle | 32 bytes from `crypto/rand`, private state dir, stable across runs (`TestLoadOrCreateTokenIsPrivateAndStable`) | PASS |
 | Tunnel argv is secret-free | `env:CONTROL_PLANE_API_KEY`, `Authorization: file:<tmp>`, `--mcp.oauth-discovery=disabled`, no key/token in argv, `RedactEnv` scrubs (`TestBuildKeepsSecretsOutOfArgv`) | PASS |
 | Tunnel loopback constraint | non-loopback `--mcp.server-url` refused (`TestBuildRefusesPublicLocalURL`) | PASS |
 | Supervisor restart + shutdown | fake client serves health, exits, restart observed, token file deleted at exit (`TestSupervisorRestarts`) | PASS |
-| Health/readiness split | `/healthz` liveness vs `/readyz` control-plane (`TestCheckUsesHealthEndpoints`) | PASS |
-| Doctor args | `--control-plane.tunnel-id` + `env:` key reference (`TestDoctorArgsReferenceSecrets`) | PASS |
+| Health / readiness / poll split | `/healthz` liveness, `/readyz` daemon-up, `commands_poll_last_successful_timestamp_seconds` a real control-plane poll; `ready` needs all three (`TestCheckUsesHealthEndpoints`). Measured against the real client: `/readyz` answers 200 with an invalid key, so the metric is the only honest readiness signal | PASS |
+| Tunnel argv matches the real client | `tunnel-client` v0.0.21 `run --help` lists every flag `internal/tunnel.Build` emits; release zip SHA-256 matches `SHA256SUMS.txt` | PASS (offline, this host) |
+| `cwl doctor` pass/warn truthfulness | unset `CWL_TUNNEL_ID` / `CONTROL_PLANE_API_KEY` report `warn` (`TestDoctorReportsUnsetTunnelIdentity`) | PASS |
+| `cwl tunnel --doctor` surfaces the client's report | client writes to stdout; one-shot capture, redacted, non-zero exit propagated (`TestDoctorReportsStdoutAndExitStatus`) | PASS |
+| Tunnel supervisor, real client, invalid key | `cwl tunnel` read-only: cwl `/healthz` 200, client `/healthz` 200, `/readyz` 200, client reports `startup catalog failed` and no poll; cwl reports `starting`, never `ready` | PASS (fail-closed) |
+| Doctor args | `--control-plane.tunnel-id`, `env:` key reference and `--mcp.server-url` so the client validates the MCP target (`TestDoctorArgsReferenceSecrets`) | PASS |
 | `cwl doctor` | offline rows, exit 0 (`TestDoctorRunsOffline`) | PASS |
 | No inference in the binary | `go list -deps ./cmd/cwl` contains no `internal/{auth,session,rpc,codex}`; no inference endpoint text in the product packages (`TestProductPathHasNoInferenceOrCredentials`) | PASS |
 | Race detector | `go test -race ./internal/...` with mingw-w64 gcc | PASS |
@@ -51,6 +56,11 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Progress notifications reach the host | Optional `progressToken` in the spec | BLOCKED — host does not document sending one |
 | Real Secure MCP Tunnel | Needs a Platform org, a tunnel id and a runtime API key; the tunnel must be bound to the workspace | BLOCKED — no identity here; the supervisor path is proven with a fake client only |
 | Public HTTPS alternative | Operator network setup; the submission requires a public HTTPS endpoint | BLOCKED |
+
+Superseded detail: the official client is installed on this host
+(`%LOCALAPPDATA%\Programs\tunnel-client\tunnel-client.exe`, v0.0.21) and its
+flag surface is verified; only the tunnel id and runtime key are missing, so a
+live control-plane poll is still unproven.
 
 ## C. Deliberately absent
 

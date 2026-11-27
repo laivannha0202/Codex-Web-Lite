@@ -49,6 +49,32 @@ cwl mcp --root /path/to/workspace --transport http \
 - `GET /healthz` → `{ok, server, version, health:{listen, tunnel, detail, uptime_s}}`.
 - `POST /mcp` is the Streamable HTTP endpoint.
 
+### Install the client (Windows, verified on this host)
+
+```powershell
+$v = "v0.0.21"; $zip = "tunnel-client-$v-windows-amd64.zip"
+curl.exe -LO "https://github.com/openai/tunnel-client/releases/download/$v/$zip"
+curl.exe -LO "https://github.com/openai/tunnel-client/releases/download/$v/SHA256SUMS.txt"
+(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()   # must equal the line in SHA256SUMS.txt
+Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\tunnel-client" -Force
+& "$env:LOCALAPPDATA\Programs\tunnel-client\tunnel-client.exe" --version
+```
+
+`cwl` discovers that directory without any flag. Keep `cloudflared.exe` beside
+`tunnel-client.exe`; the client uses it for the outbound tunnel.
+
+### Start read-only (first connection)
+
+```powershell
+$env:CWL_TUNNEL_ID = "<tunnel_… from platform.openai.com/settings/organization/tunnels>"
+$env:CONTROL_PLANE_API_KEY = "<runtime key from the same page>"
+cwl tunnel --root "$env:LOCALAPPDATA\cwl-testws" --addr 127.0.0.1:8765
+```
+
+No `--allow-write` and no `--allow-exec` means every write and command tool stays
+denied. Leave the command running: the connector in ChatGPT only exists while the
+tunnel is up.
+
 ## Run with the official tunnel
 
 ```bash
@@ -74,7 +100,10 @@ run --control-plane.tunnel-id=<id> --control-plane.api-key=env:CONTROL_PLANE_API
 
 The key never enters argv. The token file is deleted when the run ends. The
 supervisor restarts a dead client with capped backoff (1 s → 30 s, 20 attempts)
-and reports state from the client's own `/healthz` and `/readyz`.
+and decides readiness from three signals: the client's `/healthz`, its `/readyz`,
+and `commands_poll_last_successful_timestamp_seconds > 0` on its `/metrics`.
+`/readyz` alone is not enough — it answers 200 as soon as the daemon is up, even
+when the control plane rejects the key, so only a successful poll shows `ready`.
 
 Then in ChatGPT: `chatgpt.com/plugins` → **Add custom MCP server** → pick the
 tunnel → install → `@`-mention it in a conversation.
@@ -124,3 +153,5 @@ Nothing else is touched; there is no service and no registry entry.
 | `no tunnel id` | set `CWL_TUNNEL_ID` or pass `--tunnel-id` |
 | `no runtime API key` | set `CONTROL_PLANE_API_KEY` |
 | `outside <root>` | the model asked for a path outside `--root` |
+| `/healthz` shows `tunnel: starting` with `no successful control-plane poll yet` | the client is up but the control plane rejects it: wrong or revoked runtime key, wrong tunnel id, or a tunnel not bound to your org. Run `cwl tunnel --doctor`, then `tunnel-client health --port 8790 --require-control-plane-poll` |
+

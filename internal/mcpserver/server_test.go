@@ -212,24 +212,20 @@ func TestNoCredentialReads(t *testing.T) {
 	}
 }
 
-func TestSessionsAreIsolated(t *testing.T) {
-	w := testWorkspace(t, workspace.Policy{})
-	srv := New(w, Version)
-	a := connectServer(t, srv, nil)
-	b := connectServer(t, srv, nil)
-	sa := text(call(t, a, "session_status", map[string]any{}))
-	sb := text(call(t, b, "session_status", map[string]any{}))
-	var ia, ib struct {
+// TestSessionStatusNamesTransport replaces the per-session numbering the
+// stateless HTTP transport made meaningless: a session id is reported when the
+// transport has one and never invented when it does not.
+func TestSessionStatusNamesTransport(t *testing.T) {
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	var st struct {
 		Session string `json:"session"`
+		Root    string `json:"root"`
 	}
-	if err := jsonUnmarshal(sa, &ia); err != nil {
-		t.Fatalf("session a: %v (%s)", err, sa)
+	if err := jsonUnmarshal(text(call(t, cs, "session_status", map[string]any{})), &st); err != nil {
+		t.Fatal(err)
 	}
-	if err := jsonUnmarshal(sb, &ib); err != nil {
-		t.Fatalf("session b: %v (%s)", err, sb)
-	}
-	if ia.Session == "" || ia.Session == ib.Session {
-		t.Fatalf("sessions are not distinct: %q / %q", ia.Session, ib.Session)
+	if st.Session != "in-process" || st.Root == "" {
+		t.Fatalf("session_status: %+v", st)
 	}
 }
 

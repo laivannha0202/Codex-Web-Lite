@@ -17,6 +17,8 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | HTTP transport: 401 không token, `/healthz`, initialize thật qua SDK | PASS (smoke cục bộ) |
 | Mỗi thao tác ghi/chạy lệnh đều hỏi xác nhận (MCP elicitation) | PASS (test 2 chiều accept/decline) |
 | Supervisor `tunnel-client`: health/ready, restart backoff, shutdown, token file bị xoá | PASS (fake client) |
+| `tunnel-client` v0.0.21 chính thức, cài + kiểm SHA-256 trên máy này | PASS |
+| `cwl tunnel` read-only: argv khớp flag thật của client, `/healthz` 200, `/mcp` 401 khi thiếu token | PASS (cục bộ) |
 | ChatGPT web gọi thật + tunnel thật (cần Platform org) | **BLOCKED** |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |
 

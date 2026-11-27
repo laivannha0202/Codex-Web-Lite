@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,28 +171,40 @@ func Build(cfg Config, tokenFile string) (Command, error) {
 }
 
 // DoctorArgs is `tunnel-client doctor` with the same secret handling: the key
-// and the tunnel id are named by reference, never spelled out.
-func DoctorArgs(tunnelID string) []string {
-	return []string{
+// and the tunnel id are named by reference, never spelled out. localURL is the
+// MCP target the daemon will forward to, so the report can validate it instead
+// of skipping the MCP section.
+func DoctorArgs(tunnelID, localURL string) []string {
+	args := []string{
 		"doctor", "--explain",
 		"--control-plane.tunnel-id=" + tunnelID,
 		"--control-plane.api-key=env:" + EnvAPIKey,
 	}
+	if localURL != "" {
+		args = append(args, "--mcp.server-url="+localURL)
+	}
+	return args
 }
 
-// Doctor runs the client's own diagnostics and returns its output with any
-// credential value redacted.
+// Doctor runs the client's own `doctor` diagnostics once and returns its
+// combined output with any credential value redacted. The client reports on
+// stdout, so both streams are captured; the exit status is returned as-is.
 func (s *Supervisor) Doctor(ctx context.Context) (string, error) {
-	args := DoctorArgs(firstNonEmpty(s.cfg.TunnelID, os.Getenv(EnvTunnel), os.Getenv(envTunnelD)))
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	p, err := proc.Start(cctx, s.cmd.Path, "", args, append(proc.ChildEnv(), s.cmd.Env...))
+	cmd := exec.CommandContext(cctx, s.cmd.Path, DoctorArgs(s.id(), s.cfg.LocalURL)...)
+	cmd.Env = append(proc.ChildEnv(), s.cmd.Env...)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(security.Redact(string(out)))
 	if err != nil {
-		return "", err
+		return text, fmt.Errorf("doctor: %w", err)
 	}
-	<-p.Done()
-	_ = p.Stop(time.Second)
-	return strings.TrimSpace(security.Redact(p.StderrTail())), nil
+	return text, nil
+}
+
+// id is the tunnel id this supervisor was built for.
+func (s *Supervisor) id() string {
+	return firstNonEmpty(s.cfg.TunnelID, os.Getenv(EnvTunnel), os.Getenv(envTunnelD))
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -244,6 +258,7 @@ type Status struct {
 	State     string `json:"state"` // stopped | starting | ready | degraded
 	HealthOK  bool   `json:"health_ok"`
 	ReadyOK   bool   `json:"ready_ok"`
+	Polled    bool   `json:"polled"` // one successful control-plane poll observed
 	HTTPCode  int    `json:"http_code,omitempty"`
 	Restarts  int    `json:"restarts"`
 	PID       int    `json:"pid,omitempty"`
@@ -292,8 +307,10 @@ func (s *Supervisor) Command() Command { return s.cmd }
 // Status is the latest observation.
 func (s *Supervisor) Status() Status { return *s.status.Load() }
 
-// Check probes the client's health endpoints. Health and readiness are separate
-// on purpose: `/healthz` is liveness, `/readyz` is "polling the control plane".
+// Check probes the client's own surfaces. Health, readiness and a real
+// control-plane poll are separate on purpose: `/readyz` answers 200 as soon as
+// the daemon is up, even when its polls are rejected (`startup catalog
+// failed`), so only the poll metric proves ChatGPT can reach this server.
 func (s *Supervisor) Check(ctx context.Context) Status {
 	st := Status{CheckedAt: time.Now().UTC().Format(time.RFC3339), Restarts: int(s.restart.Load())}
 	s.mu.Lock()
@@ -303,11 +320,16 @@ func (s *Supervisor) Check(ctx context.Context) Status {
 	s.mu.Unlock()
 	st.HealthOK, st.HTTPCode = s.probe(ctx, "/healthz")
 	st.ReadyOK, _ = s.probe(ctx, "/readyz")
+	st.Polled = s.polled(ctx)
 	switch {
-	case st.HealthOK && st.ReadyOK:
+	case st.HealthOK && st.ReadyOK && st.Polled:
 		st.State = "ready"
-	case st.HealthOK:
+	case st.HealthOK && st.ReadyOK:
 		st.State = "starting"
+		st.Detail = "no successful control-plane poll yet"
+	case st.HealthOK:
+		st.State = "degraded"
+		st.Detail = "ready endpoint does not answer"
 	case st.PID != 0:
 		st.State = "degraded"
 		st.Detail = "process is running but its health endpoint does not answer"
@@ -315,10 +337,42 @@ func (s *Supervisor) Check(ctx context.Context) Status {
 		st.State = "stopped"
 	}
 	if st.State != "ready" && st.Restarts > 0 {
-		st.Detail = fmt.Sprintf("%d restarts; last exit reported via logs", st.Restarts)
+		st.Detail = fmt.Sprintf("%d restarts; %s", st.Restarts, st.Detail)
 	}
 	s.status.Store(&st)
 	return st
+}
+
+// polled reads the client's Prometheus metric for the last successful poll.
+func (s *Supervisor) polled(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.health+"/metrics", nil)
+	if err != nil {
+		return false
+	}
+	res, err := s.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		v, ok := strings.CutPrefix(line, "commands_poll_last_successful_timestamp_seconds")
+		if !ok {
+			continue
+		}
+		if i := strings.IndexByte(v, '}'); i >= 0 {
+			v = v[i+1:]
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return err == nil && f > 0
+	}
+	return false
 }
 
 func (s *Supervisor) probe(ctx context.Context, pathname string) (bool, int) {
@@ -390,16 +444,16 @@ func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
 	}
 }
 
-// watch polls readiness until the client is ready, the run ends, or the client
-// stays unhealthy past ReadyDelay (reported, not fatal: a tunnel starts polling
-// only after its own startup probe).
+// watch polls the client's state and reports every transition. A tunnel that
+// never polls the control plane successfully is reported as `starting`, never
+// as ready, so the operator sees an honest state.
 func (s *Supervisor) watch(ctx context.Context, ready func(Status), done <-chan struct{}) {
 	delay := s.cfg.ReadyDelay
 	if delay <= 0 {
 		delay = 30 * time.Second
 	}
 	deadline := time.Now().Add(delay)
-	readyOnce := sync.Once{}
+	last := ""
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -411,19 +465,18 @@ func (s *Supervisor) watch(ctx context.Context, ready func(Status), done <-chan 
 		case <-tick.C:
 		}
 		st := s.Check(ctx)
-		switch st.State {
-		case "ready":
-			readyOnce.Do(func() {
-				s.log("tunnel ready: control-plane polling confirmed by /readyz")
-				if ready != nil {
-					ready(st)
-				}
-			})
-		case "degraded":
-			if time.Now().After(deadline) {
-				s.log("tunnel not ready: " + st.Detail)
-				deadline = time.Now().Add(delay)
+		if key := st.State + "|" + st.Detail; key != last {
+			last = key
+			if st.State == "ready" {
+				s.log("tunnel ready: control-plane polling confirmed")
 			}
+			if ready != nil {
+				ready(st)
+			}
+		}
+		if st.State != "ready" && time.Now().After(deadline) {
+			s.log("tunnel not ready: " + st.State + " — " + st.Detail)
+			deadline = time.Now().Add(delay)
 		}
 	}
 }

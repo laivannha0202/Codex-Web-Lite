@@ -76,6 +76,21 @@ func TestDoctorRunsOffline(t *testing.T) {
 	}
 }
 
+// TestDoctorReportsUnsetTunnelIdentity guards the pass/warn split: an unset
+// variable must never be reported as configured.
+func TestDoctorReportsUnsetTunnelIdentity(t *testing.T) {
+	t.Setenv("CWL_HOME", t.TempDir())
+	t.Setenv("CONTROL_PLANE_API_KEY", "")
+	t.Setenv("CWL_TUNNEL_ID", "")
+	out, _, code := run(t, "doctor", "--root", t.TempDir())
+	if code != 0 {
+		t.Fatalf("doctor exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "warn tunnel id") || !strings.Contains(out, "warn runtime api key") {
+		t.Fatalf("unset identity reported as configured: %s", out)
+	}
+}
+
 func TestTunnelNeedsIdentity(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_API_KEY", "")
 	t.Setenv("CWL_TUNNEL_ID", "")

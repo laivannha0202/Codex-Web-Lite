@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -57,7 +56,7 @@ func New(w *workspace.Workspace, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
 		Instructions: instructions(w),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version, sessions: map[string]int{}}
+	b := &bindings{w: w, started: time.Now(), version: version}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
@@ -88,9 +87,6 @@ type bindings struct {
 	w       *workspace.Workspace
 	started time.Time
 	version string
-
-	mu       sync.Mutex
-	sessions map[string]int // session key → stable per-process number
 }
 
 // approvalKey is the input-request id used for a confirmation. A retry carries
@@ -337,27 +333,17 @@ func status(b *bindings) map[string]any {
 	}
 }
 
-// sessionLabel numbers each MCP session in this process. The transport assigns
-// a session id only on Streamable HTTP, so the label comes from the session
-// pointer and stays stable for its lifetime.
+// sessionLabel names the transport session this call arrived on. Streamable
+// HTTP is served stateless, so only stdio or an in-memory client can carry an
+// id; both report the transport instead of inventing one.
 func (b *bindings) sessionLabel(req *mcp.CallToolRequest) string {
 	if req == nil || req.Session == nil {
 		return "none"
 	}
-	key := req.Session.ID()
-	if key == "" {
-		// A stdio or in-memory session has no wire id; the pointer is its
-		// identity for the life of the process.
-		key = fmt.Sprintf("%p", req.Session)
+	if id := req.Session.ID(); id != "" {
+		return id
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n, ok := b.sessions[key]
-	if !ok {
-		n = len(b.sessions) + 1
-		b.sessions[key] = n
-	}
-	return fmt.Sprintf("session-%d", n)
+	return "in-process"
 }
 
 // ---- write and exec tools ----

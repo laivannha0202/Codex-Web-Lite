@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
@@ -57,12 +57,12 @@ func runDoctor(ctx context.Context, env Env, args []string) int {
 		}
 		checks = append(checks, check{Name: "tunnel-client", State: "pass", Detail: fmt.Sprintf("%s (%d bytes)", p, size)})
 	}
-	if id := firstEnv(tunnel.EnvTunnel); id == "" {
+	if strings.TrimSpace(os.Getenv(tunnel.EnvTunnel)) == "" {
 		checks = append(checks, check{Name: "tunnel id", State: "warn", Detail: tunnel.EnvTunnel + " is unset; needed only for `cwl tunnel`"})
 	} else {
 		checks = append(checks, check{Name: "tunnel id", State: "pass", Detail: "set in the environment"})
 	}
-	if firstEnv(tunnel.EnvAPIKey) == "" {
+	if strings.TrimSpace(os.Getenv(tunnel.EnvAPIKey)) == "" {
 		checks = append(checks, check{Name: "runtime api key", State: "warn", Detail: tunnel.EnvAPIKey + " is unset; needed only for `cwl tunnel`"})
 	} else {
 		checks = append(checks, check{Name: "runtime api key", State: "pass", Detail: "set in the environment"})
@@ -103,8 +103,4 @@ func probeListener(ctx context.Context, addr string) check {
 		return check{Name: "local listener", State: "warn", Detail: fmt.Sprintf("%s answered %d", addr, res.StatusCode)}
 	}
 	return check{Name: "local listener", State: "pass", Detail: "healthy at " + addr + "/healthz"}
-}
-
-func firstEnv(key string) string {
-	return filepath.Base(os.Getenv(key))
 }
