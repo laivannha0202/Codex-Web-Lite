@@ -484,6 +484,7 @@ func summaryOf(patch string) string {
 	}
 	return strings.Join(files, ", ")
 }
+
 // detectCommand finds a project command for the root.
 func detectCommand(w *workspace.Workspace, tool string) string {
 	has := func(name string) bool {
