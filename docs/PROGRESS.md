@@ -281,3 +281,66 @@ connection → Start.
 | 1 | Live ChatGPT Web write/exec through a real tunnel | a Platform org, real tunnel id, real runtime key, a human to approve |
 | 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
 | 3 | OS-level sandbox | out of scope by design; documented as a limit |
+## MCP-6 product finalization: dashboard, keystore, saved connections
+
+Goal: the everyday path no longer needs PowerShell, environment variables or a
+memorised command line. Double-click `cwl.exe` → dashboard → pick a saved
+connection → Start.
+
+| Requirement | State | Evidence |
+|---|---|---|
+| Versioned persistent config | DONE | `internal/config/settings.go`: `settings.json` schema 2, atomic write, older schema migrated, newer refused, unsafe/duplicate names and relative paths pruned on load |
+| Credentials in the OS keystore | DONE (Windows) | `internal/secret`: DPAPI `CryptProtectData` + app entropy on Windows (`dpapi`); off Windows an atomic `0600` file (`file`). The active backend is reported by `/api/diagnostics`, never implied away |
+| Saved connections + workspaces | DONE | `Settings.Connections`/`Workspaces`, dashboard CRUD, key status only (`has_key`) — the key is never returned |
+| Lifecycle manager | DONE | `internal/app`: `Start`/`Stop`/`Restart`, one run at a time, `stopped/starting/running/failed`, log ring with redaction |
+| Embedded dashboard | DONE | `internal/dashboard` + `web/{index.html,app.js,style.css}` in `embed.FS`, CSP `script-src 'self'` |
+| Dashboard approvals | DONE | `/api/approvals`, `/api/approvals/decide` reuse `internal/approval`: single-use, 100 s, argument-bound |
+| Live status, tool registry, logs, diagnostics | DONE | SSE `/api/stream`; `/api/tools` reads a real in-memory MCP session; `/api/logs` redacted; `/api/diagnostics` reports paths, Go version, backend, tunnel state |
+| First-run wizard | DONE | `/api/session` `first_run` → the page opens the connections tab and states the three steps |
+| Double-click startup | DONE | no arguments runs `cwl ui`; the usage text documents it |
+| Secret migration | DONE | the plaintext `profiles/`/`state.json` store was deleted, not migrated: `state.json` is renamed `state.json.v1.bak` and nothing is copied forward |
+
+### What broke and was fixed
+
+1. `approval.Engine.Close` hung for 30 s on Windows. `os.File.Close` on
+   `CONIN$` waits for the pending `ReadConsole` to return, which only happens
+   when the operator types something. `Stop` therefore timed out and the page
+   reported "connection did not stop within 30s". Fixed in
+   `internal/approval/terminal_windows.go`: `CancelIoEx` cancels the read and the
+   input handle is left to the process. `POST /api/stop` now returns in ~1 ms.
+2. `cwl` with no arguments printed usage and exited 2. It now starts the
+   dashboard; `TestHelpVersionAndUsage` checks the dispatch with a cancelled
+   context so no port is bound in tests.
+3. `golang.org/x/sys` became a direct dependency (DPAPI, `CancelIoEx`);
+   `go mod tidy` records that honestly.
+
+### Verification (this session)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `gofmt -l .` | clean |
+| 2 | `go mod tidy -diff` | clean |
+| 3 | `go mod verify` | all modules verified |
+| 4 | `go vet ./...` | 0 |
+| 5 | `go test -count=1 ./...` | 0 — 10 packages, `cmd/cwl` and `proc` have no tests |
+| 6 | `go test -race` on `app`, `dashboard`, `approval`, `secret`, `config` | 0 |
+| 7 | `CGO_ENABLED=0` linux/amd64 + darwin/arm64 | 0 |
+| 8 | `go build -trimpath -o bin/cwl.exe ./cmd/cwl` | 0 — 15 502 848 bytes |
+| 9 | `bin/cwl.exe mcp-probe --invoke workspace_status` | 0 — 19 tools, 14 read-only |
+| 10 | Dashboard bootstrap `/?t=` | 303 + `cwl_session` cookie; the same link replayed ⇒ 401 |
+| 11 | Dashboard `Host: evil.example:8788` | 421 |
+| 12 | Dashboard POST without `X-CWL-CSRF`, or with a foreign `Origin` | 403 |
+| 13 | Save workspace + connection + key through the page | 200; key file exists, plaintext absent from every file under `CWL_HOME` |
+| 14 | `/api/start` then `/api/status` | `starting`, tunnel `starting`, `no successful control-plane poll yet` (fake key, honest state) |
+| 15 | `write_file` from a real MCP session with bearer token | pending on `/api/approvals`; dashboard approve ⇒ `dash-approve.txt` = `DASH OK`; same id replayed ⇒ 409 |
+| 16 | `/api/stop`, `/api/restart` | ~1 ms and 28 ms; state returns to `stopped`, then `starting` again |
+| 17 | `/api/tools` | 19 tools from a real in-memory session |
+| 18 | `/api/diagnostics` | paths, Go 1.27.4, `dpapi`, tunnel state; no key, no file content |
+
+### Still BLOCKED
+
+| # | Item | Needs |
+|---|---|---|
+| 1 | Live ChatGPT Web write/exec through a real tunnel | a Platform org, real tunnel id, real runtime key, a human to approve |
+| 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
+| 3 | OS-level sandbox | out of scope by design; documented as a limit |
