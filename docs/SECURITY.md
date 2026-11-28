@@ -10,6 +10,8 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Asset | Where | Control |
 |---|---|---|
 | MCP bearer token | `$CWL_HOME/mcp-token` in the private dir, or `CWL_MCP_TOKEN` | `crypto/rand`, 32 bytes, constant-time compare, required on every `/mcp` request, never printed |
+| Tunnel API key (saved connection) | `$CWL_HOME/secrets/<name>.key`, DPAPI-encrypted under this user | `CryptProtectData` with app entropy; never in `settings.json`, argv, logs or any HTTP response — the dashboard reports only `has_key` |
+| Dashboard session | memory only, in the `cwl_session` cookie | 32 random bytes, `HttpOnly`, `SameSite=Strict`, minted from a one-time `?t=` link printed on the console; constant-time compare |
 | Tunnel API key | `CONTROL_PLANE_API_KEY` in the environment | passed to the child by `env:` name, never argv; scrubbed from logs, `RedactEnv` |
 | Workspace content | the `--root` tree | handle-relative `os.Root` opens; escape, hard link and credential names refused |
 | Operator's machine | whatever `--allow-exec` permits | opt-in, per-call confirmation, bounded time/output, tree kill |
@@ -23,6 +25,9 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Symlink/junction/rename race | the handle, not the path string, decides; links pointing out fail to open | `TestRefusesSymlinkEscape` |
 | Hard link into a private file | link count > 1 refused | `TestRefusesHardLinkedFile` |
 | Credential exfiltration by the model | deny-list of names (`.git`, `.ssh`, `.aws`, `.gnupg`, `.env*`, `.netrc`, `.pgpass`, `.git-credentials`, keys, `mcp-token`, `state.json`, …), no override; search and glob skip them | `TestRefusesCredentialLikePaths`, `TestSearchSkipsCredentialFiles` |
+| Dashboard reached by another origin | loopback-only listener; exact `Host`+port (else 421); `Origin` must match on every POST; per-session `X-CWL-CSRF` (else 403); CSP `frame-ancestors 'none'`, `no-store` | `internal/dashboard/server.go` `guard`/`hostOK`/`originOK`/`csrfOK`, `TestHostAndOriginChecks`, `TestRequiresSession` |
+| Dashboard served through the MCP tunnel | the tunnel's `LocalURL` is only `http://<mcp addr>/mcp` | `internal/app/manager.go` `serve` |
+| Approval decided twice or after expiry | engine ids are single-use; a second decision answers not-pending (409) | `TestApprovalRoundTrip`, `internal/approval` |
 | Unapproved write | launch flag gate, then MRTR confirmation; decline or no capability ⇒ `isError`, no file | `TestWriteDeniedWithoutPolicy`, `TestWriteToolsRespectPolicy`, `TestNoApproverMeansNoSideEffect` |
 | Hostile patch | `git apply --check` before writing; `core.hooksPath` and `core.fsmonitor` disabled; `GIT_TERMINAL_PROMPT=0` | `TestApplyPatchFailsClosed` |
 | Repo-configured git hook execution | hooks path pointed at `os.DevNull` | `workspace.Git` |
@@ -53,3 +58,13 @@ boundary is the operator's launch flags plus the per-call confirmation.
 - `tunnel-client` and any proxy are outside this model: they see plaintext MCP
   traffic on loopback and hold the control-plane key.
 - Race verification needs a C toolchain; the fuzz corpus is short-run, not a proof.
+- The dashboard is protected by a cookie, not by an OS boundary: a process
+  running as the same user on this machine can read the browser profile or the
+  console and act as the operator. It defends against other origins, DNS
+  rebinding, CSRF and framing — not against a compromised account.
+- The dashboard's approval channel needs no console, which is what makes a
+  double-click launch possible; it is exactly as strong as the browser session
+  holding it.
+- Off Windows the keystore backend is a `0600` file (`file`), not an OS
+  keystore; the diagnostics page reports the active backend so the difference is
+  never implied away.

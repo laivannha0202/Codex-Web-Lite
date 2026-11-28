@@ -1,0 +1,254 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// SettingsVersion is the schema this build writes. An older file is migrated
+// on read; a newer one is refused, so a downgrade cannot silently drop fields
+// it does not understand.
+const SettingsVersion = 2
+
+// Settings is everything the product remembers between runs except secrets.
+// No field here may hold a credential: an API key lives in the OS keystore
+// (internal/secret) and the MCP token in its own 0600 file.
+type Settings struct {
+	Version     int          `json:"version"`
+	Connections []Connection `json:"connections,omitempty"`
+	Workspaces  []Workspace  `json:"workspaces,omitempty"`
+	Active      string       `json:"active_connection,omitempty"`
+	Dashboard   Dashboard    `json:"dashboard,omitempty"`
+	UpdatedAt   string       `json:"updated_at,omitempty"`
+}
+
+// Connection is one saved tunnel saved by name, so the operator never retypes
+// an id or a key.
+type Connection struct {
+	Name      string `json:"name"`
+	TunnelID  string `json:"tunnel_id"`
+	Workspace string `json:"workspace,omitempty"` // name in Settings.Workspaces
+	Write     bool   `json:"allow_write,omitempty"`
+	Exec      bool   `json:"allow_exec,omitempty"`
+	Addr      string `json:"addr,omitempty"`        // MCP listener, loopback only
+	Health    string `json:"health_addr,omitempty"` // tunnel-client health listener
+}
+
+// Workspace is one saved project directory.
+type Workspace struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// Dashboard is the local UI listener and its one-time bootstrap rules.
+type Dashboard struct {
+	Addr string `json:"addr,omitempty"` // default 127.0.0.1:8788
+}
+
+// SettingsPath is the versioned configuration file.
+func (p Paths) SettingsPath() string { return filepath.Join(p.Root, "settings.json") }
+
+// DefaultSettings is what a fresh install starts from.
+func DefaultSettings() Settings {
+	return Settings{Version: SettingsVersion, Dashboard: Dashboard{Addr: "127.0.0.1:8788"}}
+}
+
+// LoadSettings reads settings.json, migrating an older schema and an older
+// state.json on the way. A missing file is a default, not an error.
+func LoadSettings(p Paths) (Settings, error) {
+	path := p.SettingsPath()
+	if err := checkStateFile(path); err != nil {
+		return Settings{}, err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		st, err := migrateLegacy(p)
+		if err != nil {
+			return Settings{}, err
+		}
+		if err := SaveSettings(p, st); err != nil {
+			return Settings{}, err
+		}
+		return st, nil
+	}
+	if err != nil {
+		return Settings{}, fmt.Errorf("config: read settings: %w", err)
+	}
+	var st Settings
+	if err := json.Unmarshal(b, &st); err != nil {
+		return Settings{}, fmt.Errorf("config: parse settings: %w", err)
+	}
+	if st.Version > SettingsVersion {
+		return Settings{}, fmt.Errorf("config: settings version %d is newer than this build (%d); upgrade cwl", st.Version, SettingsVersion)
+	}
+	if st.Version < SettingsVersion {
+		st = upgrade(st)
+		if err := SaveSettings(p, st); err != nil {
+			return Settings{}, err
+		}
+	}
+	st.normalize()
+	return st, nil
+}
+
+// SaveSettings writes settings.json atomically at 0600.
+func SaveSettings(p Paths, st Settings) error {
+	st.Version = SettingsVersion
+	st.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	st.normalize()
+	if err := checkStateFile(p.SettingsPath()); err != nil {
+		return err
+	}
+	return WriteAtomic(p.SettingsPath(), st)
+}
+
+// migrateLegacy converts the pre-2.0 state.json. Those files held provider
+// tokens for the removed inference path; only names survive, and the old file
+// is kept beside it as .v1.bak so nothing the operator wrote is destroyed.
+func migrateLegacy(p Paths) (Settings, error) {
+	st := DefaultSettings()
+	_, err := os.Stat(p.State)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return st, fmt.Errorf("config: inspect legacy state: %w", err)
+	}
+	if err := checkStateFile(p.State); err != nil {
+		return st, err
+	}
+	if err := os.Rename(p.State, p.State+".v1.bak"); err != nil {
+		return st, fmt.Errorf("config: archive legacy state: %w", err)
+	}
+	return st, nil
+}
+
+// upgrade lifts an older schema in place. Version 1 had no connections.
+func upgrade(st Settings) Settings {
+	switch {
+	case st.Version < 2:
+		st.Connections = nil
+	}
+	st.Version = SettingsVersion
+	return st
+}
+
+// normalize fills defaults and drops entries that could escape their meaning:
+// a named item must be addressable and a workspace must be absolute.
+func (st *Settings) normalize() {
+	if st.Dashboard.Addr == "" {
+		st.Dashboard.Addr = "127.0.0.1:8788"
+	}
+	names := map[string]bool{}
+	conns := st.Connections[:0]
+	for _, c := range st.Connections {
+		c.Name = strings.TrimSpace(c.Name)
+		c.TunnelID = strings.TrimSpace(c.TunnelID)
+		c.Workspace = strings.TrimSpace(c.Workspace)
+		if !ValidName(c.Name) || c.TunnelID == "" || names[c.Name] {
+			continue
+		}
+		if c.Addr == "" {
+			c.Addr = "127.0.0.1:8765"
+		}
+		if c.Health == "" {
+			c.Health = "127.0.0.1:8790"
+		}
+		names[c.Name] = true
+		conns = append(conns, c)
+	}
+	st.Connections = conns
+	spaces := map[string]bool{}
+	list := st.Workspaces[:0]
+	for _, w := range st.Workspaces {
+		w.Name = strings.TrimSpace(w.Name)
+		w.Path = strings.TrimSpace(w.Path)
+		if !ValidName(w.Name) || !filepath.IsAbs(w.Path) || spaces[w.Name] {
+			continue
+		}
+		spaces[w.Name] = true
+		list = append(list, w)
+	}
+	st.Workspaces = list
+	if st.Active != "" && !names[st.Active] {
+		st.Active = ""
+	}
+}
+
+// Connection finds a saved connection by name.
+func (st Settings) Connection(name string) (Connection, bool) {
+	for _, c := range st.Connections {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Connection{}, false
+}
+
+// WorkspaceByName finds a saved workspace by name.
+func (st Settings) WorkspaceByName(name string) (Workspace, bool) {
+	for _, w := range st.Workspaces {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return Workspace{}, false
+}
+
+// Upsert replaces a saved item by name, appending it when it is new.
+func (st *Settings) Upsert(c Connection) {
+	for i := range st.Connections {
+		if st.Connections[i].Name == c.Name {
+			st.Connections[i] = c
+			return
+		}
+	}
+	st.Connections = append(st.Connections, c)
+}
+
+// UpsertWorkspace replaces a saved workspace by name.
+func (st *Settings) UpsertWorkspace(w Workspace) {
+	for i := range st.Workspaces {
+		if st.Workspaces[i].Name == w.Name {
+			st.Workspaces[i] = w
+			return
+		}
+	}
+	st.Workspaces = append(st.Workspaces, w)
+}
+
+// Remove deletes a saved connection; the active one stays set only if it was
+// another entry.
+func (st *Settings) Remove(name string) {
+	out := st.Connections[:0]
+	for _, c := range st.Connections {
+		if c.Name != name {
+			out = append(out, c)
+		}
+	}
+	st.Connections = out
+	if st.Active == name {
+		st.Active = ""
+	}
+}
+
+// RemoveWorkspace deletes a saved workspace that no connection refers to.
+func (st *Settings) RemoveWorkspace(name string) {
+	out := st.Workspaces[:0]
+	for _, w := range st.Workspaces {
+		if w.Name != name {
+			out = append(out, w)
+		}
+	}
+	st.Workspaces = out
+	for i := range st.Connections {
+		if st.Connections[i].Workspace == name {
+			st.Connections[i].Workspace = ""
+		}
+	}
+}

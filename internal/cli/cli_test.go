@@ -29,9 +29,15 @@ func TestHelpVersionAndUsage(t *testing.T) {
 	if code != 2 || !strings.Contains(errb, "unknown command") {
 		t.Fatalf("unknown command: %q %d", errb, code)
 	}
-	_, _, code = run(t)
-	if code != 2 {
-		t.Fatalf("bare cwl exit = %d, want 2", code)
+	// Bare cwl is the everyday entry: it starts the dashboard instead of
+	// printing usage. A cancelled context means nothing is served, so this
+	// checks the dispatch without binding a port.
+	t.Setenv("CWL_HOME", t.TempDir())
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	code = Run(ctx, Env{Stdout: os.Stdout, Stderr: os.Stderr}, nil)
+	if code != 0 {
+		t.Fatalf("bare cwl exit = %d (%q), want 0", code, errb)
 	}
 }
 

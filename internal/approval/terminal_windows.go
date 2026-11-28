@@ -5,6 +5,8 @@ package approval
 import (
 	"errors"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
 type terminal struct {
@@ -26,7 +28,14 @@ func openTerminal() (*terminal, error) {
 	return &terminal{in: in, out: out}, nil
 }
 
-func (t *terminal) close() { _ = t.in.Close(); _ = t.out.Close() }
+// close releases the console devices. A pending console read cannot be
+// interrupted on Windows, so closing that handle would block until the operator
+// typed something; instead the read is cancelled and the handle is left to the
+// process. Shutdown stays instant and the terminal keeps working.
+func (t *terminal) close() {
+	_ = windows.CancelIoEx(windows.Handle(t.in.Fd()), nil)
+	_ = t.out.Close()
+}
 
 // Interactive reports whether a console can be opened for approvals.
 func Interactive() bool {

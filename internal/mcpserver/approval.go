@@ -139,8 +139,10 @@ func awaitLocal(b *bindings, e sideEffect, ctx context.Context) (*mcp.CallToolRe
 			b.approvals.Withdraw(id)
 		}
 	}()
+
+	wake, stopWatch := b.approvals.Hub().Watch(id)
+	defer stopWatch()
 	deadline := time.NewTimer(approvalWindow)
-	defer deadline.Stop()
 	tick := time.NewTicker(approvalPoll)
 	defer tick.Stop()
 	for {
@@ -157,7 +159,7 @@ func awaitLocal(b *bindings, e sideEffect, ctx context.Context) (*mcp.CallToolRe
 		select {
 		case <-ctx.Done():
 			return denyResult(fmt.Errorf("%w: approval for %s was cancelled; it did not run", workspace.ErrDenied, e.action))
-		case <-tick.C:
+		case <-wake: // a dashboard or console decision landed; re-read it
 		case <-deadline.C:
 			return denyResult(fmt.Errorf("%w: %s was not approved on this machine in time; it did not run", workspace.ErrDenied, e.action))
 		}

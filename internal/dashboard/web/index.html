@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cwl — bảng điều khiển</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <strong>cwl</strong>
+  <span id="pill" class="pill">…</span>
+  <nav id="nav">
+    <button data-page="overview" class="on">Tổng quan</button>
+    <button data-page="connections">Kết nối</button>
+    <button data-page="workspaces">Workspace</button>
+    <button data-page="approvals">Duyệt</button>
+    <button data-page="tools">MCP Tools</button>
+    <button data-page="logs">Logs</button>
+    <button data-page="settings">Cài đặt</button>
+    <button data-page="diagnostics">Chẩn đoán</button>
+    <button data-page="about">Giới thiệu</button>
+  </nav>
+</header>
+
+<main>
+<section id="page-overview" class="page on">
+  <h2>Tổng quan</h2>
+  <div class="cards">
+    <div class="card"><div class="k">Trạng thái</div><div class="v" id="ov-state">—</div></div>
+    <div class="card"><div class="k">Kết nối</div><div class="v" id="ov-conn">—</div></div>
+    <div class="card"><div class="k">Workspace</div><div class="v mono" id="ov-ws">—</div></div>
+    <div class="card"><div class="k">Tunnel</div><div class="v" id="ov-tun">—</div></div>
+    <div class="card"><div class="k">Đang chờ duyệt</div><div class="v" id="ov-pend">0</div></div>
+    <div class="card"><div class="k">Thời gian chạy</div><div class="v" id="ov-up">—</div></div>
+  </div>
+  <p id="ov-error" class="err hidden"></p>
+  <div class="row">
+    <label>Kết nối <select id="ov-pick"></select></label>
+    <button id="ov-start" class="primary">Bắt đầu</button>
+    <button id="ov-stop">Dừng</button>
+    <button id="ov-restart">Khởi động lại</button>
+  </div>
+  <p class="hint">Chọn một kết nối đã lưu rồi bấm Bắt đầu. Không cần PowerShell, không nhập lại API key.</p>
+  <div id="ov-approvals"></div>
+</section>
+
+<section id="page-connections" class="page">
+  <h2>Kết nối</h2>
+  <form id="f-conn" class="grid">
+    <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="nha"></label>
+    <label>Tunnel ID <input name="tunnel_id" required placeholder="tunnel_…"></label>
+    <label>Workspace <select name="workspace" required></select></label>
+    <label>MCP addr <input name="addr" value="127.0.0.1:8765"></label>
+    <label>Health addr <input name="health" value="127.0.0.1:8790"></label>
+    <label class="chk"><input type="checkbox" name="allow_write"> Cho phép ghi tệp</label>
+    <label class="chk"><input type="checkbox" name="allow_exec"> Cho phép chạy lệnh</label>
+    <div class="row"><button class="primary">Lưu kết nối</button></div>
+  </form>
+  <form id="f-key" class="grid">
+    <label>Runtime API key cho <select name="name" id="key-name"></select></label>
+    <label>API key <input name="key" type="password" autocomplete="off" placeholder="dán key; để trống để xoá"></label>
+    <div class="row"><button class="primary">Lưu key</button><button type="button" id="key-del">Xoá key</button></div>
+  </form>
+  <table id="t-conn"><thead><tr><th>Tên</th><th>Tunnel</th><th>Workspace</th><th>Quyền</th><th>Key</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section id="page-workspaces" class="page">
+  <h2>Workspace</h2>
+  <form id="f-ws" class="grid">
+    <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
+    <label>Đường dẫn tuyệt đối <input name="path" required placeholder="C:\code\my-project"></label>
+    <div class="row"><button class="primary">Lưu workspace</button></div>
+  </form>
+  <table id="t-ws"><thead><tr><th>Tên</th><th>Đường dẫn</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section id="page-approvals" class="page">
+  <h2>Yêu cầu đang chờ</h2>
+  <p class="hint">Mỗi yêu cầu chỉ dùng được một lần và tự hết hạn. Xem đúng đường dẫn / lệnh trước khi cho phép.</p>
+  <div id="approvals"></div>
+</section>
+
+<section id="page-tools" class="page">
+  <h2>MCP Tools</h2>
+  <p class="hint" id="tools-hint"></p>
+  <table id="t-tools"><thead><tr><th>Tool</th><th>Loại</th><th>Mô tả</th></tr></thead><tbody></tbody></table>
+</section>
+
+<section id="page-logs" class="page">
+  <h2>Logs</h2>
+  <p class="hint">Đã lọc bí mật (bearer, sk-, token).</p>
+  <pre id="logs" class="logs"></pre>
+</section>
+
+<section id="page-settings" class="page">
+  <h2>Cài đặt</h2>
+  <form id="f-settings" class="grid">
+    <label>Địa chỉ dashboard <input name="addr" placeholder="127.0.0.1:8788"></label>
+    <label>Kết nối mặc định <select name="active"></select></label>
+    <div class="row"><button class="primary">Lưu cài đặt</button></div>
+  </form>
+  <p class="hint mono" id="settings-path"></p>
+</section>
+
+<section id="page-diagnostics" class="page">
+  <h2>Chẩn đoán</h2>
+  <button id="diag-run">Chạy lại</button>
+  <pre id="diag" class="logs"></pre>
+</section>
+
+<section id="page-about" class="page">
+  <h2>Giới thiệu</h2>
+  <p><strong>cwl</strong> là MCP tool server chạy trên máy này. ChatGPT Web là bộ não; tiến trình này chỉ đọc/ghi tệp và chạy lệnh trong workspace đã chọn.</p>
+  <ul>
+    <li>Không suy luận tại máy: không Codex, không SIWC, không Responses API.</li>
+    <li>Không điều khiển trình duyệt, không VPS, không vượt hạn mức tài khoản.</li>
+    <li>Mọi thao tác ghi/chạy lệnh đều cần người duyệt: dashboard này hoặc console (hoặc elicitation của host).</li>
+    <li>Dashboard chỉ nghe loopback và không nằm trong tunnel MCP.</li>
+  </ul>
+  <p class="mono" id="about-ver"></p>
+</section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

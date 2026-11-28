@@ -26,9 +26,6 @@ func TestResolveUsesEnvRoot(t *testing.T) {
 	if p.Root == "" || p.State != filepath.Join(p.Root, "state.json") {
 		t.Fatalf("paths = %+v", p)
 	}
-	if fi, err := os.Stat(p.Profiles); err != nil || !fi.IsDir() {
-		t.Fatalf("profiles dir missing: %v", err)
-	}
 }
 
 func TestAtomicWriteIsPrivate(t *testing.T) {
@@ -54,65 +51,164 @@ func TestAtomicWriteIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "state.json" && e.Name() != "profiles" {
+		if e.Name() != "state.json" {
 			t.Fatalf("stray file %q", e.Name())
 		}
 	}
 }
 
-func TestStateRoundTrip(t *testing.T) {
+func TestSettingsRoundTrip(t *testing.T) {
 	p := paths(t)
-	in := config.State{ActiveProfile: "work", Mode: config.ModeChatGPTPlan, Sessions: []config.Session{{LocalID: "a", Status: "completed"}}}
-	if err := config.SaveState(p, in); err != nil {
+	st := config.DefaultSettings()
+	st.Upsert(config.Connection{Name: "home", TunnelID: "tunnel_1", Workspace: "proj", Write: true})
+	st.UpsertWorkspace(config.Workspace{Name: "proj", Path: filepath.Join(t.TempDir(), "proj")})
+	st.Active = "home"
+	if err := config.SaveSettings(p, st); err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	out, err := config.LoadState(p)
+	out, err := config.LoadSettings(p)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if out.ActiveProfile != "work" || len(out.Sessions) != 1 || out.Sessions[0].LocalID != "a" {
+	if out.Version != config.SettingsVersion || out.Active != "home" || len(out.Connections) != 1 {
 		t.Fatalf("round trip = %+v", out)
 	}
+	if c, ok := out.Connection("home"); !ok || c.TunnelID != "tunnel_1" || !c.Write {
+		t.Fatalf("connection = %+v %v", c, ok)
+	}
+	if out.Dashboard.Addr != "127.0.0.1:8788" {
+		t.Fatalf("dashboard addr = %q", out.Dashboard.Addr)
+	}
 }
 
-func TestMissingStateIsZero(t *testing.T) {
+func TestMissingSettingsIsDefault(t *testing.T) {
 	p := paths(t)
-	st, err := config.LoadState(p)
+	st, err := config.LoadSettings(p)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if st.ActiveProfile != "" || len(st.Sessions) != 0 {
-		t.Fatalf("state = %+v", st)
+	if st.Version != config.SettingsVersion || st.Dashboard.Addr != "127.0.0.1:8788" || len(st.Connections) != 0 {
+		t.Fatalf("defaults = %+v", st)
+	}
+	// Loading a fresh install writes the file, so the next start reads it.
+	if _, err := os.Stat(p.SettingsPath()); err != nil {
+		t.Fatalf("settings not created: %v", err)
 	}
 }
 
-func TestProfilesAreIsolated(t *testing.T) {
+func TestLegacyStateIsArchivedNotRead(t *testing.T) {
 	p := paths(t)
-	a := config.Profile{ID: "a", ClientID: "oaiapp_a", AccessToken: "tok-a", RefreshToken: "ref-a", AccountID: "acct-a"}
-	b := config.Profile{ID: "b", ClientID: "oaiapp_b", AccessToken: "tok-b", RefreshToken: "ref-b", AccountID: "acct-b"}
-	if err := config.SaveProfile(p, a); err != nil {
-		t.Fatalf("save a: %v", err)
+	legacy := `{"active_profile":"work","mode":"chatgpt-plan","sessions":[{"local_id":"a"}],
+	"access_token":"must-never-be-read-again"}`
+	if err := os.WriteFile(p.State, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := config.SaveProfile(p, b); err != nil {
-		t.Fatalf("save b: %v", err)
-	}
-	got, err := config.LoadProfile(p, "b")
+	st, err := config.LoadSettings(p)
 	if err != nil {
-		t.Fatalf("load b: %v", err)
+		t.Fatalf("load: %v", err)
 	}
-	if got.AccessToken != "tok-b" || got.RefreshToken != "ref-b" {
-		t.Fatalf("profile b borrowed another account's credentials: %+v", got)
+	if len(st.Connections) != 0 || st.Active != "" {
+		t.Fatalf("legacy state leaked into settings: %+v", st)
 	}
-	all, err := config.ListProfiles(p)
-	if err != nil || len(all) != 2 {
-		t.Fatalf("list = %d, %v", len(all), err)
+	if _, err := os.Stat(p.State + ".v1.bak"); err != nil {
+		t.Fatalf("legacy file not archived: %v", err)
 	}
-	if err := config.DeleteProfile(p, "a"); err != nil {
-		t.Fatalf("delete: %v", err)
+	if _, err := os.Stat(p.State); !os.IsNotExist(err) {
+		t.Fatalf("legacy file still in place: %v", err)
 	}
-	left, err := config.ListProfiles(p)
-	if err != nil || len(left) != 1 || left[0].ID != "b" {
-		t.Fatalf("after delete = %+v, %v", left, err)
+	b, err := os.ReadFile(p.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "must-never-be-read-again") {
+		t.Fatal("legacy token copied into settings")
+	}
+}
+
+func TestNewerSettingsIsRefused(t *testing.T) {
+	p := paths(t)
+	if err := os.WriteFile(p.SettingsPath(), []byte(`{"version":9999}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadSettings(p); err == nil {
+		t.Fatal("a newer schema was accepted")
+	}
+}
+
+func TestOlderSettingsIsMigrated(t *testing.T) {
+	p := paths(t)
+	if err := os.WriteFile(p.SettingsPath(), []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := config.LoadSettings(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if st.Version != config.SettingsVersion {
+		t.Fatalf("version not migrated: %d", st.Version)
+	}
+	b, err := os.ReadFile(p.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"version": 2`) {
+		t.Fatalf("migration not persisted: %s", b)
+	}
+}
+
+// TestSettingsRefuseUnsafeEntries covers entries that cannot mean what they say:
+// a name that is not a label, a relative workspace path, duplicates, and a
+// dangling active connection.
+func TestSettingsRefuseUnsafeEntries(t *testing.T) {
+	p := paths(t)
+	st := config.DefaultSettings()
+	st.Connections = []config.Connection{
+		{Name: "../escape", TunnelID: "tunnel_1"},
+		{Name: "no-id"},
+		{Name: "dup", TunnelID: "tunnel_2"},
+		{Name: "dup", TunnelID: "tunnel_3"},
+	}
+	st.Workspaces = []config.Workspace{
+		{Name: "rel", Path: "relative/path"},
+		{Name: "ok", Path: filepath.Join(t.TempDir(), "w")},
+	}
+	st.Active = "missing"
+	if err := config.SaveSettings(p, st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	out, err := config.LoadSettings(p)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(out.Connections) != 1 || out.Connections[0].Name != "dup" || out.Connections[0].TunnelID != "tunnel_2" {
+		t.Fatalf("connections = %+v", out.Connections)
+	}
+	if len(out.Workspaces) != 1 || out.Workspaces[0].Name != "ok" {
+		t.Fatalf("workspaces = %+v", out.Workspaces)
+	}
+	if out.Active != "" {
+		t.Fatalf("active still points at a removed connection: %q", out.Active)
+	}
+}
+
+func TestRemoveConnectionClearsActive(t *testing.T) {
+	st := config.DefaultSettings()
+	st.Upsert(config.Connection{Name: "a", TunnelID: "t1"})
+	st.Upsert(config.Connection{Name: "b", TunnelID: "t2"})
+	st.Active = "a"
+	st.Remove("a")
+	if len(st.Connections) != 1 || st.Active != "" {
+		t.Fatalf("remove = %+v active=%q", st.Connections, st.Active)
+	}
+}
+
+func TestRemoveWorkspaceUnlinksConnections(t *testing.T) {
+	st := config.DefaultSettings()
+	st.UpsertWorkspace(config.Workspace{Name: "p", Path: filepath.Join(t.TempDir(), "p")})
+	st.Upsert(config.Connection{Name: "a", TunnelID: "t1", Workspace: "p"})
+	st.RemoveWorkspace("p")
+	if len(st.Workspaces) != 0 || st.Connections[0].Workspace != "" {
+		t.Fatalf("workspace removal left a reference: %+v", st)
 	}
 }
 
@@ -140,87 +236,47 @@ func TestLockIsExclusiveAndReleasable(t *testing.T) {
 	unlock2()
 }
 
-func TestPlanScopeDetection(t *testing.T) {
-	ok := config.Profile{Scopes: []string{"openid", "resource.invoke", "chatgpt.tokens.use.direct"}}
-	if !ok.HasPlanScope() {
-		t.Fatal("grant not detected")
-	}
-	missing := config.Profile{Scopes: []string{"openid", "resource.invoke"}}
-	if missing.HasPlanScope() {
-		t.Fatal("plan scope claimed without the grant")
-	}
-}
-
-// TestValidProfileIDRejectsTraversal covers stored or typed ids escaping the
-// private profiles directory.
-func TestValidProfileIDRejectsTraversal(t *testing.T) {
+// TestValidNameRejectsTraversal covers stored or typed labels escaping the
+// private state directory.
+func TestValidNameRejectsTraversal(t *testing.T) {
 	bad := []string{
 		"", "..", "../x", "../../etc/passwd", "a/b", `a\b`, "a.b", "-lead", "_lead",
 		"with space", "with\nnewline", "con:", strings.Repeat("a", 65),
 	}
 	for _, id := range bad {
-		if config.ValidProfileID(id) {
-			t.Errorf("config.ValidProfileID(%q) = true, want false", id)
+		if config.ValidName(id) {
+			t.Errorf("config.ValidName(%q) = true, want false", id)
 		}
 	}
 	for _, id := range []string{"work", "a", "person-2", "A_b-9"} {
-		if !config.ValidProfileID(id) {
-			t.Errorf("config.ValidProfileID(%q) = false, want true", id)
+		if !config.ValidName(id) {
+			t.Errorf("config.ValidName(%q) = false, want true", id)
 		}
 	}
 }
 
-// TestProfilePathRejectsInvalidID covers a path escaping on an empty id.
-func TestProfilePathRejectsInvalidID(t *testing.T) {
-	p := config.Paths{Profiles: filepath.Join(t.TempDir(), "profiles")}
-	if got := p.ProfilePath("../../evil"); got != "" {
-		t.Fatalf("ProfilePath = %q, want empty", got)
-	}
-	if got := p.ProfilePath(""); got != "" {
-		t.Fatalf("empty id produced %q", got)
-	}
-}
-
-// TestLoadProfileRefusesSymlink covers a link planted in the private tree
-// redirecting credential reads.
-func TestLoadProfileRefusesSymlink(t *testing.T) {
-	root := t.TempDir()
-	p := config.Paths{Root: root, Profiles: filepath.Join(root, "profiles")}
-	if err := os.MkdirAll(p.Profiles, 0o700); err != nil {
+// TestSettingsRefuseSymlink covers a link planted in the private tree
+// redirecting configuration writes elsewhere.
+func TestSettingsRefuseSymlink(t *testing.T) {
+	p := paths(t)
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.WriteFile(target, []byte(`{"version":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(root, "elsewhere.json")
-	if err := os.WriteFile(target, []byte(`{"id":"work"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := p.ProfilePath("work")
-	if err := os.Symlink(target, link); err != nil {
+	if err := os.Symlink(target, p.SettingsPath()); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := config.LoadProfile(p, "work"); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("symlinked profile was accepted: %v", err)
+	if _, err := config.LoadSettings(p); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked settings accepted: %v", err)
 	}
-	if err := config.SaveProfile(p, config.Profile{ID: "work"}); err == nil {
-		t.Fatal("SaveProfile wrote through a symlink")
-	}
-}
-
-// TestSaveProfileRefusesDirectory covers a directory squatting on the credential
-// path, which would otherwise surface as a confusing write error later.
-func TestSaveProfileRefusesDirectory(t *testing.T) {
-	root := t.TempDir()
-	p := config.Paths{Root: root, Profiles: filepath.Join(root, "profiles")}
-	if err := os.MkdirAll(filepath.Join(p.Profiles, "work.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SaveProfile(p, config.Profile{ID: "work"}); err == nil {
-		t.Fatal("SaveProfile accepted a directory at the credential path")
+	if err := config.SaveSettings(p, config.DefaultSettings()); err == nil {
+		t.Fatal("SaveSettings wrote through a symlink")
 	}
 }
 
-// TestResolveRestrictsRoot is the regression for a credential directory that
-// simply inherited read access from its parent: resolving the paths must make
-// the root private, not merely report that it is not.
+// TestResolveRestrictsRoot is the regression for a state directory that simply
+// inherited read access from its parent: resolving the paths must make the root
+// private, not merely report that it is not.
 func TestResolveRestrictsRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "cwl")
 	if err := os.MkdirAll(root, 0o777); err != nil {
@@ -233,8 +289,5 @@ func TestResolveRestrictsRoot(t *testing.T) {
 	}
 	if err := config.CheckPrivateDir(p.Root); err != nil {
 		t.Fatalf("root is still not private after resolve: %v", err)
-	}
-	if err := config.CheckPrivateDir(p.Profiles); err != nil {
-		t.Fatalf("profiles directory is not private: %v", err)
 	}
 }

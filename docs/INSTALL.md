@@ -26,6 +26,38 @@ Only module: `github.com/modelcontextprotocol/go-sdk`.
 Real in-memory MCP session: lists the 19 tools with their kind and invokes one.
 No network, no account, no credential.
 
+## Everyday flow: the dashboard
+
+Double-click `cwl.exe`, or run `cwl` with no arguments. A browser opens
+`http://127.0.0.1:8788` through a one-time sign-in link printed on the console;
+everything else happens in the page:
+
+1. **Workspace** → add a name and the absolute path the model may see.
+2. **Kết nối** (connections) → name, the tunnel id from
+   `platform.openai.com/settings/organization/tunnels`, that workspace, and the
+   write/exec switches. Save it.
+3. **API key** (same tab) → paste the runtime key for that connection. It is
+   encrypted with DPAPI under your Windows account (`dpapi` in *Chẩn đoán*), is
+   never shown again, and never appears in `settings.json` or a log.
+4. **Tổng quan** (overview) → pick the connection, press **Bắt đầu**. The tunnel
+   moves `starting` → `ready`; the logs tab shows every transition.
+5. In ChatGPT add the plugin once (`chatgpt.com/plugins` → **Add custom MCP
+   server** → pick the tunnel). It stays valid across restarts of `cwl`.
+
+Every write or command the model asks for appears in **Duyệt** (approvals) with
+the exact path or command and a preview. **Cho phép một lần** runs it once;
+**Từ chối** refuses it. Nothing can be approved twice and an unanswered request
+expires after 100 s.
+
+The dashboard listens on loopback only and is not part of the tunnel, so it
+cannot be reached through ChatGPT. Stop `cwl.exe` and the connection, the tunnel
+client and the listener stop together. If the port is taken,
+`cwl ui --addr 127.0.0.1:9788` picks another, and *Cài đặt* saves it.
+
+## Run without the dashboard
+
+The CLI stays complete for CI and for a machine with no browser.
+
 ## Run locally (stdio)
 
 ```bash
@@ -117,7 +149,8 @@ tunnel → install → `@`-mention it in a conversation.
 | Path | Contents |
 |---|---|
 | `$CWL_HOME/mcp-token` | MCP bearer token |
-| `host.json`, `state.json`, `profiles/` | leftovers of the retired SIWC path; never read by `cwl` |
+| `$CWL_HOME/settings.json` | dashboard settings: saved connections and workspaces, never a secret |
+| `$CWL_HOME/secrets/<name>.key` | runtime API key, DPAPI-encrypted (Windows) or `0600` file (other OS) |
 
 `CWL_HOME` overrides the directory (default `<user config dir>/cwl`).
 

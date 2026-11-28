@@ -43,22 +43,41 @@ cwl tunnel --root . --addr 127.0.0.1:8765 --allow-write --allow-exec
 cwl doctor                                         # kiểm tra máy, không gọi mạng
 ```
 
+Bình thường: nhấp đúp `cwl.exe` (không tham số) → dashboard tự mở ở
+`http://127.0.0.1:8788` → chọn kết nối đã lưu → **Bắt đầu**. Không cần
+PowerShell, không nhập lại key, không nhớ tham số.
+
+```bash
+cwl                                                # = cwl ui: mở dashboard
+cwl ui --addr 127.0.0.1:8788 --open=false          # dashboard, không tự mở trình duyệt
+```
+
+Dashboard (`internal/dashboard`, nhúng bằng `embed`) là kênh duyệt chính:
+
+- Chỉ nghe loopback; `Host` phải đúng listener (chặn DNS rebinding), cookie
+  `cwl_session` HttpOnly + SameSite=Strict lấy từ link một lần in ra console,
+  mọi thao tác thay đổi cần header `X-CWL-CSRF` + `Origin` khớp, CSP chặn
+  `frame-ancestors`. Dashboard **không** nằm trong tunnel MCP: tunnel chỉ
+  chuyển tiếp `http://127.0.0.1:<mcp>/mcp`.
+- Quản lý kết nối/workspace đã lưu (`%APPDATA%\cwl\settings.json`, không có
+  secret), key lưu qua DPAPI trong `%APPDATA%\cwl\secrets\`, log đã lọc bí mật,
+  registry tool đọc từ một phiên MCP thật, chẩn đoán không chứa nội dung file.
+- Yêu cầu ghi/chạy lệnh hiện ở tab **Duyệt**: cho phép đúng một lần, hết hạn
+  100 s, id dùng một lần; model không có tool nào tự duyệt.
+
 - `--allow-write` mở `write_file`/`apply_patch`; `--allow-exec` mở
   `run_command`/`run_build`/`run_tests`.
-- Mỗi lần ghi hoặc chạy lệnh phải có người duyệt, qua một trong hai kênh:
-  - Client hỗ trợ MCP elicitation: server trả `inputRequests`; đồng ý thì lần gọi
-    được lặp lại kèm `requestState` khớp đúng tham số của thao tác.
-  - Client không hỗ trợ elicitation (ChatGPT Web): yêu cầu hiện trên **console
-    của máy đang chạy `cwl`** với tên tool, mức rủi ro, workspace, đường dẫn hoặc
-    lệnh chính xác và nội dung/diff. Gõ `y <id>` để cho phép một lần, `n <id>`
-    để từ chối; id dùng một lần và hết hạn sau 100 s.
-  - Không có console (chạy nền), không ai trả lời, quá hạn hoặc huỷ ⇒ **từ chối**,
-    không có side effect. Không có tool nào cho model tự duyệt.
+- Mỗi lần ghi hoặc chạy lệnh phải có người duyệt, qua một trong ba kênh: client
+  hỗ trợ elicitation trả `inputRequests` (kèm `requestState` khớp tham số),
+  dashboard (`/api/approvals`), hoặc console của tiến trình (`y <id>`). Không ai
+  trả lời, quá hạn hoặc huỷ ⇒ **từ chối**, không có side effect.
 - HTTP bắt buộc bearer token: `CWL_MCP_TOKEN` hoặc token sinh một lần ở
   `$CWL_HOME/mcp-token`. Listener chỉ nhận địa chỉ loopback.
 - `cwl tunnel` cần `CWL_TUNNEL_ID` và `CONTROL_PLANE_API_KEY`; key đi vào tiến
   trình con qua biến môi trường, token MCP qua tệp `file:` — không bao giờ nằm
-  trong argv hay log.
+  trong argv hay log. Chạy qua dashboard thì key đọc từ DPAPI, không cần biến
+  môi trường.
+`cwl tunnel` vẫn chạy độc lập được cho CI hoặc khi không dùng dashboard.
 
 ## Ranh giới
 

@@ -65,7 +65,8 @@ type entry struct {
 	result  Decision // Pending until decided
 }
 
-// Engine serves approval requests over one terminal, one line per answer.
+// Engine serves approval requests over one terminal, one line per answer, and
+// publishes every decision on a hub so the dashboard sees the same answer.
 type Engine struct {
 	mu     sync.Mutex
 	wmu    sync.Mutex
@@ -75,13 +76,52 @@ type Engine struct {
 	clock  func() time.Time
 	closed bool
 	closer func()
+	hub    *Hub
 }
 
 // New reads answers from in and writes prompts to out.
 func New(in io.Reader, out io.Writer) *Engine {
-	e := &Engine{out: out, items: map[string]*entry{}, clock: time.Now}
+	e := &Engine{out: out, items: map[string]*entry{}, clock: time.Now, hub: NewHub()}
 	go e.read(in)
 	return e
+}
+
+// NewSilent is the dashboard-only engine: no prompt is printed anywhere, and
+// decisions arrive from Decide.
+func NewSilent() *Engine {
+	e := New(strings.NewReader(""), io.Discard)
+	e.closer = func() {}
+	return e
+}
+
+// Hub is the decision fan-out, so a UI awaits the same answer a console
+// decision produced.
+func (e *Engine) Hub() *Hub { return e.hub }
+
+// Decide records an operator decision for a pending request and reports false
+// when the request is gone, already answered or past its window. It is the
+// only path a UI has to grant consent, and it cannot bypass the engine's
+// single-use rule.
+func (e *Engine) Decide(id string, d Decision) bool {
+	if d != Approved && d != Denied {
+		return false
+	}
+	e.mu.Lock()
+	it, ok := e.items[id]
+	if !ok {
+		e.mu.Unlock()
+		return false
+	}
+	if e.clock().After(it.expires) || it.result != Pending {
+		e.mu.Unlock()
+		return false
+	}
+	it.result = d
+	tool := it.req.Tool
+	e.mu.Unlock()
+	e.hub.Publish(id, d)
+	e.notef("%s %s (%s)", d, id, tool)
+	return true
 }
 
 // Open attaches the engine to the controlling terminal. It fails when there is
@@ -252,6 +292,7 @@ func (e *Engine) answer(line string) {
 		e.notef("request %s was already answered", f[1])
 		return
 	}
+	e.hub.Publish(f[1], d)
 	e.notef("%s %s (%s)", d, f[1], tool)
 }
 

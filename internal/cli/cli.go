@@ -22,9 +22,12 @@ type Env struct {
 	Stderr io.Writer
 }
 
-// usage is the whole surface: three ways to run the server, two diagnostics.
+// usage is the whole surface: the dashboard, three ways to run the server, two
+// diagnostics.
 const usage = `cwl — local MCP tool server for ChatGPT (%s)
 
+cwl             no arguments: open the dashboard (the everyday entry)
+cwl ui          same, explicitly; serves the dashboard on loopback
 cwl mcp         serve tools to a local MCP client (stdio) or to a tunnel (http)
 cwl mcp-probe   list the advertised tools and invoke one, proving the engine
 cwl tunnel      run the official Secure MCP Tunnel client against this server
@@ -32,17 +35,18 @@ cwl doctor      check this machine's prerequisites, offline
 cwl version     print the version
 cwl help        print this text
 
-Every tool works on one workspace root and nothing else. Reads are always
-allowed; writes need --allow-write and command execution needs --allow-exec,
-and each write or command is then confirmed by you in ChatGPT before it runs.
+Start here: double-click cwl.exe (or run cwl), then use the dashboard to pick a
+saved connection and start it. Every tool works on one workspace root and
+nothing else. Reads are always allowed; writes need the connection's write
+switch and commands its exec switch, and each write or command is then approved
+by you — in the dashboard, on this console, or in the host's own dialog.
 No inference happens here: ChatGPT is the model, this process only acts.
 `
 
 // Run dispatches one command and returns the process exit status.
 func Run(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(env.Stderr, fmt.Sprintf(usage, Version))
-		return 2
+		return runUI(ctx, env, nil)
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -51,6 +55,8 @@ func Run(ctx context.Context, env Env, args []string) int {
 	case "version", "-v", "--version":
 		fmt.Fprintln(env.Stdout, Version)
 		return 0
+	case "ui":
+		return runUI(ctx, env, args[1:])
 	case "mcp":
 		return runMCP(ctx, env, args[1:])
 	case "mcp-probe":
