@@ -28,12 +28,21 @@ func runMCP(ctx context.Context, env Env, args []string) int {
 	}
 	defer w.Close()
 
+	gate, err := approvals(env, w)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cwl mcp: %s\n", oneLine(err))
+		return 1
+	}
+	if gate != nil {
+		defer gate.Close()
+	}
+
 	switch *transport {
 	case "stdio":
 		// stdout carries the protocol; every human message goes to stderr.
 		fmt.Fprintf(env.Stderr, "cwl %s: serving %s over stdio (reads only, writes %v, commands %v)\n",
 			Version, w.Root, *write, *exec)
-		switch err := mcpserver.RunStdio(ctx, w, Version); {
+		switch err := mcpserver.RunStdio(ctx, w, Version, gate); {
 		case err == nil:
 			return 0
 		default:
@@ -53,7 +62,7 @@ func runMCP(ctx context.Context, env Env, args []string) int {
 		health := mcpserver.NewHealth()
 		fmt.Fprintf(env.Stderr, "cwl %s: serving %s at http://%s%s (bearer token required)\n", Version, w.Root, *addr, *path)
 		fmt.Fprintf(env.Stderr, "health: http://%s/healthz  token file: %s\n", *addr, tokenFileHint())
-		if err := mcpserver.ServeHTTP(ctx, w, Version, mcpserver.HTTPOptions{Addr: *addr, Token: token, Path: *path, Ready: health}); err != nil {
+		if err := mcpserver.ServeHTTP(ctx, w, Version, mcpserver.HTTPOptions{Addr: *addr, Token: token, Path: *path, Ready: health, Approvals: gate}); err != nil {
 			fmt.Fprintf(env.Stderr, "cwl mcp: %s\n", oneLine(err))
 			return 1
 		}

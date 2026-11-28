@@ -30,7 +30,7 @@ var ErrToolNotFound = errors.New("tool not advertised")
 // invocation are reported separately because a host may allow the first and
 // refuse the second.
 func Probe(ctx context.Context, w *workspace.Workspace, version, invoke string) ([]ToolInfo, error) {
-	srv := New(w, version)
+	srv := New(w, version, nil) // nil approvals: a probe can never grant a side effect
 	c := mcp.NewClient(&mcp.Implementation{Name: "cwl-probe", Version: version}, &mcp.ClientOptions{
 		// A probe that cannot answer a confirmation cannot approve anything, so
 		// writes and commands stay refused unless the operator runs one by hand.

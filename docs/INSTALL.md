@@ -34,7 +34,11 @@ cwl mcp --root /path/to/workspace --allow-write --allow-exec
 ```
 
 Stdout carries the protocol; human messages go to stderr. Every write and command
-is confirmed by the host before it runs; a host that cannot prompt gets a refusal.
+needs a human: an elicitation-capable host shows its own dialog, every other host
+(ChatGPT Web included) gets the request on **this terminal**, where you type
+`y <id>` to allow once or `n <id>` to deny. A runtime with no console refuses to
+start alongside `--allow-write`/`--allow-exec`, and a request nobody answers
+expires after 100 s as a refusal.
 
 ## Run for ChatGPT (Streamable HTTP)
 

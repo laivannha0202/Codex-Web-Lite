@@ -21,7 +21,7 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | MCP-1 MCP server + tool engine | DONE | `internal/mcpserver` (19 tools, 2 resources, 3 prompts), `internal/workspace` on `os.Root` |
 | MCP-2a Zero inference in the binary | DONE | legacy packages `git rm`-ed from `main`; `go list -deps ./cmd/cwl` shows only `internal/{config,security,proc,workspace,mcpserver,tunnel,cli}`; boundary test green |
 | MCP-2b Process extraction | DONE | `internal/proc`: tree kill (job object / process group), bounded stderr, `ChildEnv` allowlist |
-| MCP-2c Per-action approval | DONE | SEP-2322 multi round-trip elicitation: first call returns `inputRequests`, retry carries the answer; decline or no capability ⇒ `isError`, no side effect |
+| MCP-2c Per-action approval | DONE | two channels: SEP-2322 `inputRequests` with a `requestState` digest bound to the operation's arguments for elicitation-capable clients; local console approval (`internal/approval`; `CONIN$` on Windows, `/dev/tty` elsewhere; single-use 12-hex ids, 100 s window, `y <id>` / `n <id>`) for clients without the capability, which is the live ChatGPT Web case. No console, timeout, cancellation, replay or mismatched state ⇒ `isError`, no side effect. No tool exposes an approval |
 | MCP-2d HTTP hardened | DONE | loopback-only, constant-time bearer, 16 MiB body cap, header/idle timeouts, `/healthz` without secrets |
 | MCP-2e Official tunnel integration | DONE (offline) | `internal/tunnel`: discovery, secret-free argv (`env:`/`file:`), `doctor`, health/ready split, restart backoff, token file removed at exit; proven with a Go-built fake client |
 | MCP-2f CLI | DONE | `mcp`, `mcp-probe`, `tunnel`, `doctor`, `version`, `help` in `internal/cli` |
@@ -83,6 +83,12 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
   flag surface (verified by `run --help`), but no live control-plane poll has
   been observed: that needs the operator's tunnel id and runtime key.
 - Fuzz runs are short (10 s each), not a proof.
+- Local approval is a process-level gate, not an OS one: a program running as
+  the same user can type `y <id>` into the console or read the bearer token.
+  `ponytail:` upgrade path — require the console answer from a separate Windows
+  session or a hardware token when the operator account itself is untrusted.
+- Approval prompts are plain console text: a terminal that closes mid-request
+  turns into an expiry, which the model sees as a refusal.
 
 ## MCP-3 execution log (live-connection preparation, this session)
 
@@ -159,3 +165,56 @@ Gates: `gofmt -l` clean, `go mod verify`, `go vet ./...`, `go test -count=1
 
 Still blocked on the operator: creating the ChatGPT connector and invoking a
 read-only tool from a real chat.
+
+## MCP-5 live write failure: elicitation (root cause, this session)
+
+Live ChatGPT Web, read-only tools verified. `write_file` failed with
+`UNAVAILABLE / McpServerError: MCP input requires an elicitation-capable caller`
+even after the user approved in ChatGPT.
+
+Root cause: `confirm()` returned an `inputRequests` result unconditionally.
+That is SEP-2322 elicitation, and the live caller advertises no elicitation
+capability, so the tunnel/client refused the result rather than answering it.
+The server had no other channel, so every write and command was unreachable
+from ChatGPT Web.
+
+Fixed:
+
+1. `internal/approval`: local operator engine. One scan loop owns the answer
+   stream, so answers cannot interleave. Requests carry a 12-hex single-use id,
+   a TTL, and are retired on poll, deny, expiry or withdrawal. `Close` expires
+   everything and releases the console.
+2. `internal/approval/terminal_{windows,other}.go`: `CONIN$`/`CONOUT$` versus
+   `/dev/tty`. Opening fails when there is no console, which is what makes a
+   headless runtime fail closed instead of blocking.
+3. `internal/mcpserver/approval.go`: `confirm` picks the channel from
+   `session.InitializeParams().Capabilities.Elicitation`. Native path keeps
+   `inputRequests` and now also sets `RequestState` to a SHA-256 digest of the
+   tool name and its arguments; a retry whose state does not match is refused,
+   which is the replay guard for the protocol path. Local path submits to the
+   engine and polls for at most 100 s, under the tunnel's 120 s deadline.
+4. `New`/`RunStdio`/`ServeHTTP`/`HTTPOptions.Approvals` thread the engine;
+   `cwl mcp` and `cwl tunnel` open it whenever `--allow-write`/`--allow-exec` is
+   set and refuse to start when no console is available. `mcp-probe` always
+   passes nil, so probing can never approve anything.
+5. `cancel_operation` reports pending approvals (id, tool, risk, target) — read
+   only; no tool can decide one.
+
+Regression tests: `internal/approval` (approve, deny, expiry, withdrawal,
+duplicate id, concurrent requests, close, digest binding) and
+`internal/mcpserver/approval_test.go` (local approve/deny, timeout, replay,
+argument binding, concurrent separation, headless fail-closed, elicitation
+decline, stale state, cancellation) plus
+`TestTunnelShapedClientWithoutElicitation`, which replays the live shape: a
+sessionless POST with empty client capabilities gets no `inputRequests`, waits
+on the console, and runs only after `y <id>`.
+
+Gates after the change: `gofmt -l` clean, `go mod tidy -diff` clean, `go mod
+verify`, `go vet ./...`, `go test -count=1 ./...`, `CGO_ENABLED=1 go test -race
+./internal/approval/ ./internal/mcpserver/`, linux/darwin `CGO_ENABLED=0`
+cross-builds, `go build -trimpath -o bin/cwl.exe ./cmd/cwl`.
+
+Still blocked on the operator: the live ChatGPT Web write/exec acceptance
+(needs a running tunnel, a real tunnel id and runtime key, and a human at the
+console for each write).
+

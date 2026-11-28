@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
@@ -29,10 +30,10 @@ func testWorkspace(t *testing.T, p workspace.Policy) *workspace.Workspace {
 }
 
 // connect opens a real in-memory MCP session. approve answers every
-// confirmation with accept when non-nil.
-func connect(t *testing.T, w *workspace.Workspace, approve *bool) *mcp.ClientSession {
+// confirmation with accept when non-nil; gate is the local operator engine.
+func connect(t *testing.T, w *workspace.Workspace, approve *bool, gate *approval.Engine) *mcp.ClientSession {
 	t.Helper()
-	return connectServer(t, New(w, Version), approve)
+	return connectServer(t, New(w, Version, gate), approve)
 }
 
 func connectServer(t *testing.T, srv *mcp.Server, approve *bool) *mcp.ClientSession {
@@ -83,7 +84,7 @@ func text(res *mcp.CallToolResult) string {
 }
 
 func TestToolListShape(t *testing.T) {
-	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	want := []string{"list_files", "read_file", "search_files", "glob_files", "inspect_symbols", "workspace_status",
 		"git_status", "git_diff", "inspect_patch", "apply_patch", "write_file", "run_command",
 		"run_build", "run_tests", "discover_skills", "read_agents_instructions",
@@ -104,7 +105,7 @@ func TestToolListShape(t *testing.T) {
 
 func TestReadToolsAndJail(t *testing.T) {
 	w := testWorkspace(t, workspace.Policy{})
-	cs := connect(t, w, nil)
+	cs := connect(t, w, nil, nil)
 	if res := call(t, cs, "read_file", map[string]any{"path": "main.go"}); !strings.Contains(text(res), "func main") {
 		t.Fatalf("read_file: %s", text(res))
 	}
@@ -126,7 +127,7 @@ func TestReadToolsAndJail(t *testing.T) {
 // TestWriteToolsRespectPolicy covers the two independent gates: the launch
 // flag, and the per-call confirmation. Either one refusing means no write.
 func TestWriteToolsRespectPolicy(t *testing.T) {
-	readOnly := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	readOnly := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	if res := call(t, readOnly, "write_file", map[string]any{"path": "x.txt", "content": "x"}); !res.IsError {
 		t.Fatal("write_file succeeded without --allow-write")
 	}
@@ -136,7 +137,7 @@ func TestWriteToolsRespectPolicy(t *testing.T) {
 
 	deny := false
 	enabled := testWorkspace(t, workspace.Policy{Write: true, Exec: true})
-	declined := connect(t, enabled, &deny)
+	declined := connect(t, enabled, &deny, nil)
 	res := call(t, declined, "write_file", map[string]any{"path": "x.txt", "content": "hello"})
 	if !res.IsError || !strings.Contains(text(res), "declined") {
 		t.Fatalf("declined write: %v %s", res.IsError, text(res))
@@ -146,7 +147,7 @@ func TestWriteToolsRespectPolicy(t *testing.T) {
 	}
 
 	allow := true
-	approved := connect(t, enabled, &allow)
+	approved := connect(t, enabled, &allow, nil)
 	if res := call(t, approved, "write_file", map[string]any{"path": "x.txt", "content": "hello"}); res.IsError {
 		t.Fatalf("approved write_file: %s", text(res))
 	}
@@ -158,9 +159,9 @@ func TestWriteToolsRespectPolicy(t *testing.T) {
 // TestNoApproverMeansNoSideEffect proves a host that cannot elicit (ChatGPT
 // over a transport without the capability, or a probe) never runs a write.
 func TestNoApproverMeansNoSideEffect(t *testing.T) {
-	_ = connect(t, testWorkspace(t, workspace.Policy{}), nil) // sanity: read-only links
+	_ = connect(t, testWorkspace(t, workspace.Policy{}), nil, nil) // sanity: read-only links
 	w := testWorkspace(t, workspace.Policy{Write: true, Exec: true})
-	cs := connect(t, w, nil) // client declares no elicitation support
+	cs := connect(t, w, nil, nil) // client declares no elicitation support
 	// The SDK surfaces the missing capability as a call error; either way the
 	// call must not reach the filesystem.
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "write_file", Arguments: map[string]any{"path": "y.txt", "content": "x"}})
@@ -173,7 +174,7 @@ func TestNoApproverMeansNoSideEffect(t *testing.T) {
 }
 
 func TestPromptsAndResources(t *testing.T) {
-	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	ctx := context.Background()
 	n := 0
 	for p, err := range cs.Prompts(ctx, nil) {
@@ -205,7 +206,7 @@ func TestNoCredentialReads(t *testing.T) {
 	for _, k := range []string{"OPENAI_API_KEY", "CWL_MCP_TOKEN", "CONTROL_PLANE_API_KEY"} {
 		t.Setenv(k, "")
 	}
-	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	res := call(t, cs, "workspace_status", map[string]any{})
 	if !strings.Contains(text(res), "no Codex, SIWC or API key is read") {
 		t.Fatalf("status: %s", text(res))
@@ -216,7 +217,7 @@ func TestNoCredentialReads(t *testing.T) {
 // stateless HTTP transport made meaningless: a session id is reported when the
 // transport has one and never invented when it does not.
 func TestSessionStatusNamesTransport(t *testing.T) {
-	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil)
+	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	var st struct {
 		Session string `json:"session"`
 		Root    string `json:"root"`
@@ -251,7 +252,7 @@ func TestProbeInvokesAndReportsSeparately(t *testing.T) {
 
 func TestProgressAndCancelPathsAreWired(t *testing.T) {
 	w := testWorkspace(t, workspace.Policy{})
-	cs := connect(t, w, nil)
+	cs := connect(t, w, nil, nil)
 	var seen atomic.Int32
 	// The SDK delivers notifications through this handler when the client
 	// registers one; absence of a token in the request means no notification,

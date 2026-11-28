@@ -18,16 +18,18 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
 // HTTPOptions describe the Streamable HTTP listener.
 type HTTPOptions struct {
-	Addr  string // must be loopback; empty means 127.0.0.1:8765
-	Token string // required: every /mcp request must carry it
-	Path  string // URL path, default /mcp
-	Ready *Health
+	Addr      string           // must be loopback; empty means 127.0.0.1:8765
+	Token     string           // required: every /mcp request must carry it
+	Path      string           // URL path, default /mcp
+	Ready     *Health          // liveness, optional
+	Approvals *approval.Engine // local operator gate; nil refuses every side effect
 }
 
 // Health is the liveness state /healthz reports. It carries no secret and no
@@ -163,9 +165,8 @@ func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts
 		return fmt.Errorf("mcp: --path %q must start with /", path)
 	}
 
-	srv := New(w, version)
+	srv := New(w, version, opts.Approvals)
 	// Stateless on purpose. Every tunnel command is its own POST carrying no
-	// Mcp-Session-Id echo, so a stateful listener answers a self-contained
 	// 2026-07-28 request with -32022 (SEP-2575) and a sessionless legacy
 	// tools/list with "invalid during session initialization". Stateless serves
 	// both shapes: initialize is honoured per request and nothing depends on a

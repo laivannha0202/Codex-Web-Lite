@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -283,6 +284,119 @@ func mustRead(t *testing.T, url string) []byte {
 	return b[:n]
 }
 
+// TestTunnelShapedClientWithoutElicitation covers the live ChatGPT shape: a
+// sessionless Streamable HTTP caller that declares no elicitation capability.
+// tools/call must not answer with inputRequests (the live failure); it queues
+// the operation on the local console instead, and a human answer decides it.
+func TestTunnelShapedClientWithoutElicitation(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	w, err := workspace.Open(t.TempDir(), workspace.Policy{Write: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	c := newConsole(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- ServeHTTP(ctx, w, Version, HTTPOptions{Addr: addr, Token: tok, Approvals: c.eng}) }()
+	base := "http://" + addr
+	waitUp(t, base+"/healthz")
+
+	post := func(body string, hdr map[string]string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		payload := ""
+		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				payload += data
+			}
+		}
+		return res.StatusCode, payload
+	}
+	// The live caller advertises no elicitation: an empty capability set.
+	meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"chatgpt","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	hdr := map[string]string{"Mcp-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "write_file"}
+
+	type reply struct {
+		status int
+		body   string
+	}
+	call := func(id int, path, content string) <-chan reply {
+		ch := make(chan reply, 1)
+		go func() {
+			s, b := post(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"write_file","arguments":{"path":%q,"content":%q},%s}}`, id, path, content, meta), hdr)
+			ch <- reply{s, b}
+		}()
+		return ch
+	}
+	finish := func(ch <-chan reply) reply {
+		t.Helper()
+		select {
+		case r := <-ch:
+			return r
+		case <-time.After(10 * time.Second):
+			t.Fatal("call never returned")
+			return reply{}
+		}
+	}
+
+	approved := call(9, "mcp-test.txt", "MCP WRITE OK")
+	id := c.awaitID(t)
+	c.answer(t, "y "+id)
+	r := finish(approved)
+	if r.status != http.StatusOK || !strings.Contains(r.body, "mcp-test.txt") {
+		t.Fatalf("approved write: %d %s", r.status, r.body)
+	}
+	if strings.Contains(r.body, "inputRequests") {
+		t.Fatalf("call answered with an elicitation request: %s", r.body)
+	}
+	b, err := os.ReadFile(filepath.Join(w.Root, "mcp-test.txt"))
+	if err != nil || string(b) != "MCP WRITE OK" {
+		t.Fatalf("written file: %q %v", b, err)
+	}
+
+	denied := call(10, "denied.txt", "x")
+	c.answer(t, "n "+c.awaitID(t))
+	if r := finish(denied); !strings.Contains(r.body, "declined") {
+		t.Fatalf("denial result: %s", r.body)
+	}
+	if _, err := os.Stat(filepath.Join(w.Root, "denied.txt")); !os.IsNotExist(err) {
+		t.Fatal("denied write created the file")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not stop")
+	}
+}
 func TestLoadOrCreateTokenIsPrivateAndStable(t *testing.T) {
 	t.Setenv("CWL_HOME", t.TempDir())
 	tok, err := LoadOrCreateToken()

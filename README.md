@@ -45,9 +45,15 @@ cwl doctor                                         # kiểm tra máy, không g�
 
 - `--allow-write` mở `write_file`/`apply_patch`; `--allow-exec` mở
   `run_command`/`run_build`/`run_tests`.
-- Mỗi lần ghi hoặc chạy lệnh, server trả về một yêu cầu xác nhận (elicitation);
-  ChatGPT hiện hộp thoại, người dùng bấm đồng ý thì lần gọi được lặp lại và thực
-  thi. Host không hỗ trợ elicitation ⇒ **từ chối**, không có side effect.
+- Mỗi lần ghi hoặc chạy lệnh phải có người duyệt, qua một trong hai kênh:
+  - Client hỗ trợ MCP elicitation: server trả `inputRequests`; đồng ý thì lần gọi
+    được lặp lại kèm `requestState` khớp đúng tham số của thao tác.
+  - Client không hỗ trợ elicitation (ChatGPT Web): yêu cầu hiện trên **console
+    của máy đang chạy `cwl`** với tên tool, mức rủi ro, workspace, đường dẫn hoặc
+    lệnh chính xác và nội dung/diff. Gõ `y <id>` để cho phép một lần, `n <id>`
+    để từ chối; id dùng một lần và hết hạn sau 100 s.
+  - Không có console (chạy nền), không ai trả lời, quá hạn hoặc huỷ ⇒ **từ chối**,
+    không có side effect. Không có tool nào cho model tự duyệt.
 - HTTP bắt buộc bearer token: `CWL_MCP_TOKEN` hoặc token sinh một lần ở
   `$CWL_HOME/mcp-token`. Listener chỉ nhận địa chỉ loopback.
 - `cwl tunnel` cần `CWL_TUNNEL_ID` và `CONTROL_PLANE_API_KEY`; key đi vào tiến

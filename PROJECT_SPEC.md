@@ -68,15 +68,30 @@ confirmation.
 Resources: `cwl://workspace/summary`, template `cwl://file{/path*}`.
 Prompts: `review_workspace`, `fix_failing_tests`, `commit_summary`.
 
-## 5. Approval contract (SEP-2322 multi round-trip)
+## 5. Approval contract
 
-1. Call arrives without `inputResponses`. Server returns an *input required*
-   result carrying an `approve` elicitation (boolean, default false).
-2. Host shows the question. Accept ⇒ SDK retries the same call with the answer.
-3. Anything else — decline, click-through default, host without elicitation
-   support — means no side effect runs. Fail closed, always.
+Two channels, chosen by what the caller declares it supports. Both need a human;
+neither can be satisfied by the model.
 
-No server-initiated elicitation is used: protocol 2026-07-28 forbids it while
+1. **Native (client advertises form elicitation).** SEP-2322 multi round-trip:
+   the call returns an *input required* result carrying an `approve` elicitation
+   (boolean, default false) and a `requestState` digest of the operation's
+   arguments. Accept retries the same call with the answer. A missing or
+   different `requestState` (an answer meant for other arguments) is refused, as
+   is a decline.
+2. **Local operator (no elicitation capability — the ChatGPT Web case).** The
+   request is printed on this machine's console (`CONIN$`/`CONOUT$` on Windows,
+   `/dev/tty` elsewhere) with the tool, risk class, workspace, exact path or
+   command line and the proposed content or diff. The operation runs only when a
+   human types `y <id>` there; `n <id>` denies. Ids are 12 hex characters,
+   single-use, withdrawn when the call ends, and expire after 100 s — below the
+   tunnel's request deadline.
+3. Everything else — no console (non-interactive runtime), no answer, timeout,
+   cancellation, transport error — means **no side effect runs**. Fail closed,
+   always.
+
+No MCP tool exposes a decision, so the model cannot approve its own request.
+Server-initiated elicitation is never used: protocol 2026-07-28 forbids it while
 serving a request.
 
 ## 6. Filesystem and process boundary

@@ -40,8 +40,13 @@ boundary is the operator's launch flags plus the per-call confirmation.
 - No OS sandbox. The jail is path-based; an approved command runs with the
   operator's rights. `ponytail:` upgrade path — AppContainer on Windows or a user
   namespace on Linux when untrusted tenants must be supported.
-- The host UI confirmation is advisory from our side: the enforceable gate is the
-  local launch flag plus the protocol-level refusal when the host cannot elicit.
+- The confirmation is enforceable, not advisory: an elicitation-capable host
+  answers an MCP `inputRequests` bound to the operation's arguments, and every
+  other host is answered on this machine's console by a human (`y <id>`). A host
+  that can do neither runs nothing. The launch flag stays the first gate.
+- Anyone with a shell as the same user can type `y <id>` on that console or read
+  the bearer token from the private state dir; the approval UI does not defend
+  against a compromised operator account.
 - The MCP bearer token is static; rotation means replacing it and restarting.
 - On Windows the token file's protection is the private directory's DACL; another
   process running as the same user can read it.

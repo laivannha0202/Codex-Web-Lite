@@ -19,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/security"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
@@ -52,18 +53,22 @@ var prompts = []promptSpec{
 // New builds the MCP server with every tool bound to w. Each call learns its
 // own session identity, so two clients sharing this process share nothing but
 // the read-only workspace.
-func New(w *workspace.Workspace, version string) *mcp.Server {
+//
+// approvals is the local operator gate used for clients that cannot elicit. It
+// is required whenever write or exec is enabled: without it, a side effect that
+// its client cannot confirm is refused rather than run unattended.
+func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
-		Instructions: instructions(w),
+		Instructions: instructions(w, approvals != nil),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version}
+	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
 	return s
 }
 
-func instructions(w *workspace.Workspace) string {
+func instructions(w *workspace.Workspace, localApproval bool) string {
 	policy := "read-only"
 	if w.Policy.Write {
 		policy = "write enabled"
@@ -72,57 +77,31 @@ func instructions(w *workspace.Workspace) string {
 		policy += ", command execution enabled"
 	}
 	if w.Policy.Write || w.Policy.Exec {
-		policy += "; every write and command is confirmed by the user first"
+		policy += "; every write and command needs the user's approval first"
+		if localApproval {
+			policy += " (if this client cannot ask, the request appears on the cwl terminal and is denied unless a human answers there)"
+		}
 	}
 	return "cwl is a local coding tool server for one workspace: " + w.Root + " (" + policy + "). " +
 		"Paths are relative to that root; absolute paths inside it are accepted and anything outside is refused. " +
 		"Read before you write: list_files, read_file, search_files, glob_files, inspect_symbols. " +
 		"Prefer inspect_patch with apply=false before apply_patch. Credential-like files (.env, *.pem, *.key, .ssh/, id_rsa) are never readable or writable. " +
 		"Outputs are bounded and redacted, commands time out after 110 s by default. " +
+		"You cannot approve anything yourself: approval is a human action in the client, or on the cwl terminal. " +
 		"Nothing here runs model inference: reasoning happens in this conversation."
 }
 
 // bindings carry per-process state into the handlers.
 type bindings struct {
-	w       *workspace.Workspace
-	started time.Time
-	version string
+	w         *workspace.Workspace
+	started   time.Time
+	version   string
+	approvals *approval.Engine
 }
 
 // approvalKey is the input-request id used for a confirmation. A retry carries
 // the answer back under it.
 const approvalKey = "approve"
-
-// confirm asks the host's user to accept one side effect.
-//
-// It uses MCP elicitation through the protocol's multi-round-trip path: the
-// first call answers with an "input required" result, the client shows the
-// question, and the SDK retries the same call with the answer. A host without
-// elicitation support, a decline, or a transport error all mean "no", so the
-// action never runs unattended.
-func confirm(req *mcp.CallToolRequest, action, detail string) (*mcp.CallToolResult, bool) {
-	if req != nil && req.Params != nil && req.Params.InputResponses != nil {
-		if res, ok := req.Params.InputResponses[approvalKey].(*mcp.ElicitResult); ok {
-			v, _ := res.Content[approvalKey].(bool)
-			if res.Action != "accept" || !v {
-				return declined(action), false
-			}
-			return nil, true
-		}
-	}
-	return &mcp.CallToolResult{
-		InputRequests: mcp.InputRequestMap{approvalKey: &mcp.ElicitParams{
-			Message: security.Redact(fmt.Sprintf("Allow cwl to %s?\n\n%s", action, detail)),
-			RequestedSchema: map[string]any{
-				"type":     "object",
-				"required": []string{approvalKey},
-				"properties": map[string]any{
-					approvalKey: map[string]any{"type": "boolean", "title": "Approve", "default": false},
-				},
-			},
-		}},
-	}, false
-}
 
 // declined renders a refusal the model can read.
 func declined(action string) *mcp.CallToolResult {
@@ -148,10 +127,23 @@ func progress(ctx context.Context, req *mcp.CallToolRequest, done, total float64
 // toolError turns a policy or tool failure into an isError result the model can
 // read, instead of a protocol error that hides the reason.
 func toolError(err error) (*mcp.CallToolResult, any, error) {
+	return toolResult(err)
+}
+
+// toolResult is the refusal a handler hands back after deciding the operation
+// must not run.
+func toolResult(err error) (*mcp.CallToolResult, any, error) {
 	return &mcp.CallToolResult{
 		IsError: true,
 		Content: []mcp.Content{&mcp.TextContent{Text: security.Redact(err.Error())}},
 	}, nil, nil
+}
+
+// denied is a refusal that names why consent did not line up.
+func denied(why string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{
+		Text: security.Redact(fmt.Sprintf("%v: %s", workspace.ErrDenied, why)),
+	}}}
 }
 
 func textResult(format string, args ...any) (*mcp.CallToolResult, any, error) {
@@ -314,11 +306,15 @@ func registerReadTools(s *mcp.Server, b *bindings) {
 	})
 }
 
-// status describes the jail without touching the filesystem tree.
+// status describes the gate and the jail without touching the filesystem tree.
 func status(b *bindings) map[string]any {
+	channel := "MCP elicitation only (start cwl from an interactive terminal to also approve there)"
+	if b.approvals != nil {
+		channel = "MCP elicitation when the client supports it, otherwise the cwl console: a human types y or n"
+	}
 	return map[string]any{
 		"root":              b.w.Root,
-		"approval":          "per action via MCP elicitation; a host that cannot prompt runs nothing",
+		"approval":          channel,
 		"write":             b.w.Policy.Write,
 		"exec":              b.w.Policy.Exec,
 		"max_output":        b.w.MaxOut,
@@ -327,7 +323,7 @@ func status(b *bindings) map[string]any {
 		"os":                runtime.GOOS + "/" + runtime.GOARCH,
 		"server":            "codex-web-lite " + b.version,
 		"uptime_s":          int64(time.Since(b.started).Seconds()),
-		"confinement":       "os.Root handle: no escape by symlink, junction or rename",
+		"confinement":       "os.Root handle: no escape by symlink, junction or rename; approved commands inherit the operator's rights and are not OS-sandboxed",
 		"inference":         "none — reasoning happens in the ChatGPT conversation",
 		"credentials":       "none — no Codex, SIWC or API key is read",
 	}
@@ -378,7 +374,11 @@ func registerWriteTools(s *mcp.Server, b *bindings) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in patchIn) (*mcp.CallToolResult, any, error) {
 		progress(ctx, req, 0, 2, "checking patch")
 		if in.Apply && b.w.Policy.Write {
-			if res, ok := confirm(req, "apply this patch", in.Patch); !ok {
+			if res, ok := confirm(ctx, req, b, sideEffect{
+				tool: "apply_patch", action: "apply this patch",
+				target: summaryOf(in.Patch), preview: in.Patch,
+				bind: []any{"apply_patch", in.Patch},
+			}); !ok {
 				return res, nil, nil
 			}
 		}
@@ -392,13 +392,17 @@ func registerWriteTools(s *mcp.Server, b *bindings) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "write_file", Title: "Write file",
-		Description: "Create or replace one file inside the workspace. Use apply_patch for edits to existing files; use this for new files or intentional full rewrites. Needs --allow-write at launch.",
+		Description: "Create or replace one file inside the workspace. Use apply_patch for edits to existing files; use this for new files or intentional full rewrites. Needs --allow-write at launch and a human approval per call.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in writeIn) (*mcp.CallToolResult, any, error) {
 		if !b.w.Policy.Write {
 			return toolError(fmt.Errorf("%w: writes are off; restart cwl with --allow-write", workspace.ErrDenied))
 		}
-		if res, ok := confirm(req, "write this file", in.Path); !ok {
+		if res, ok := confirm(ctx, req, b, sideEffect{
+			tool: "write_file", action: "write this file",
+			target: in.Path, preview: previewContent(in.Content),
+			bind: []any{"write_file", in.Path, in.Content},
+		}); !ok {
 			return res, nil, nil
 		}
 		res, err := b.w.WriteFile(ctx, in.Path, in.Content, in.CreateOnly, in.ParentDirs)
@@ -423,7 +427,11 @@ func registerWriteTools(s *mcp.Server, b *bindings) {
 					return toolError(errors.New("no command given and no project file (go.mod, package.json, Cargo.toml, pyproject.toml, Makefile) to detect one from"))
 				}
 			}
-			if res, ok := confirm(req, "run this command", cmd); !ok {
+			if res, ok := confirm(ctx, req, b, sideEffect{
+				tool: name, action: "run this command",
+				target: cmd, preview: cmd,
+				bind: []any{name, cmd, in.TimeoutSeconds},
+			}); !ok {
 				return res, nil, nil
 			}
 			progress(ctx, req, 0, 1, "running: "+cmd)
@@ -435,13 +443,47 @@ func registerWriteTools(s *mcp.Server, b *bindings) {
 		})
 	}
 	execTool("run_command", "Run command",
-		"Run one shell command in the workspace root with a hard timeout, bounded output and full process-tree cleanup. Needs --allow-exec at launch. This is command execution, not a read-only tool.", false)
+		"Run one shell command in the workspace root with a hard timeout, bounded output and full process-tree cleanup. Needs --allow-exec at launch and a human approval per call. This is command execution, not a read-only tool.", false)
 	execTool("run_build", "Build the workspace",
-		"Build the project with the toolchain detected in the workspace root (go build, npm run build, cargo build, or make build). Needs --allow-exec.", true)
+		"Build the project with the toolchain detected in the workspace root (go build, npm run build, cargo build, or make build). Needs --allow-exec and a human approval.", true)
 	execTool("run_tests", "Run the tests",
-		"Run the project's test command (go test, npm test, cargo test, pytest or make test), detected from the workspace root. Needs --allow-exec.", true)
+		"Run the project's test command (go test, npm test, cargo test, pytest or make test), detected from the workspace root. Needs --allow-exec and a human approval.", true)
 }
 
+// previewLimit bounds how much of one operation the approval shows.
+const previewLimit = 4000
+
+// previewContent shows what a write will put on disk, truncated once.
+func previewContent(content string) string {
+	if len(content) > previewLimit {
+		return content[:previewLimit] + fmt.Sprintf("\n… (%d more bytes)", len(content)-previewLimit)
+	}
+	return content
+}
+
+// summaryOf names the files a patch touches, for the approval header.
+func summaryOf(patch string) string {
+	seen := map[string]bool{}
+	var files []string
+	for _, line := range strings.Split(patch, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ b/"):
+			line = line[6:]
+		case strings.HasPrefix(line, "--- a/"):
+			line = line[6:]
+		default:
+			continue
+		}
+		if name := strings.TrimSpace(line); name != "" && !seen[name] {
+			seen[name] = true
+			files = append(files, name)
+		}
+	}
+	if len(files) == 0 {
+		return "(patch with no file headers)"
+	}
+	return strings.Join(files, ", ")
+}
 // detectCommand finds a project command for the root.
 func detectCommand(w *workspace.Workspace, tool string) string {
 	has := func(name string) bool {
@@ -594,9 +636,10 @@ func registerMeta(s *mcp.Server, b *bindings) {
 	registerResources(s, b)
 }
 
-// RunStdio serves the tool engine on stdin/stdout for local MCP clients.
-func RunStdio(ctx context.Context, w *workspace.Workspace, version string) error {
-	srv := New(w, version)
+// RunStdio serves the tool engine on stdin/stdout for local MCP clients. The
+// approval console never shares stdin, which carries the protocol.
+func RunStdio(ctx context.Context, w *workspace.Workspace, version string, approvals *approval.Engine) error {
+	srv := New(w, version, approvals)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := srv.Run(ctx, &mcp.StdioTransport{})

@@ -34,6 +34,14 @@ func runTunnel(ctx context.Context, env Env, args []string) int {
 	}
 	defer w.Close()
 
+	gate, err := approvals(env, w)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cwl tunnel: %s\n", oneLine(err))
+		return 1
+	}
+	if gate != nil {
+		defer gate.Close()
+	}
 	tok, err := token()
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl tunnel: %s\n", oneLine(err))
@@ -79,7 +87,7 @@ func runTunnel(ctx context.Context, env Env, args []string) int {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- mcpserver.ServeHTTP(ctx, w, Version, mcpserver.HTTPOptions{Addr: *addr, Token: tok, Ready: health})
+		serveErr <- mcpserver.ServeHTTP(ctx, w, Version, mcpserver.HTTPOptions{Addr: *addr, Token: tok, Ready: health, Approvals: gate})
 	}()
 	runErr := make(chan error, 1)
 	go func() {
