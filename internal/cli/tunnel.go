@@ -47,23 +47,17 @@ func runTunnel(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "cwl tunnel: %s\n", oneLine(err))
 		return 1
 	}
-	tokenFile, err := tunnel.WriteTokenFile(tok)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl tunnel: %s\n", oneLine(err))
-		return 1
-	}
 	health := mcpserver.NewHealth()
 	healthURL := "http://" + *healthAddr
 	sup, err := tunnel.NewSupervisor(tunnel.Config{
-		TunnelID:  *tunnelID,
-		LocalURL:  "http://" + *addr + "/mcp",
-		TokenFile: tokenFile,
-		Bin:       *bin,
-		Health:    healthURL,
-		Log:       func(msg string) { fmt.Fprintln(env.Stderr, "tunnel: "+msg) },
+		TunnelID: *tunnelID,
+		LocalURL: "http://" + *addr + "/mcp",
+		Token:    tok,
+		Bin:      *bin,
+		Health:   healthURL,
+		Log:      func(msg string) { fmt.Fprintln(env.Stderr, "tunnel: "+msg) },
 	})
 	if err != nil {
-		os.Remove(tokenFile)
 		fmt.Fprintf(env.Stderr, "cwl tunnel: %s\n", oneLine(err))
 		return 2
 	}
@@ -78,10 +72,8 @@ func runTunnel(ctx context.Context, env Env, args []string) int {
 		}
 		if err != nil {
 			fmt.Fprintf(env.Stderr, "cwl tunnel: doctor: %s\n", oneLine(err))
-			os.Remove(tokenFile)
 			return 1
 		}
-		os.Remove(tokenFile)
 		return 0
 	}
 

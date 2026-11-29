@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
@@ -53,6 +54,7 @@ type Server struct {
 	csrf    string
 	mu      sync.Mutex
 	used    bool
+	picking atomic.Bool // one native folder dialog at a time
 	page    *fs.FS
 	started time.Time
 }
@@ -139,9 +141,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/connections/key", s.mutate(s.saveKey))
 	mux.HandleFunc("/api/workspaces", s.mutate(s.saveWorkspace))
 	mux.HandleFunc("/api/workspaces/delete", s.mutate(s.deleteWorkspace))
+	mux.HandleFunc("/api/workspaces/pick", s.mutate(s.pickFolder))
 	mux.HandleFunc("/api/start", s.mutate(s.start))
 	mux.HandleFunc("/api/stop", s.mutate(s.stop))
 	mux.HandleFunc("/api/restart", s.mutate(s.restart))
+	mux.HandleFunc("/api/reconnect", s.mutate(s.reconnect))
 	mux.HandleFunc("/api/approvals", s.api(s.approvals))
 	mux.HandleFunc("/api/approvals/decide", s.mutate(s.decide))
 	mux.HandleFunc("/api/tools", s.api(s.tools))

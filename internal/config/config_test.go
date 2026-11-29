@@ -60,7 +60,7 @@ func TestAtomicWriteIsPrivate(t *testing.T) {
 func TestSettingsRoundTrip(t *testing.T) {
 	p := paths(t)
 	st := config.DefaultSettings()
-	st.Upsert(config.Connection{Name: "home", TunnelID: "tunnel_1", Workspace: "proj", Write: true})
+	st.Upsert(config.Connection{Name: "home", TunnelID: tid("1"), Workspace: "proj", Write: true})
 	st.UpsertWorkspace(config.Workspace{Name: "proj", Path: filepath.Join(t.TempDir(), "proj")})
 	st.Active = "home"
 	if err := config.SaveSettings(p, st); err != nil {
@@ -73,7 +73,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if out.Version != config.SettingsVersion || out.Active != "home" || len(out.Connections) != 1 {
 		t.Fatalf("round trip = %+v", out)
 	}
-	if c, ok := out.Connection("home"); !ok || c.TunnelID != "tunnel_1" || !c.Write {
+	if c, ok := out.Connection("home"); !ok || c.TunnelID != tid("1") || !c.Write {
 		t.Fatalf("connection = %+v %v", c, ok)
 	}
 	if out.Dashboard.Addr != "127.0.0.1:8788" {
@@ -163,10 +163,10 @@ func TestSettingsRefuseUnsafeEntries(t *testing.T) {
 	p := paths(t)
 	st := config.DefaultSettings()
 	st.Connections = []config.Connection{
-		{Name: "../escape", TunnelID: "tunnel_1"},
+		{Name: "../escape", TunnelID: tid("1")},
 		{Name: "no-id"},
-		{Name: "dup", TunnelID: "tunnel_2"},
-		{Name: "dup", TunnelID: "tunnel_3"},
+		{Name: "dup", TunnelID: tid("2")},
+		{Name: "dup", TunnelID: tid("3")},
 	}
 	st.Workspaces = []config.Workspace{
 		{Name: "rel", Path: "relative/path"},
@@ -180,7 +180,7 @@ func TestSettingsRefuseUnsafeEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if len(out.Connections) != 1 || out.Connections[0].Name != "dup" || out.Connections[0].TunnelID != "tunnel_2" {
+	if len(out.Connections) != 1 || out.Connections[0].Name != "dup" || out.Connections[0].TunnelID != tid("2") {
 		t.Fatalf("connections = %+v", out.Connections)
 	}
 	if len(out.Workspaces) != 1 || out.Workspaces[0].Name != "ok" {
@@ -193,8 +193,8 @@ func TestSettingsRefuseUnsafeEntries(t *testing.T) {
 
 func TestRemoveConnectionClearsActive(t *testing.T) {
 	st := config.DefaultSettings()
-	st.Upsert(config.Connection{Name: "a", TunnelID: "t1"})
-	st.Upsert(config.Connection{Name: "b", TunnelID: "t2"})
+	st.Upsert(config.Connection{Name: "a", TunnelID: tid("a")})
+	st.Upsert(config.Connection{Name: "b", TunnelID: tid("b")})
 	st.Active = "a"
 	st.Remove("a")
 	if len(st.Connections) != 1 || st.Active != "" {
@@ -290,4 +290,9 @@ func TestResolveRestrictsRoot(t *testing.T) {
 	if err := config.CheckPrivateDir(p.Root); err != nil {
 		t.Fatalf("root is still not private after resolve: %v", err)
 	}
+}
+
+// tid builds a tunnel id that satisfies the official grammar.
+func tid(hexChar string) string {
+	return "tunnel_" + strings.Repeat(hexChar, 32)
 }

@@ -69,7 +69,8 @@ type run struct {
 	err       error
 }
 
-// New resolves the private state once.
+// New resolves the private state once and, on a fresh install, seeds one
+// sample workspace so a first run has something safe to point at.
 func New(opt Options) (*Manager, error) {
 	paths, err := config.Resolve()
 	if err != nil {
@@ -79,7 +80,35 @@ func New(opt Options) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{opt: opt, paths: paths, secrets: store, logbuf: NewLogBuffer(2000)}, nil
+	m := &Manager{opt: opt, paths: paths, secrets: store, logbuf: NewLogBuffer(2000)}
+	m.seedSampleWorkspace()
+	return m, nil
+}
+
+// seedSampleWorkspace creates <state>/workspace with two harmless files and
+// saves it once. Existing files are never rewritten, so a second start (or an
+// operator's own edits) survive.
+func (m *Manager) seedSampleWorkspace() {
+	st, err := config.LoadSettings(m.paths)
+	if err != nil || len(st.Workspaces) > 0 {
+		return
+	}
+	dir := filepath.Join(m.paths.Root, "workspace")
+	if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o700); err != nil {
+		return
+	}
+	writeNew := func(name, body string) {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		_, _ = f.WriteString(body)
+	}
+	writeNew("README.txt", "Sample workspace for cwl.\nChatGPT may read and, when you allow it, write files here.\n")
+	writeNew(filepath.Join("notes", "todo.md"), "# Todo\n\n- Replace this sample workspace with your own project.\n")
+	st.UpsertWorkspace(config.Workspace{Name: "sample", Path: dir})
+	_ = config.SaveSettings(m.paths, st)
 }
 
 // Paths is the private state layout, for the diagnostics page.
@@ -140,9 +169,16 @@ func (m *Manager) Status() Status {
 	return st
 }
 
-// Start launches a saved connection. It refuses a second one rather than
-// sharing a port or a workspace behind the operator's back.
+// Start launches a saved connection with the workspace it was saved with.
 func (m *Manager) Start(ctx context.Context, name string) error {
+	return m.StartWith(ctx, name, "")
+}
+
+// StartWith launches a saved connection, optionally against another saved
+// workspace. The override is written into the connection for this run only:
+// switching workspace invalidates every pending approval, because they belong
+// to the workspace the previous run opened.
+func (m *Manager) StartWith(ctx context.Context, name, wsName string) error {
 	m.mu.Lock()
 	if m.run != nil {
 		m.mu.Unlock()
@@ -157,6 +193,9 @@ func (m *Manager) Start(ctx context.Context, name string) error {
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("app: no saved connection %q", name)
+	}
+	if wsName != "" {
+		conn.Workspace = wsName
 	}
 	ws, ok := settings.WorkspaceByName(conn.Workspace)
 	if !ok {
@@ -227,22 +266,16 @@ func (m *Manager) gate(conn config.Connection) *approval.Engine {
 // serve runs the MCP listener and the tunnel client until the run is cancelled
 // or one of them fails.
 func (m *Manager) serve(ctx context.Context, r *run, conn config.Connection, root, key string) {
-	tokenFile, err := tunnel.WriteTokenFile(r.token)
-	if err != nil {
-		m.finish(r, err)
-		return
-	}
 	sup, err := tunnel.NewSupervisor(tunnel.Config{
-		TunnelID:  conn.TunnelID,
-		APIKey:    key,
-		LocalURL:  r.mcpURL,
-		TokenFile: tokenFile,
-		Bin:       m.opt.TunnelBin,
-		Health:    "http://" + conn.Health,
-		Log:       func(s string) { m.logf("%s", s) },
+		TunnelID: conn.TunnelID,
+		APIKey:   key,
+		LocalURL: r.mcpURL,
+		Token:    r.token,
+		Bin:      m.opt.TunnelBin,
+		Health:   "http://" + conn.Health,
+		Log:      func(s string) { m.logf("%s", s) },
 	})
 	if err != nil {
-		os.Remove(tokenFile)
 		m.finish(r, err)
 		return
 	}
@@ -386,6 +419,31 @@ func (m *Manager) logf(format string, args ...any) {
 
 // Log adds an app-level line the dashboard shows.
 func (m *Manager) Log(line string) { m.logbuf.Add(line) }
+
+// Reconnect tears the current run down and starts it again, then reports what
+// it observed. Unlike Restart it is the "fix it for me" button: it waits long
+// enough to say whether the tunnel actually polled, and never claims success
+// from a local health answer alone.
+func (m *Manager) Reconnect(ctx context.Context) (Status, error) {
+	if err := m.Restart(ctx); err != nil {
+		return m.Status(), err
+	}
+	// Bounded below the tunnel client's own 30 s startup wait, so a bad key or
+	// network fault answers "still starting" instead of hanging the request.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		st := m.Status()
+		if st.State == Running || st.State == Failed {
+			return st, nil
+		}
+		select {
+		case <-ctx.Done():
+			return st, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return m.Status(), nil
+}
 
 // NameFromPath suggests a name for a directory.
 func NameFromPath(path string) string {

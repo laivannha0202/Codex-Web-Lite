@@ -163,8 +163,8 @@ func TestKeyNeverReturned(t *testing.T) {
 		t.Fatalf("workspace = %d: %s", rec.Code, rec.Body.String())
 	}
 	connBody, _ := json.Marshal(map[string]any{
-		"name": "home", "tunnel_id": "tunnel_0123456789abcdef", "workspace": "ws",
-		"addr": "127.0.0.1:0", "health_addr": "127.0.0.1:0",
+		"name": "home", "tunnel_id": "tunnel_0123456789abcdef0123456789abcdef", "workspace": "ws",
+		"addr": "127.0.0.1:18765", "health_addr": "127.0.0.1:18790",
 	})
 	if rec := mutate(s, c, "/api/connections", string(connBody)); rec.Code != http.StatusOK {
 		t.Fatalf("connection = %d: %s", rec.Code, rec.Body.String())
@@ -198,7 +198,7 @@ func TestKeyNeverReturned(t *testing.T) {
 func TestConnectionNeedsWorkspace(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	c := login(t, s)
-	rec := mutate(s, c, "/api/connections", `{"name":"home","tunnel_id":"tunnel_0123456789abcdef","workspace":"missing"}`)
+	rec := mutate(s, c, "/api/connections", `{"name":"home","tunnel_id":"tunnel_0123456789abcdef0123456789abcdef","workspace":"missing"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("connection without workspace = %d, want 400", rec.Code)
 	}
@@ -213,8 +213,8 @@ func TestApprovalRoundTrip(t *testing.T) {
 	wsBody, _ := json.Marshal(map[string]string{"name": "ws", "path": ws})
 	mutate(s, c, "/api/workspaces", string(wsBody))
 	connBody, _ := json.Marshal(map[string]any{
-		"name": "home", "tunnel_id": "tunnel_0123456789abcdef", "workspace": "ws",
-		"addr": "127.0.0.1:0", "health_addr": "127.0.0.1:0", "allow_write": true,
+		"name": "home", "tunnel_id": "tunnel_0123456789abcdef0123456789abcdef", "workspace": "ws",
+		"addr": "127.0.0.1:18765", "health_addr": "127.0.0.1:18790", "allow_write": true,
 	})
 	if rec := mutate(s, c, "/api/connections", string(connBody)); rec.Code != http.StatusOK {
 		t.Fatalf("connection = %d: %s", rec.Code, rec.Body.String())

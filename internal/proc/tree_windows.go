@@ -28,32 +28,37 @@ const (
 // treeGuard owns a job object that holds the whole native process tree.
 type treeGuard struct{ h syscall.Handle }
 
+// extendedLimitInfo mirrors JOBOBJECT_EXTENDED_LIMIT_INFORMATION. IO_COUNTERS
+// is six uint64s; a shorter struct makes SetInformationJobObject reject the
+// call, which silently leaves the tree unattached and orphans it.
+type extendedLimitInfo struct {
+	PerProcessUserTimeLimit int64
+	PerJobUserTimeLimit     int64
+	LimitFlags              uint32
+	MinimumWorkingSetSize   uintptr
+	MaximumWorkingSetSize   uintptr
+	ActiveProcessLimit      uint32
+	Affinity                uintptr
+	PriorityClass           uint32
+	SchedulingClass         uint32
+	IOCounters              [6]uint64
+	ProcessMemoryLimit      uintptr
+	JobMemoryLimit          uintptr
+	PeakProcessMemoryUsed   uintptr
+	PeakJobMemoryUsed       uintptr
+}
+
 // attachTree puts the child in a kill-on-close job object. Every descendant it
-// creates inherits the job, so one TerminateJobObject ends native work that a
-// bare Process.Kill would leave running.
+// creates inherits the job, so one TerminateJobObject ends native work a bare
+// Process.Kill would leave running, and losing this process closes the handle
+// and takes the tree with it.
 func attachTree(proc *os.Process) (*treeGuard, error) {
 	h, _, err := procCreateJobObjectW.Call(0, 0)
 	if h == 0 {
 		return nil, err
 	}
 	job := &treeGuard{h: syscall.Handle(h)}
-	var info struct {
-		PerProcessUserTimeLimit int64
-		PerJobUserTimeLimit     int64
-		LimitFlags              uint32
-		MinimumWorkingSetSize   uintptr
-		MaximumWorkingSetSize   uintptr
-		ActiveProcessLimit      uint32
-		Affinity                uintptr
-		PriorityClass           uint32
-		SchedulingClass         uint32
-		_                       [16]byte // IO_COUNTERS
-		ProcessMemoryLimit      uintptr
-		JobMemoryLimit          uintptr
-		PeakProcessMemoryUsed   uintptr
-		PeakJobMemoryUsed       uintptr
-	}
-	info.LimitFlags = jobObjectLimitKillOnJobClose
+	info := extendedLimitInfo{LimitFlags: jobObjectLimitKillOnJobClose}
 	if r, _, err := procSetInformationJobObject.Call(uintptr(job.h),
 		jobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
 		job.close()

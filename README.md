@@ -19,7 +19,11 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Supervisor `tunnel-client`: health/ready, restart backoff, shutdown, token file bị xoá | PASS (fake client) |
 | `tunnel-client` v0.0.21 chính thức, cài + kiểm SHA-256 trên máy này | PASS |
 | `cwl tunnel` read-only: argv khớp flag thật của client, `/healthz` 200, `/mcp` 401 khi thiếu token | PASS (cục bộ) |
-| ChatGPT web gọi thật + tunnel thật (cần Platform org) | **BLOCKED** |
+| Dashboard end-to-end thật (Chromium): wizard, workspace, kết nối, key, duyệt, huỷ, log, chẩn đoán, dark/light, 390 px | PASS |
+| Duyệt thật qua dashboard: `write_file` ghi được khi Cho phép, không ghi khi Từ chối, id cũ ⇒ 409 | PASS |
+| Không rò bí mật: key canary không có trong `CWL_HOME`, log, DOM, `localStorage`, argv; token MCP không ghi ra đĩa | PASS |
+| Không mồ côi tiến trình: tắt `cwl.exe` ⇒ `tunnel-client` chết theo, cổng 8765/8790 được trả | PASS |
+| ChatGPT web gọi thật + tunnel thật (cần Platform org + runtime key) | **BLOCKED** |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |
 
 Chi tiết: `docs/COMPATIBILITY.md`. Nhật ký lệnh: `docs/PROGRESS.md`.
@@ -73,10 +77,12 @@ Dashboard (`internal/dashboard`, nhúng bằng `embed`) là kênh duyệt chính
   trả lời, quá hạn hoặc huỷ ⇒ **từ chối**, không có side effect.
 - HTTP bắt buộc bearer token: `CWL_MCP_TOKEN` hoặc token sinh một lần ở
   `$CWL_HOME/mcp-token`. Listener chỉ nhận địa chỉ loopback.
-- `cwl tunnel` cần `CWL_TUNNEL_ID` và `CONTROL_PLANE_API_KEY`; key đi vào tiến
-  trình con qua biến môi trường, token MCP qua tệp `file:` — không bao giờ nằm
-  trong argv hay log. Chạy qua dashboard thì key đọc từ DPAPI, không cần biến
-  môi trường.
+- `cwl tunnel` cần `CWL_TUNNEL_ID` và `CONTROL_PLANE_API_KEY`. Cả key lẫn token
+  MCP đi vào tiến trình con **chỉ bằng biến môi trường** (`env:` trong argv),
+  không ghi ra đĩa, không có trong `ps` hay log. Chạy qua dashboard thì key đọc
+  từ DPAPI, không cần biến môi trường.
+- Tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`: tắt `cwl.exe` là
+  `tunnel-client` chết theo, không để lại cổng hay tiến trình mồ côi.
 `cwl tunnel` vẫn chạy độc lập được cho CI hoặc khi không dùng dashboard.
 
 ## Ranh giới
@@ -106,7 +112,9 @@ Dashboard (`internal/dashboard`, nhúng bằng `embed`) là kênh duyệt chính
 
 - Không có sandbox cấp OS: `os.Root` chặn đường dẫn, nhưng lệnh đã được duyệt vẫn
   chạy bằng quyền người dùng.
-- Chưa có phiên ChatGPT thật nào gọi vào server; chưa có tunnel id thật.
+- Chưa có phiên ChatGPT thật nào gọi vào server. Tunnel id đã có; runtime key
+  chưa nằm trong vault của máy này, nên trạng thái tunnel dừng ở `starting` và
+  được báo đúng như vậy, không bao giờ giả `ready`.
 - Linux/macOS mới cross-build (`CGO_ENABLED=0`), chưa chạy runtime.
 
 License MIT (`LICENSE`); bên thứ ba: `THIRD_PARTY_NOTICES.md`.

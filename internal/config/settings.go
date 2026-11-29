@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +26,10 @@ type Settings struct {
 	Workspaces  []Workspace  `json:"workspaces,omitempty"`
 	Active      string       `json:"active_connection,omitempty"`
 	Dashboard   Dashboard    `json:"dashboard,omitempty"`
-	UpdatedAt   string       `json:"updated_at,omitempty"`
+	// SetupDone marks the first-run wizard as finished, so a reload does not
+	// open it again. Only a saved connection sets it.
+	SetupDone bool   `json:"setup_done,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 // Connection is one saved tunnel saved by name, so the operator never retypes
@@ -48,6 +53,9 @@ type Workspace struct {
 // Dashboard is the local UI listener and its one-time bootstrap rules.
 type Dashboard struct {
 	Addr string `json:"addr,omitempty"` // default 127.0.0.1:8788
+	// Exec lets the dashboard spawn the tunnel client for its self-test
+	// (`doctor`). Off unless the operator opts in.
+	Exec bool `json:"allow_client_exec,omitempty"`
 }
 
 // SettingsPath is the versioned configuration file.
@@ -55,8 +63,11 @@ func (p Paths) SettingsPath() string { return filepath.Join(p.Root, "settings.js
 
 // DefaultSettings is what a fresh install starts from.
 func DefaultSettings() Settings {
-	return Settings{Version: SettingsVersion, Dashboard: Dashboard{Addr: "127.0.0.1:8788"}}
+	return Settings{Version: SettingsVersion, Dashboard: Dashboard{Addr: DefaultDashboardAddr}}
 }
+
+// DefaultDashboardAddr is the loopback listener a fresh install uses.
+const DefaultDashboardAddr = "127.0.0.1:8788"
 
 // LoadSettings reads settings.json, migrating an older schema and an older
 // state.json on the way. A missing file is a default, not an error.
@@ -141,8 +152,8 @@ func upgrade(st Settings) Settings {
 // normalize fills defaults and drops entries that could escape their meaning:
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
-	if st.Dashboard.Addr == "" {
-		st.Dashboard.Addr = "127.0.0.1:8788"
+	if !ValidLoopbackAddr(st.Dashboard.Addr) {
+		st.Dashboard.Addr = DefaultDashboardAddr
 	}
 	names := map[string]bool{}
 	conns := st.Connections[:0]
@@ -150,13 +161,13 @@ func (st *Settings) normalize() {
 		c.Name = strings.TrimSpace(c.Name)
 		c.TunnelID = strings.TrimSpace(c.TunnelID)
 		c.Workspace = strings.TrimSpace(c.Workspace)
-		if !ValidName(c.Name) || c.TunnelID == "" || names[c.Name] {
+		if !ValidName(c.Name) || !ValidTunnelID(c.TunnelID) || names[c.Name] {
 			continue
 		}
-		if c.Addr == "" {
+		if !ValidLoopbackAddr(c.Addr) {
 			c.Addr = "127.0.0.1:8765"
 		}
-		if c.Health == "" {
+		if !ValidLoopbackAddr(c.Health) {
 			c.Health = "127.0.0.1:8790"
 		}
 		names[c.Name] = true
@@ -188,6 +199,39 @@ func (st Settings) Connection(name string) (Connection, bool) {
 		}
 	}
 	return Connection{}, false
+}
+
+// ValidTunnelID matches the official tunnel id grammar: `tunnel_` plus 32
+// lowercase hex characters. Anything else is refused before a client starts.
+func ValidTunnelID(id string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(id), "tunnel_")
+	if !ok || len(rest) != 32 {
+		return false
+	}
+	for _, r := range rest {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidLoopbackAddr accepts the listener shapes the dashboard and the MCP
+// server allow: host:port with a loopback host and a usable port.
+func ValidLoopbackAddr(addr string) bool {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // WorkspaceByName finds a saved workspace by name.

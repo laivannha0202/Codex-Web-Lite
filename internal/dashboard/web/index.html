@@ -14,7 +14,7 @@
     <button data-page="overview" class="on">Tổng quan</button>
     <button data-page="connections">Kết nối</button>
     <button data-page="workspaces">Workspace</button>
-    <button data-page="approvals">Duyệt</button>
+    <button data-page="approvals">Duyệt <span id="nav-pend" class="badge hidden">0</span></button>
     <button data-page="tools">MCP Tools</button>
     <button data-page="logs">Logs</button>
     <button data-page="settings">Cài đặt</button>
@@ -24,88 +24,116 @@
 </header>
 
 <main>
+<p id="ov-error" class="err hidden" role="alert"></p>
+
 <section id="page-overview" class="page on">
+  <div id="wizard" class="hidden">
+    <h2>Thiết lập lần đầu</h2>
+    <ol>
+      <li>Chọn một workspace (tab <b>Workspace</b>): thư mục dự án mà ChatGPT được phép đọc/ghi.</li>
+      <li>Tạo một kết nối (tab <b>Kết nối</b>): Tunnel ID + quyền ghi/lệnh.</li>
+      <li>Lưu Runtime API key cho kết nối đó; key nằm trong keystore của Windows, không nằm trong file cấu hình.</li>
+      <li>Bấm <b>Bắt đầu</b>; khi Tunnel = <b>ready</b> thì dùng plugin ChatGPT.</li>
+    </ol>
+    <div class="row"><button class="primary" data-goto="workspaces">Tạo workspace</button><button data-goto="connections">Tạo kết nối</button></div>
+  </div>
   <h2>Tổng quan</h2>
   <div class="cards">
     <div class="card"><div class="k">Trạng thái</div><div class="v" id="ov-state">—</div></div>
     <div class="card"><div class="k">Kết nối</div><div class="v" id="ov-conn">—</div></div>
     <div class="card"><div class="k">Workspace</div><div class="v mono" id="ov-ws">—</div></div>
     <div class="card"><div class="k">Tunnel</div><div class="v" id="ov-tun">—</div></div>
+    <div class="card"><div class="k">MCP</div><div class="v mono" id="ov-mcp">—</div></div>
     <div class="card"><div class="k">Đang chờ duyệt</div><div class="v" id="ov-pend">0</div></div>
     <div class="card"><div class="k">Thời gian chạy</div><div class="v" id="ov-up">—</div></div>
   </div>
-  <p id="ov-error" class="err hidden"></p>
+  <p id="ov-detail" class="hint"></p>
   <div class="row">
     <label>Kết nối <select id="ov-pick"></select></label>
+    <label>Workspace <select id="ov-ws-pick"></select></label>
     <button id="ov-start" class="primary">Bắt đầu</button>
     <button id="ov-stop">Dừng</button>
     <button id="ov-restart">Khởi động lại</button>
+    <button id="ov-reconnect">Kết nối lại &amp; kiểm tra</button>
+    <a class="btn" href="https://chatgpt.com/" target="_blank" rel="noreferrer">Mở ChatGPT</a>
   </div>
-  <p class="hint">Chọn một kết nối đã lưu rồi bấm Bắt đầu. Không cần PowerShell, không nhập lại API key.</p>
+  <p class="hint">Chọn workspace ở đây để chạy kết nối với dự án khác cho lần chạy này. Đổi workspace sẽ huỷ mọi yêu cầu duyệt còn treo.</p>
   <div id="ov-approvals"></div>
 </section>
 
 <section id="page-connections" class="page">
   <h2>Kết nối</h2>
-  <form id="f-conn" class="grid">
+  <form id="f-conn" class="grid" autocomplete="off">
     <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="nha"></label>
-    <label>Tunnel ID <input name="tunnel_id" required placeholder="tunnel_…"></label>
+    <label>Tunnel ID <input name="tunnel_id" required placeholder="tunnel_…" spellcheck="false"></label>
     <label>Workspace <select name="workspace" required></select></label>
-    <label>MCP addr <input name="addr" value="127.0.0.1:8765"></label>
-    <label>Health addr <input name="health" value="127.0.0.1:8790"></label>
+    <label>MCP addr <input name="addr" value="127.0.0.1:8765" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
+    <label>Health addr <input name="health" value="127.0.0.1:8790" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
     <label class="chk"><input type="checkbox" name="allow_write"> Cho phép ghi tệp</label>
     <label class="chk"><input type="checkbox" name="allow_exec"> Cho phép chạy lệnh</label>
-    <div class="row"><button class="primary">Lưu kết nối</button></div>
+    <div class="row"><button class="primary">Lưu kết nối</button><button type="reset">Xoá form</button></div>
   </form>
-  <form id="f-key" class="grid">
+  <form id="f-key" class="grid" autocomplete="off">
     <label>Runtime API key cho <select name="name" id="key-name"></select></label>
-    <label>API key <input name="key" type="password" autocomplete="off" placeholder="dán key; để trống để xoá"></label>
+    <label>API key <input name="key" type="password" autocomplete="new-password" placeholder="dán key; để trống để xoá"></label>
     <div class="row"><button class="primary">Lưu key</button><button type="button" id="key-del">Xoá key</button></div>
   </form>
+  <p class="hint">Key chỉ được gửi tới keystore của hệ điều hành: không vào settings.json, không vào log, không hiện lại trên trang.</p>
   <table id="t-conn"><thead><tr><th>Tên</th><th>Tunnel</th><th>Workspace</th><th>Quyền</th><th>Key</th><th></th></tr></thead><tbody></tbody></table>
 </section>
 
 <section id="page-workspaces" class="page">
   <h2>Workspace</h2>
-  <form id="f-ws" class="grid">
+  <form id="f-ws" class="grid" autocomplete="off">
     <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
-    <label>Đường dẫn tuyệt đối <input name="path" required placeholder="C:\code\my-project"></label>
-    <div class="row"><button class="primary">Lưu workspace</button></div>
+    <label class="wide">Đường dẫn tuyệt đối <input name="path" required placeholder="C:\code\my-project" spellcheck="false"></label>
+    <label class="chk"><input type="checkbox" name="create"> Tạo thư mục nếu chưa có</label>
+    <div class="row"><button type="button" id="ws-pick">Chọn thư mục…</button><button class="primary">Lưu workspace</button></div>
   </form>
+  <p class="hint">Chỉ mục này được phép đọc/ghi. Đường dẫn có dấu cách hoặc tiếng Việt đều hợp lệ. Xoá một workspace chỉ quên đường dẫn, không xoá tệp dự án.</p>
   <table id="t-ws"><thead><tr><th>Tên</th><th>Đường dẫn</th><th></th></tr></thead><tbody></tbody></table>
 </section>
 
 <section id="page-approvals" class="page">
   <h2>Yêu cầu đang chờ</h2>
-  <p class="hint">Mỗi yêu cầu chỉ dùng được một lần và tự hết hạn. Xem đúng đường dẫn / lệnh trước khi cho phép.</p>
+  <p class="hint">Mỗi yêu cầu dùng được một lần, gắn với đúng nội dung đã xin, và tự hết hạn. Đọc kỹ đường dẫn hoặc lệnh trước khi cho phép.</p>
   <div id="approvals"></div>
 </section>
 
 <section id="page-tools" class="page">
   <h2>MCP Tools</h2>
   <p class="hint" id="tools-hint"></p>
+  <input id="tools-filter" placeholder="Lọc theo tên…" aria-label="Lọc tool">
   <table id="t-tools"><thead><tr><th>Tool</th><th>Loại</th><th>Mô tả</th></tr></thead><tbody></tbody></table>
 </section>
 
 <section id="page-logs" class="page">
   <h2>Logs</h2>
-  <p class="hint">Đã lọc bí mật (bearer, sk-, token).</p>
-  <pre id="logs" class="logs"></pre>
+  <div class="row">
+    <label>Tìm <input id="log-q" placeholder="chuỗi cần tìm"></label>
+    <label>Mức <select id="log-level"><option value="">tất cả</option><option value="err">lỗi</option><option value="tunnel">tunnel</option><option value="approval">duyệt</option><option value="start">start/stop</option></select></label>
+    <button id="log-copy">Sao chép</button>
+    <button id="log-export">Xuất .txt</button>
+  </div>
+  <p class="hint">Mọi dòng đã được lọc bí mật (bearer, sk-, token, API key).</p>
+  <pre id="logs" class="logs" aria-live="polite"></pre>
 </section>
 
 <section id="page-settings" class="page">
   <h2>Cài đặt</h2>
   <form id="f-settings" class="grid">
-    <label>Địa chỉ dashboard <input name="addr" placeholder="127.0.0.1:8788"></label>
+    <label>Địa chỉ dashboard <input name="addr" placeholder="127.0.0.1:8788" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
     <label>Kết nối mặc định <select name="active"></select></label>
+    <label class="chk"><input type="checkbox" name="exec"> Cho phép dashboard chạy tunnel-client <code>--version</code> (kiểm tra phụ thuộc)</label>
     <div class="row"><button class="primary">Lưu cài đặt</button></div>
   </form>
+  <p class="hint">Đổi địa chỉ dashboard có hiệu lực ở lần khởi động sau. Chỉ loopback được chấp nhận.</p>
   <p class="hint mono" id="settings-path"></p>
 </section>
 
 <section id="page-diagnostics" class="page">
   <h2>Chẩn đoán</h2>
-  <button id="diag-run">Chạy lại</button>
+  <div class="row"><button id="diag-run">Chạy lại</button></div>
   <pre id="diag" class="logs"></pre>
 </section>
 
@@ -115,8 +143,9 @@
   <ul>
     <li>Không suy luận tại máy: không Codex, không SIWC, không Responses API.</li>
     <li>Không điều khiển trình duyệt, không VPS, không vượt hạn mức tài khoản.</li>
-    <li>Mọi thao tác ghi/chạy lệnh đều cần người duyệt: dashboard này hoặc console (hoặc elicitation của host).</li>
+    <li>Mọi thao tác ghi/chạy lệnh đều cần người duyệt: dashboard này hoặc console.</li>
     <li>Dashboard chỉ nghe loopback và không nằm trong tunnel MCP.</li>
+    <li>Giới hạn: workspace giới hạn đường dẫn, không phải sandbox hệ điều hành cho lệnh đã được duyệt.</li>
   </ul>
   <p class="mono" id="about-ver"></p>
 </section>

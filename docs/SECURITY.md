@@ -15,7 +15,7 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Tunnel API key | `CONTROL_PLANE_API_KEY` in the environment | passed to the child by `env:` name, never argv; scrubbed from logs, `RedactEnv` |
 | Workspace content | the `--root` tree | handle-relative `os.Root` opens; escape, hard link and credential names refused |
 | Operator's machine | whatever `--allow-exec` permits | opt-in, per-call confirmation, bounded time/output, tree kill |
-| Token file for the tunnel client | temp file, `0600` outside Windows ACL model | removed when the run ends |
+| MCP bearer token for the tunnel client | child environment only (`CWL_MCP_AUTH`), referenced by `--mcp.extra-headers=Authorization: env:CWL_MCP_AUTH` | never written to disk, never in argv (`TestBuildKeepsSecretsOutOfArgv`, live stub capture) |
 
 ## Defences
 
@@ -33,12 +33,13 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Repo-configured git hook execution | hooks path pointed at `os.DevNull` | `workspace.Git` |
 | Runaway command | timeout 110 s / cap 115 s, 64 KiB bounded output, job object / process group kill | `TestRunKillsTreeOnTimeout` |
 | Secret leak into a command | allowlisted child env | `TestChildEnvDropsStateAndTokens` |
+| Orphaned tunnel client after a crash | Windows job object with `KILL_ON_JOB_CLOSE` armed before the child can spawn anything; closing the handle on exit and on wait | `TestJobObjectKillsTreeWhenHandleCloses`, hard-kill run (no `tunnel-client` left, `:8765`/`:8790` free) |
 | Secret leak into results/logs | `security.Redact` on text, errors and tunnel stderr | `internal/security` tests |
 | Unauthenticated remote access | loopback bind enforced; 401 otherwise | `TestHTTPListenerRequiresTokenAndAnswersHealth` |
-| Body-flood / slow-loris | 16 MiB body cap, header read timeout, idle timeout, session timeout | `ServeHTTP` |
+| Body-flood / slow-loris | loopback bind first, then session cookie, then a 1 MiB decoded body cap (`readJSON`), header read timeout, idle timeout, session timeout; oversized bodies reset the connection | `readJSON`, `internal/dashboard/server.go` |
 | Silent inference reintroduction | dependency proof on `cmd/cwl` + text scan of the product packages | `TestProductPathHasNoInferenceOrCredentials` |
 | Tunnel argv exposed in `ps` | `env:` and `file:` references only | `TestBuildKeepsSecretsOutOfArgv` |
-| Stale token file after a crash | deleted at supervisor exit; regenerated per run | `TestSupervisorRestarts` |
+| Stale credential file after a crash | there is none: the token travels by environment | `TestBuildKeepsSecretsOutOfArgv` |
 
 ## Known limits
 
@@ -52,9 +53,11 @@ boundary is the operator's launch flags plus the per-call confirmation.
 - Anyone with a shell as the same user can type `y <id>` on that console or read
   the bearer token from the private state dir; the approval UI does not defend
   against a compromised operator account.
-- The MCP bearer token is static; rotation means replacing it and restarting.
-- On Windows the token file's protection is the private directory's DACL; another
-  process running as the same user can read it.
+- The MCP bearer token is static per install (`$CWL_HOME/mcp-token`); rotation
+  means replacing that file and restarting.
+- On Windows the token file's protection is the profile directory's DACL; another
+  process running as the same user can read it. `cwl doctor` therefore reports
+  the ACL, not a synthesized `0666`.
 - `tunnel-client` and any proxy are outside this model: they see plaintext MCP
   traffic on loopback and hold the control-plane key.
 - Race verification needs a C toolchain; the fuzz corpus is short-run, not a proof.

@@ -43,7 +43,13 @@ func runDoctor(ctx context.Context, env Env, args []string) int {
 	if p, err := mcpserver.TokenPath(); err != nil {
 		checks = append(checks, check{Name: "token file", State: "warn", Detail: oneLine(err)})
 	} else if fi, err := os.Stat(p); err == nil {
-		checks = append(checks, check{Name: "token file", State: "pass", Detail: fmt.Sprintf("%s (%s)", p, fi.Mode().Perm())})
+		// Windows synthesizes 0666 from the read-only bit; the real protection is
+		// the profile ACL, so print no fake POSIX mode there.
+		perm := "owner-only by the profile ACL"
+		if runtime.GOOS != "windows" {
+			perm = fi.Mode().Perm().String()
+		}
+		checks = append(checks, check{Name: "token file", State: "pass", Detail: fmt.Sprintf("%s (%s)", p, perm)})
 	} else {
 		checks = append(checks, check{Name: "token file", State: "warn", Detail: "not created yet; the server writes it on first http run"})
 	}

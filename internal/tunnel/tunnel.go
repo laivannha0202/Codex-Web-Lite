@@ -33,10 +33,16 @@ import (
 // environment, never through argv: a tunnel API key must not be readable in
 // another user's process list.
 const (
-	EnvBinary  = "CWL_TUNNEL_CLIENT"
-	EnvTunnel  = "CWL_TUNNEL_ID"
-	EnvAPIKey  = "CONTROL_PLANE_API_KEY"
+	EnvBinary = "CWL_TUNNEL_CLIENT"
+	EnvTunnel = "CWL_TUNNEL_ID"
+	EnvAPIKey = "CONTROL_PLANE_API_KEY"
+	// EnvMCPAuth carries the local listener's Authorization header. The client
+	// resolves `env:` header values, so the token never lands in argv or a file.
+	EnvMCPAuth = "CWL_MCP_AUTH"
 	envTunnelD = "CONTROL_PLANE_TUNNEL_ID"
+	// ReleasesURL is where the official client comes from. The product never
+	// downloads it by itself: installing a binary needs the operator.
+	ReleasesURL = "https://github.com/openai/tunnel-client/releases"
 )
 
 // Config is one supervised run.
@@ -47,12 +53,12 @@ type Config struct {
 	APIKey   string
 	// LocalURL is the loopback MCP endpoint the client forwards to.
 	LocalURL string
-	// TokenFile holds the bearer token the local listener requires. It reaches
-	// the client through a `file:` reference, never argv.
-	TokenFile string
-	Bin       string // explicit binary path; empty means Discover()
-	Health    string // client health base URL, default http://127.0.0.1:8790
-	Log       func(string)
+	// Token is the bearer token the local listener requires. It reaches the
+	// client through an `env:` header reference, so no copy ever touches disk.
+	Token  string
+	Bin    string // explicit binary path; empty means Discover()
+	Health string // client health base URL, default http://127.0.0.1:8790
+	Log    func(string)
 	// ReadyDelay is how long the client may take to report readiness before
 	// the supervisor reports it as slow (not fatal).
 	ReadyDelay time.Duration
@@ -119,9 +125,10 @@ func knownLocations() []string {
 	}
 }
 
-// Build returns the argument vector for `tunnel-client run`. The MCP bearer
-// token is referenced by file so it stays out of argv and out of `ps`.
-func Build(cfg Config, tokenFile string) (Command, error) {
+// Build returns the argument vector for `tunnel-client run`. Both secrets are
+// referenced by environment variable name, never spelled out in argv or in a
+// file on disk.
+func Build(cfg Config) (Command, error) {
 	tunnelID := firstNonEmpty(cfg.TunnelID, os.Getenv(EnvTunnel), os.Getenv(envTunnelD))
 	if tunnelID == "" {
 		return Command{}, errors.New("tunnel: no tunnel id (pass --tunnel-id or set " + EnvTunnel + ")")
@@ -140,8 +147,8 @@ func Build(cfg Config, tokenFile string) (Command, error) {
 	if host, _, _ := net.SplitHostPort(u.Host); !isLoopbackHost(host) {
 		return Command{}, fmt.Errorf("tunnel: local URL %q must point at loopback", cfg.LocalURL)
 	}
-	if tokenFile == "" {
-		return Command{}, errors.New("tunnel: a token file is required for the local bearer token")
+	if cfg.Token == "" {
+		return Command{}, errors.New("tunnel: the local bearer token is required")
 	}
 	health := cfg.Health
 	if health == "" {
@@ -158,16 +165,19 @@ func Build(cfg Config, tokenFile string) (Command, error) {
 		// the command line.
 		"--control-plane.api-key=env:" + EnvAPIKey,
 		"--mcp.server-url=" + cfg.LocalURL,
-		// `file:` must be the whole header value, so the file holds the full
-		// "Bearer <token>" line and never appears in argv.
-		"--mcp.extra-headers=Authorization: file:" + tokenFile,
-		"--mcp.discovery-extra-headers=Authorization: file:" + tokenFile,
+		// `env:` names the variable; its value is the whole header value, so
+		// neither the token nor the file it would live in ever exists.
+		"--mcp.extra-headers=Authorization: env:" + EnvMCPAuth,
+		"--mcp.discovery-extra-headers=Authorization: env:" + EnvMCPAuth,
 		// Our listener serves a static credential, so OAuth discovery is off.
 		"--mcp.oauth-discovery=disabled",
 		"--mcp.startup-wait-timeout=30s",
 		"--health.listen-addr=" + strings.TrimPrefix(health, "http://"),
 	}
-	return Command{Path: bin, Args: args, Env: []string{EnvAPIKey + "=" + apiKey}}, nil
+	return Command{Path: bin, Args: args, Env: []string{
+		EnvAPIKey + "=" + apiKey,
+		EnvMCPAuth + "=Bearer " + cfg.Token,
+	}}, nil
 }
 
 // DoctorArgs is `tunnel-client doctor` with the same secret handling: the key
@@ -225,34 +235,6 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// WriteTokenFile writes the MCP bearer token to a private file the tunnel
-// client reads with `file:` references. It is removed when the run ends.
-func WriteTokenFile(token string) (string, error) {
-	f, err := os.CreateTemp("", "cwl-mcp-token-*")
-	if err != nil {
-		return "", fmt.Errorf("tunnel: token file: %w", err)
-	}
-	name := f.Name()
-	if runtime.GOOS != "windows" {
-		_ = f.Chmod(0o600)
-	}
-	if _, err := f.WriteString("Bearer " + token + "\n"); err != nil {
-		f.Close()
-		os.Remove(name)
-		return "", fmt.Errorf("tunnel: token file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(name)
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(name)
-		return "", err
-	}
-	return name, nil
-}
-
 // Status is the supervisor's observation of the client.
 type Status struct {
 	State     string `json:"state"` // stopped | starting | ready | degraded
@@ -281,7 +263,7 @@ type Supervisor struct {
 
 // NewSupervisor resolves the binary and argument vector without starting it.
 func NewSupervisor(cfg Config) (*Supervisor, error) {
-	cmd, err := Build(cfg, cfg.TokenFile)
+	cmd, err := Build(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -392,9 +374,6 @@ func (s *Supervisor) probe(ctx context.Context, pathname string) (bool, int) {
 // exponential backoff, until ctx is cancelled. Context cancellation stops the
 // client gracefully and returns nil.
 func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
-	if s.cfg.TokenFile != "" {
-		defer os.Remove(s.cfg.TokenFile)
-	}
 	backoff := time.Second
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -491,7 +470,7 @@ func lastLine(s string) string {
 }
 
 // envKeys are the credential-bearing variable names this package reads.
-var envKeys = []string{EnvAPIKey, EnvTunnel, envTunnelD}
+var envKeys = []string{EnvAPIKey, EnvMCPAuth, EnvTunnel, envTunnelD}
 
 // RedactEnv removes credential values from a slice of KEY=VALUE pairs, for
 // diagnostic printing.

@@ -41,7 +41,14 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | No inference in the binary | `go list -deps ./cmd/cwl` contains no `internal/{auth,session,rpc,codex}`; no inference endpoint text in the product packages (`TestProductPathHasNoInferenceOrCredentials`) | PASS |
 | Race detector | `go test -race ./internal/...` with mingw-w64 gcc | PASS |
 | Fuzz | `FuzzPatchPaths` 1.7 M execs / 10 s, `FuzzReadFileWindow` 321 k execs / 10 s, no crashers | PASS |
-| Cross-build | `CGO_ENABLED=0 GOOS=linux amd64`, `GOOS=darwin arm64` | PASS |
+| Cross-build | `CGO_ENABLED=0` linux/amd64, darwin/arm64, windows/arm64 | PASS |
+| First-run setup | fresh `CWL_HOME`: wizard names the three missing pieces (workspace, connection, key); sample workspace `<CWL_HOME>\workspace` seeded so nothing personal is touched (`seedSampleWorkspace`) | PASS |
+| Dashboard end-to-end (real browser) | Chromium: workspace create (unicode + space path), relative path refused, connection save/edit/delete guards (409 while running), key saved via DPAPI with the input cleared, start/stop/reconnect, log filters, diagnostics, dark/light, 390 px viewport without horizontal overflow | PASS |
+| Approval round trip through the dashboard | `write_file` POSTed to `/mcp` with the bearer token, approved in the page ⇒ file content lands; denied ⇒ `declined by the operator`, no file; stale id ⇒ 409 (`TestEveryToolThroughRealSession`, `TestApprovedWriteLandsAndDeniedDoesNot`, browser run) | PASS |
+| Every tool callable | table over all 19 tools through a real MCP session, including jail escape, policy-off and `approved:false` denials (`TestEveryToolThroughRealSession`), plus a stateless HTTP call (`TestTunnelShapedToolsCall`) | PASS |
+| Dashboard guards | bad `Host` ⇒ 421, foreign `Origin`/missing `X-CWL-CSRF` ⇒ 403, `/api/*` without the session cookie ⇒ 401, traversal path ⇒ 404, 1 MiB body cap ⇒ connection reset above the limit | PASS |
+| No credential on disk for the tunnel client | `env:CWL_MCP_AUTH` header reference; argv, `ps` and `%TEMP%` hold neither token nor key; canary key absent from `CWL_HOME`, logs, DOM, `localStorage` and process argv | PASS |
+| No orphan after a crash | job object with `KILL_ON_JOB_CLOSE` armed (`TestJobObjectKillsTreeWhenHandleCloses`); killing `cwl.exe` ends `tunnel-client` and frees `:8765`/`:8790` (measured) | PASS |
 
 ## B. Host side (not verifiable from this machine)
 
@@ -54,13 +61,16 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Write/command tools on Pro/Plus | Write tools are documented for Business/Enterprise | BLOCKED |
 | Host shows the confirmation dialog | Depends on the host rendering MRTR `inputRequests` | BLOCKED — host behaviour |
 | Progress notifications reach the host | Optional `progressToken` in the spec | BLOCKED — host does not document sending one |
-| Real Secure MCP Tunnel | Needs a Platform org, a tunnel id and a runtime API key; the tunnel must be bound to the workspace | BLOCKED — no identity here; the supervisor path is proven with a fake client only |
+| Real Secure MCP Tunnel | Needs a Platform org, a tunnel id and a runtime API key; the tunnel must be bound to the workspace | BLOCKED — the tunnel id exists, the runtime API key is not in this machine's vault; the supervisor path is proven with a fake client and with the real client driven by a placeholder key (401 on the control-plane poll, correctly reported as `starting`) |
 | Public HTTPS alternative | Operator network setup; the submission requires a public HTTPS endpoint | BLOCKED |
 
 Superseded detail: the official client is installed on this host
-(`%LOCALAPPDATA%\Programs\tunnel-client\tunnel-client.exe`, v0.0.21) and its
-flag surface is verified; only the tunnel id and runtime key are missing, so a
-live control-plane poll is still unproven.
+(`%LOCALAPPDATA%\Programs\tunnel-client\tunnel-client.exe`, v0.0.21) and every
+flag `internal/tunnel` emits is accepted by it, including the
+`env:CWL_MCP_AUTH` header reference (a logging stub server captured
+`Authorization: Bearer <token>` from the client). The tunnel id is known; the
+runtime API key is not in the vault, so a successful control-plane poll is still
+unproven and is reported as `starting`, never as `ready`.
 
 ## C. Deliberately absent
 

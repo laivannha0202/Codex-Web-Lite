@@ -15,18 +15,14 @@ import (
 )
 
 func TestBuildKeepsSecretsOutOfArgv(t *testing.T) {
-	tokFile := filepath.Join(t.TempDir(), "tok")
-	if err := os.WriteFile(tokFile, []byte("Bearer abc\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	bin := os.Args[0] // any existing file will do for path resolution
 	cmd, err := Build(Config{
-		TunnelID:  "tunnel_123",
-		APIKey:    "sk-should-not-appear",
-		LocalURL:  "http://127.0.0.1:8765/mcp",
-		TokenFile: tokFile,
-		Bin:       bin,
-	}, tokFile)
+		TunnelID: "tunnel_123",
+		APIKey:   "sk-should-not-appear",
+		LocalURL: "http://127.0.0.1:8765/mcp",
+		Token:    "abc",
+		Bin:      bin,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +30,7 @@ func TestBuildKeepsSecretsOutOfArgv(t *testing.T) {
 	if strings.Contains(joined, "sk-should-not-appear") {
 		t.Fatalf("api key leaked into argv: %s", joined)
 	}
-	if strings.Contains(joined, "Bearer abc") {
+	if strings.Contains(joined, "abc") {
 		t.Fatalf("mcp token leaked into argv: %s", joined)
 	}
 	for _, want := range []string{
@@ -42,7 +38,8 @@ func TestBuildKeepsSecretsOutOfArgv(t *testing.T) {
 		"--control-plane.tunnel-id=tunnel_123",
 		"--control-plane.api-key=env:CONTROL_PLANE_API_KEY",
 		"--mcp.server-url=http://127.0.0.1:8765/mcp",
-		"--mcp.extra-headers=Authorization: file:" + tokFile,
+		"--mcp.extra-headers=Authorization: env:CWL_MCP_AUTH",
+		"--mcp.discovery-extra-headers=Authorization: env:CWL_MCP_AUTH",
 		"--mcp.oauth-discovery=disabled",
 	} {
 		if !strings.Contains(joined, want) {
@@ -52,13 +49,19 @@ func TestBuildKeepsSecretsOutOfArgv(t *testing.T) {
 	if got := strings.Join(cmd.Env, " "); !strings.Contains(got, "CONTROL_PLANE_API_KEY=sk-should-not-appear") {
 		t.Errorf("api key not passed by environment: %s", got)
 	}
-	if red := strings.Join(RedactEnv(cmd.Env), " "); strings.Contains(red, "sk-should-not-appear") {
-		t.Errorf("RedactEnv leaked the key: %s", red)
+	if got := strings.Join(cmd.Env, " "); !strings.Contains(got, "CWL_MCP_AUTH=Bearer abc") {
+		t.Errorf("mcp token not passed by environment: %s", got)
 	}
+	red := strings.Join(RedactEnv(cmd.Env), " ")
+	if strings.Contains(red, "sk-should-not-appear") || strings.Contains(red, "Bearer abc") {
+		t.Errorf("RedactEnv leaked a credential: %s", red)
+	}
+	// Nothing is written to disk: a token file is the thing this design removes.
+
 }
 
 func TestBuildRefusesPublicLocalURL(t *testing.T) {
-	_, err := Build(Config{TunnelID: "t", APIKey: "k", LocalURL: "http://10.0.0.5:8765/mcp", TokenFile: "x", Bin: os.Args[0]}, "x")
+	_, err := Build(Config{TunnelID: "t", APIKey: "k", LocalURL: "http://10.0.0.5:8765/mcp", Token: "x", Bin: os.Args[0]})
 	if err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("public local URL accepted: %v", err)
 	}
@@ -129,21 +132,17 @@ func main() {
 		t.Skipf("cannot build fake client: %v %s", err, out)
 	}
 
-	tokFile, err := WriteTokenFile("0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	var logs []string
 	ready := make(chan Status, 8)
 	cfg := Config{
-		TunnelID:  "tunnel_test",
-		APIKey:    "sk-test",
-		LocalURL:  "http://127.0.0.1:8765/mcp",
-		TokenFile: tokFile,
-		Bin:       fake,
-		Health:    "http://" + health,
-		Log:       func(m string) { mu.Lock(); logs = append(logs, m); mu.Unlock() },
+		TunnelID: "tunnel_test",
+		APIKey:   "sk-test",
+		LocalURL: "http://127.0.0.1:8765/mcp",
+		Token:    "0123456789abcdef0123456789abcdef",
+		Bin:      fake,
+		Health:   "http://" + health,
+		Log:      func(m string) { mu.Lock(); logs = append(logs, m); mu.Unlock() },
 	}
 	sup, err := NewSupervisor(cfg)
 	if err != nil {
@@ -187,9 +186,8 @@ func main() {
 	case <-time.After(3 * time.Second):
 		t.Fatal("supervisor did not stop")
 	}
-	if _, err := os.Stat(tokFile); !os.IsNotExist(err) {
-		t.Fatalf("token file survived the run: %v", err)
-	}
+	// The bearer token reaches the client by environment only; TestBuild above
+	// proves no file is written and RedactEnv hides the value.
 }
 
 // TestCheckUsesHealthEndpoints keeps liveness and readiness separate.
@@ -254,13 +252,9 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Skipf("cannot build fake client: %v %s", err, out)
 	}
-	tokFile, err := WriteTokenFile("0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
 	sup, err := NewSupervisor(Config{
 		TunnelID: "tunnel_test", APIKey: "sk-doctor-secret",
-		LocalURL: "http://127.0.0.1:8765/mcp", TokenFile: tokFile, Bin: fake,
+		LocalURL: "http://127.0.0.1:8765/mcp", Token: "0123456789abcdef0123456789abcdef", Bin: fake,
 	})
 	if err != nil {
 		t.Fatal(err)

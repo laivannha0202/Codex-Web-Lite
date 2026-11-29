@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
@@ -23,7 +25,7 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"csrf":      s.csrf,
 		"version":   s.opt.Version,
-		"first_run": len(st.Connections) == 0,
+		"first_run": !st.SetupDone,
 		"secrets":   s.mgr.Secrets(),
 	})
 }
@@ -70,34 +72,42 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// saveSettings updates the dashboard listener address and the active
-// connection. Everything else is edited through its own endpoint.
+// saveSettings updates the dashboard listener, the default connection and the
+// two operator opt-ins. Everything else is edited through its own endpoint.
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Addr   string `json:"addr"`
 		Active string `json:"active"`
+		Exec   bool   `json:"exec"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errText(err)})
 		return
 	}
-	st, err := s.mgr.Settings()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
+	st, ok := s.load(w)
+	if !ok {
 		return
 	}
 	if in.Addr != "" {
+		if !config.ValidLoopbackAddr(in.Addr) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the dashboard address must be loopback, e.g. 127.0.0.1:8788"})
+			return
+		}
 		st.Dashboard.Addr = in.Addr
 	}
-	if _, ok := st.Connection(in.Active); !ok && in.Active != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such connection"})
-		return
+	if in.Active != "" {
+		if _, ok := st.Connection(in.Active); !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such connection"})
+			return
+		}
 	}
 	st.Active = in.Active
+	st.Dashboard.Exec = in.Exec
 	if err := config.SaveSettings(s.mgr.Paths(), st); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
 	}
+	s.mgr.Log("saved settings (dashboard address takes effect on the next start)")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -109,15 +119,37 @@ func (s *Server) saveConnection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errText(err)})
 		return
 	}
-	st, exists := s.load(w)
-	if st.Version == 0 && !exists {
+	in.Name = strings.TrimSpace(in.Name)
+	var msg string
+	switch {
+	case !config.ValidName(in.Name):
+		msg = "the name must start with a letter or digit and hold only letters, digits, - and _"
+	case !config.ValidTunnelID(in.TunnelID):
+		msg = "that tunnel id does not look like tunnel_ followed by 32 hex characters"
+	case in.Addr != "" && !config.ValidLoopbackAddr(in.Addr):
+		msg = "the MCP address must be loopback, e.g. 127.0.0.1:8765"
+	case in.Health != "" && !config.ValidLoopbackAddr(in.Health):
+		msg = "the health address must be loopback, e.g. 127.0.0.1:8790"
+	}
+	if msg != "" {
+		badRequest(w, msg)
 		return
 	}
-	if _, ok := st.WorkspaceByName(in.Workspace); !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choose a saved workspace first"})
+	st, ok := s.load(w)
+	if !ok {
+		return
+	}
+	ws, ok := st.WorkspaceByName(in.Workspace)
+	if !ok {
+		badRequest(w, "choose a saved workspace first")
+		return
+	}
+	if fi, err := os.Stat(ws.Path); err != nil || !fi.IsDir() {
+		badRequest(w, "the workspace directory no longer exists: "+ws.Path)
 		return
 	}
 	st.Upsert(in)
+	st.SetupDone = true
 	if err := config.SaveSettings(s.mgr.Paths(), st); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
@@ -193,22 +225,44 @@ func (s *Server) saveKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "saved": true})
 }
 
+// saveWorkspace saves one project directory. "create" makes a missing
+// directory (nothing else under it is ever touched); without it a path must
+// already be an existing directory. The path is stored absolute.
 func (s *Server) saveWorkspace(w http.ResponseWriter, r *http.Request) {
-	var in config.Workspace
+	var in struct {
+		Name   string `json:"name"`
+		Path   string `json:"path"`
+		Create bool   `json:"create"`
+	}
 	if err := readJSON(r, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errText(err)})
 		return
 	}
+	in.Name = strings.TrimSpace(in.Name)
+	if !config.ValidName(in.Name) {
+		badRequest(w, "the name must start with a letter or digit and hold only letters, digits, - and _")
+		return
+	}
+	if in.Path == "" || !filepath.IsAbs(in.Path) {
+		badRequest(w, "the path must be absolute, e.g. C:\\Users\\you\\project")
+		return
+	}
+	if in.Create {
+		if err := os.MkdirAll(in.Path, 0o700); err != nil {
+			badRequest(w, errText(err))
+			return
+		}
+	}
 	fi, err := os.Stat(in.Path)
 	if err != nil || !fi.IsDir() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "that directory does not exist"})
+		badRequest(w, "that directory does not exist; tick \"create it\" to make it")
 		return
 	}
 	st, ok := s.load(w)
 	if !ok {
 		return
 	}
-	st.UpsertWorkspace(in)
+	st.UpsertWorkspace(config.Workspace{Name: in.Name, Path: filepath.Clean(in.Path)})
 	if err := config.SaveSettings(s.mgr.Paths(), st); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
@@ -217,6 +271,9 @@ func (s *Server) saveWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// deleteWorkspace forgets one saved directory. The project files are never
+// deleted: only the saved name goes away, and connections that used it are
+// left pointing nowhere rather than at the wrong project.
 func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Name string }
 	if err := readJSON(r, &in); err != nil {
@@ -227,21 +284,31 @@ func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	for _, c := range st.Connections {
+		if c.Workspace == in.Name && s.mgr.Status().Connection == c.Name && s.mgr.Status().State != app.Stopped {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "stop the running connection before removing its workspace"})
+			return
+		}
+	}
 	st.RemoveWorkspace(in.Name)
 	if err := config.SaveSettings(s.mgr.Paths(), st); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
 	}
+	s.mgr.Log("removed workspace " + in.Name + " (project files untouched)")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Name string }
+	var in struct {
+		Name      string `json:"name"`
+		Workspace string `json:"workspace"`
+	}
 	if err := readJSON(r, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errText(err)})
 		return
 	}
-	if err := s.mgr.Start(r.Context(), in.Name); err != nil {
+	if err := s.mgr.StartWith(r.Context(), in.Name, in.Workspace); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
 	}
@@ -256,12 +323,23 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// restart is the operator's explicit restart; reconnect is the same action
+// with a bounded wait, so the answer says what the tunnel actually did.
 func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 	if err := s.mgr.Restart(r.Context()); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) reconnect(w http.ResponseWriter, r *http.Request) {
+	st, err := s.mgr.Reconnect(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": errText(err), "status": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // decide is the human approval: "once" runs the operation, "deny" refuses it.
@@ -316,8 +394,15 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		"tunnel_state":  status.Tunnel,
 		"tunnel_detail": status.Detail,
 		"state":         status.State,
+		"pending":       len(s.mgr.Pending()),
 		"tool_count":    toolCount(r, s),
+		"deps":          s.mgr.Deps(r.Context(), st.Dashboard.Exec),
 	})
+}
+
+// badRequest answers one refused input as a one-line message.
+func badRequest(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 }
 
 // toolCount lists the registry size without failing the page when probing is

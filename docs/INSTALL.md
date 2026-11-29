@@ -32,7 +32,9 @@ Double-click `cwl.exe`, or run `cwl` with no arguments. A browser opens
 `http://127.0.0.1:8788` through a one-time sign-in link printed on the console;
 everything else happens in the page:
 
-1. **Workspace** → add a name and the absolute path the model may see.
+1. **Workspace** → add a name and the absolute path the model may see, or use
+   the sample workspace seeded at `$CWL_HOME\workspace` on first run. **Chọn…**
+   opens the native folder picker (Windows); typing the path always works.
 2. **Kết nối** (connections) → name, the tunnel id from
    `platform.openai.com/settings/organization/tunnels`, that workspace, and the
    write/exec switches. Save it.
@@ -122,19 +124,20 @@ cwl tunnel --root . --addr 127.0.0.1:8765 --allow-write --allow-exec
 cwl tunnel --doctor          # the client's own diagnostics, secrets redacted
 ```
 
-`cwl tunnel` starts the loopback MCP listener with a fresh bearer token, writes it
-to a private temp file, and runs the official `tunnel-client` with:
+`cwl tunnel` starts the loopback MCP listener with the install's bearer token
+and runs the official `tunnel-client` with:
 
 ```
 run --control-plane.tunnel-id=<id> --control-plane.api-key=env:CONTROL_PLANE_API_KEY
     --mcp.server-url=http://127.0.0.1:8765/mcp
-    --mcp.extra-headers=Authorization: file:<tmp>
-    --mcp.discovery-extra-headers=Authorization: file:<tmp>
+    --mcp.extra-headers=Authorization: env:CWL_MCP_AUTH
+    --mcp.discovery-extra-headers=Authorization: env:CWL_MCP_AUTH
     --mcp.oauth-discovery=disabled --mcp.startup-wait-timeout=30s
     --health.listen-addr=127.0.0.1:8790
 ```
 
-The key never enters argv. The token file is deleted when the run ends. The
+Neither secret is in argv and neither touches disk: the client resolves both
+`env:` references from its own environment, which only its own process sees. The
 supervisor restarts a dead client with capped backoff (1 s → 30 s, 20 attempts)
 and decides readiness from three signals: the client's `/healthz`, its `/readyz`,
 and `commands_poll_last_successful_timestamp_seconds > 0` on its `/metrics`.
@@ -148,7 +151,7 @@ tunnel → install → `@`-mention it in a conversation.
 
 | Path | Contents |
 |---|---|
-| `$CWL_HOME/mcp-token` | MCP bearer token |
+| `$CWL_HOME/mcp-token` | MCP bearer token (never copied for the tunnel client) |
 | `$CWL_HOME/settings.json` | dashboard settings: saved connections and workspaces, never a secret |
 | `$CWL_HOME/secrets/<name>.key` | runtime API key, DPAPI-encrypted (Windows) or `0600` file (other OS) |
 
@@ -187,6 +190,7 @@ Nothing else is touched; there is no service and no registry entry.
 | `denied: command execution is off` | relaunch with `--allow-exec` |
 | `declined by the operator` | the confirmation was refused (or the host cannot prompt) |
 | `tunnel-client not found` | install the official client or pass `--tunnel-client PATH` |
+| `cwl.exe` killed, `8790` still listening | cannot happen with a normal build: the child sits in a kill-on-close job object. If it does, the build predates that fix — end the process manually |
 | `no tunnel id` | set `CWL_TUNNEL_ID` or pass `--tunnel-id` |
 | `no runtime API key` | set `CONTROL_PLANE_API_KEY` |
 | `outside <root>` | the model asked for a path outside `--root` |

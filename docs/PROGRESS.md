@@ -344,3 +344,52 @@ connection → Start.
 | 1 | Live ChatGPT Web write/exec through a real tunnel | a Platform org, real tunnel id, real runtime key, a human to approve |
 | 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
 | 3 | OS-level sandbox | out of scope by design; documented as a limit |
+
+## MCP-7 — audit cycle 2026-11-29
+
+Full audit of the double-click product path: automatic first-run setup, real
+browser end-to-end of the dashboard, defect fixing, security and performance
+measurement, docs, release.
+
+### Defects found and fixed
+
+| # | Defect | Root cause | Fix | Evidence |
+|---|---|---|---|---|
+| D1 | First run died with `Cannot read properties of undefined (reading '0')` | `/api/settings` omits empty slices, so `settings.connections` was undefined | `renderSettings` assigns the shape it consumes | fresh `CWL_HOME`, Chromium console clean |
+| D2 | `decide()` lost its `async function` header during an edit | scripted edit deleted the line; syntax gate caught it | restored; `node -e new Function(app.js)` is now the gate | JS parses |
+| D3 | `saveConnection` answered two JSON bodies on a validation error | `return` inside a `switch` case instead of after it | one `msg` + single `badRequest` | duplicate-connection POST returns one body |
+| D4 | Wizard could not be completed from the page | derived state lived in the wrong place | wizard derives from real missing pieces (workspace/connection/key); `Settings.SetupDone` persisted when a connection saves | wizard hides after the key arrives |
+| D5 | Workspace delete silently deleted nothing | wrong request field | `{name}` accepted, refused while a running connection uses it, never touches files | 409 `stop the running connection before removing its workspace` |
+| D6 | `/api/reconnect` hung for 45 s | wait deadline above the client's own 30 s startup wait | 20 s bound | measured 20.0 s worst case, 200 with honest `starting` |
+| D7 | **Orphaned `tunnel-client` after a crash; token file left in `%TEMP%`** | `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` had a 16-byte `IO_COUNTERS` instead of 48, so `SetInformationJobObject` failed, `attachTree` returned an error that was discarded, and kill-on-close was never armed | correct struct; make the failure visible; close the handle on wait too | `TestJobObjectKillsTreeWhenHandleCloses`; hard-kill run leaves no client, ports free |
+| D8 | Bearer token written to a world-readable-ish `%TEMP%` file per run | `file:` header reference was the only documented shape | the client resolves `env:` header values; token now travels by environment only; `WriteTokenFile` deleted | stub server captured `Authorization: Bearer <token>` from `env:`; no temp file |
+| D9 | `cwl doctor` printed `(-rw-rw-rw-)` for the token file | Windows synthesizes `0666` from the read-only bit | report the profile ACL on Windows, real POSIX mode elsewhere | doctor row now `owner-only by the profile ACL` |
+| D10 | Dashboard page widened to 428 px in a 390 px viewport | `<select>`/labels had no `max-width` | `max-width:100%; min-width:0` on form controls | 390 px, `scrollWidth == clientWidth` |
+
+### Gates (all after the last edit)
+
+| # | Command | Result |
+|---|---|---|
+| 1 | `gofmt -l .` | clean |
+| 2 | `go mod tidy -diff` | clean |
+| 3 | `go mod verify` | all modules verified |
+| 4 | `go vet ./...` | 0 |
+| 5 | `go test -count=1 ./...` | 0 — 11 packages |
+| 6 | `go test -race ./internal/...` (mingw gcc) | 0 |
+| 7 | `CGO_ENABLED=0` linux/amd64, darwin/arm64, windows/arm64 | 0 |
+| 8 | `go build -trimpath -ldflags="-s -w" -o bin/cwl.exe` | 0 — 10 678 272 bytes, SHA-256 `1d9c53575b0d3485b92b998e30510b4a1281df7a0d82486b68ee1ac468197639` |
+| 9 | `bin/cwl.exe doctor` | 0 — ACL-truthful token row |
+| 10 | `bin/cwl.exe mcp-probe -invoke workspace_status` | 0 — 19 tools, 14 read-only |
+| 11 | MCP latency over Streamable HTTP | `tools/list` 1.27 ms, `workspace_status` 0.91 ms, `list_files` 0.89 ms |
+| 12 | Dashboard latency | `/api/status` 0.68 ms, `/api/tools` 4.9 ms, `/api/diagnostics` 12.3 ms |
+| 13 | Cold start / stop | 92 ms to `/healthz`, 13–15 ms to stop |
+| 14 | Approval round trip | approve ⇒ file written; deny ⇒ `declined by the operator`, no file; stale id ⇒ 409 |
+| 15 | Secret sweep | canary key absent from `CWL_HOME`, logs, DOM, `localStorage`, argv |
+
+### Still BLOCKED
+
+| # | Item | Needs |
+|---|---|---|
+| 1 | Live ChatGPT Web write/exec through a real tunnel | a runtime API key in the vault (the tunnel id is already configured), then a human to approve in the dashboard |
+| 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
+| 3 | OS-level sandbox | out of scope by design; documented as a limit |
