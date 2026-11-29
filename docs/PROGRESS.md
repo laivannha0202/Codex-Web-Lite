@@ -385,6 +385,9 @@ measurement, docs, release.
 | 13 | Cold start / stop | 92 ms to `/healthz`, 13–15 ms to stop |
 | 14 | Approval round trip | approve ⇒ file written; deny ⇒ `declined by the operator`, no file; stale id ⇒ 409 |
 | 15 | Secret sweep | canary key absent from `CWL_HOME`, logs, DOM, `localStorage`, argv |
+| 16 | `#log-copy` | `navigator.clipboard.writeText` spied: 26 lines, 1 416 chars, head `saved workspace proj` |
+| 17 | `#log-export` | click appends one anchor, `download="cwl-logs.txt"`, `href` a live `blob:` URL |
+| 18 | `/api/reconnect` / `/api/stop` on a running instance | reconnect 200 after 20.0 s with honest `starting`; stop 200 in 4 ms, state `stopped` |
 
 ### Still BLOCKED
 
@@ -393,3 +396,4 @@ measurement, docs, release.
 | 1 | Live ChatGPT Web write/exec through a real tunnel | a runtime API key in the vault (the tunnel id is already configured), then a human to approve in the dashboard |
 | 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
 | 3 | OS-level sandbox | out of scope by design; documented as a limit |
+| 4 | Native folder picker (`/api/workspaces/pick`) | NOT TESTED: an OS modal cannot be driven from a headless tab; only the non-Windows 501 path is code-verified |
