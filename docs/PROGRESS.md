@@ -1,4 +1,4 @@
-# Implementation progress — zero-inference MCP runtime (MCP-2)
+# Implementation progress — MCP runtime + Codex model provider (MCP-2, PROVIDER-1)
 
 Status: product path is pure MCP over stdio/HTTP, with the official tunnel
 supervised. Offline gates and the local read-only HTTP/doctor gates pass;
@@ -8,8 +8,8 @@ BLOCKED on the operator entering a tunnel id and runtime key.
 
 ## Resume instructions
 
-Read `AGENTS.md`, `PROJECT_SPEC.md` (v4.0), `docs/COMPATIBILITY.md` §B, then this
-file. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
+Read `AGENTS.md`, `PROJECT_SPEC.md` (v5.0), `docs/COMPATIBILITY.md` §B/§B2, then
+this file. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
 `internal/workspace` + `internal/tunnel` + `internal/proc`. The SIWC/inference
 code lives only on the local branch `legacy/siwc-inference` (`20fd67d`); `main`
 does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
@@ -27,6 +27,7 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | MCP-2f CLI | DONE | `mcp`, `mcp-probe`, `tunnel`, `doctor`, `version`, `help` in `internal/cli` |
 | MCP-2g Verification | DONE (offline) | commands and exit codes below |
 | MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
+| PROVIDER-1 Native Codex provider | DONE (protocol PASS, inference BLOCKED) | `internal/localapi` (discover, convert, engine, catalog, token, transport), `internal/integration` (one-file profile), `cmd/cwl provider|codex`, dashboard Provider/Codex pages; real `codex-cli 0.171.0-alpha.13.2` completed a text turn and an `exec_command` round trip against it — upstream was a **labelled stub**, no LM Studio/Ollama on this host |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
 ## Current environment
@@ -40,6 +41,29 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 - Test workspace: `%LOCALAPPDATA%\cwl-testws` (read-only run, no real project)
 - No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
   action taken
+
+## Execution log (PROVIDER-1, this session)
+
+| # | Action | Command | Exit / result |
+|---|---|---|---|
+| P1 | gofmt | `gofmt -l .` | 0 — empty after formatting `internal/cli/ui.go` |
+| P2 | Tidy | `go mod tidy -diff` | 0 — no diff, still one module |
+| P3 | Verify | `go mod verify` | 0 |
+| P4 | Vet | `go vet ./...` | 0 |
+| P5 | Tests | `go test -count=1 ./...` | 0 — 13 packages `ok` |
+| P6 | Race | `CGO_ENABLED=1 CC=…gcc.exe go test -race -count=1 ./internal/{localapi,integration,app,dashboard,config}` | 0 |
+| P7 | Fuzz converter | `go test -run=NONE -fuzz=FuzzBuildChat -fuzztime=20s ./internal/localapi/` | 0 — 1 030 823 execs, no crasher |
+| P8 | Cross-builds | `CGO_ENABLED=0 GOOS={linux,darwin,windows} GOARCH=…` | 0 — linux/amd64, darwin/arm64, windows/arm64 |
+| P9 | Release build | `go build -trimpath -ldflags="-s -w" -o bin/cwl.exe ./cmd/cwl` | 0 — 10 882 560 bytes |
+| P10 | Provider auth | `curl /v1/models` without/with bearer | 401 / 200; dashboard Test reports `401 → 200 · OK` |
+| P11 | Codex install | `cwl codex install` (isolated `CODEX_HOME`) | 0 — `cwl.config.toml` + catalog only; `config.toml`, `auth.json` untouched |
+| P12 | Real Codex text turn | `codex -p cwl exec 'say hi'` | 0 — `tokens used 220`, provider streamed `response.completed` |
+| P13 | Real Codex tool round trip | `codex -p cwl exec 'run the echo test'` | 0 — Codex ran PowerShell `echo CWL_E2E_OK` (930 ms) and re-streamed the output; 2.05 s wall |
+| P14 | No-backend honesty | `cwl codex install` with nothing on `:1234`/`:11434` | 1 — exact dial error, no profile written |
+| P15 | Dashboard E2E | Playwright against `127.0.0.1:8790` | PASS — Provider tab: Start, Test (`401 → 200 · OK`), model table, Save; Codex tab: detect `0.171.0-alpha.13.2`, Remove (dialog), Install |
+| P16 | Layout fix | card spans + button row measured in the browser | 2-line endpoint card → single line, `Save` row spans the grid |
+| P17 | Latency | 5×`/v1/responses`, 10×`/v1/models` | 2.5 ms min text turn, 2.2 ms tool turn, 0.5 ms models |
+| P18 | Real local model | `curl 127.0.0.1:1234/api/v0/models`, `:11434/api/tags` | BLOCKED — nothing installed/listening |
 
 ## Execution log (MCP-2, this session)
 
@@ -75,6 +99,8 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` |
 | 5 | Secure MCP Tunnel end to end | Platform org, tunnel id, runtime API key, installed `tunnel-client` |
 | 6 | Progress notifications received | a host that sends a `progressToken` |
+| 7 | Real inference quality through `cwl provider` | LM Studio or Ollama installed with a model loaded |
+| 8 | ChatGPT subscription as Codex backend | NOT SUPPORTED — no official interface; forbidden routes only |
 
 ## Known gaps
 

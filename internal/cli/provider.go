@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
+	"github.com/laivannha0202/codex-web-lite/internal/integration"
 )
 
 // runProvider serves the local Responses endpoint Codex selects. It is the

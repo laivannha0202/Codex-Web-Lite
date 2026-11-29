@@ -44,7 +44,7 @@ func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
 		}
 		for _, b := range bannedImports {
 			if strings.HasSuffix(dep, b) {
-				t.Errorf("cmd/cwl depends on %s: the MCP runtime must not hold inference or token code", dep)
+				t.Errorf("cmd/cwl depends on %s: the MCP server must not hold inference or token code", dep)
 			}
 		}
 	}

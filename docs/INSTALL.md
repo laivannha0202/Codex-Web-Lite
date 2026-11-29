@@ -7,6 +7,9 @@
   clients need no account.
 - Optional: official `tunnel-client` for the tunnel, or any HTTPS endpoint you
   control.
+- Optional for the Codex provider: Codex CLI/Desktop installed, plus a local
+  inference server (LM Studio or Ollama) with a model loaded. No OpenAI API key
+  is used on that path.
 
 ## Build
 
@@ -55,6 +58,37 @@ The dashboard listens on loopback only and is not part of the tunnel, so it
 cannot be reached through ChatGPT. Stop `cwl.exe` and the connection, the tunnel
 client and the listener stop together. If the port is taken,
 `cwl ui --addr 127.0.0.1:9788` picks another, and *Cài đặt* saves it.
+
+## Codex with a local model
+
+Two extra steps, both reversible, both inside the same dashboard.
+
+1. Start a local backend and load a model: LM Studio (server on
+   `127.0.0.1:1234`) or `ollama serve` (`127.0.0.1:11434`).
+2. **Provider** tab → check *Endpoint* (`http://127.0.0.1:8766/v1`), press
+   **Start**, then **Test Provider**. The test proves the gate: the same URL
+   without the bearer answers `401`, with it `200`. The model table lists exactly
+   what the backend reported.
+3. **Codex** tab → **Install Codex Integration**. Only two files appear:
+   `$CODEX_HOME/cwl.config.toml` and `$CWL_HOME/codex-catalog.json`. The page
+   shows the exact profile text; nothing else in `CODEX_HOME` is touched.
+4. **Launch Codex** opens `codex -p cwl --cd <workspace>`; the bearer reaches it
+   as `CWL_LOCAL_TOKEN` in its environment, never in argv.
+
+In Codex, select `cwl-auto` (the operator's default model, else the first
+discovered) or an alias `cwl-<model>`. If the provider is not running, Codex
+reports a connection error; start it from the page or with `cwl provider`.
+**Remove Codex Integration** deletes only the profile cwl wrote.
+
+```bash
+cwl provider --addr 127.0.0.1:8766     # headless equivalent of the tab
+cwl codex install | status | profile   # what the buttons do
+cwl codex launch D:\code\project       # codex -p cwl --cd …
+cwl codex remove
+```
+
+There is no hosted fallback: if nothing answers on `:1234` or `:11434`,
+`cwl codex install` fails with the dial error and the dashboard says the same.
 
 ## Run without the dashboard
 
@@ -154,6 +188,9 @@ tunnel → install → `@`-mention it in a conversation.
 | `$CWL_HOME/mcp-token` | MCP bearer token (never copied for the tunnel client) |
 | `$CWL_HOME/settings.json` | dashboard settings: saved connections and workspaces, never a secret |
 | `$CWL_HOME/secrets/<name>.key` | runtime API key, DPAPI-encrypted (Windows) or `0600` file (other OS) |
+| `$CWL_HOME/secrets/provider-token` | provider bearer, DPAPI-encrypted; handed to Codex only as an environment variable |
+| `$CWL_HOME/codex-catalog.json` | generated model catalog Codex reads via `model_catalog_json` |
+| `$CODEX_HOME/cwl.config.toml` | the one Codex profile cwl writes; the only file removal touches |
 
 `CWL_HOME` overrides the directory (default `<user config dir>/cwl`).
 
@@ -179,6 +216,9 @@ rm -rf "$CWL_HOME"       # or the default <user config dir>/cwl
 ```
 
 Nothing else is touched; there is no service and no registry entry.
+
+If you installed the Codex profile, remove it first (or delete
+`$CODEX_HOME/cwl.config.toml` by hand): `cwl codex remove`.
 
 ## Troubleshooting
 

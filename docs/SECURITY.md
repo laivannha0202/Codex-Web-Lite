@@ -1,7 +1,11 @@
 # Security and threat model
 
-`cwl` is a tool server for one workspace. It holds no model credential, calls no
-inference endpoint, and never opens an inbound public port. Untrusted inputs are
+`cwl` has two halves. The **tool server** holds no model credential, calls no
+inference endpoint and never opens an inbound public port. The optional
+**provider** serves a loopback Responses endpoint for Codex and forwards only to
+a local inference server (LM Studio/Ollama). It holds its own bearer, never an
+OpenAI/ChatGPT credential, and cannot reach the internet unless the operator's
+own local server does. Untrusted inputs are
 the model's tool arguments and the repository content it reads; the trusted
 boundary is the operator's launch flags plus the per-call confirmation.
 
@@ -15,6 +19,8 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Tunnel API key | `CONTROL_PLANE_API_KEY` in the environment | passed to the child by `env:` name, never argv; scrubbed from logs, `RedactEnv` |
 | Workspace content | the `--root` tree | handle-relative `os.Root` opens; escape, hard link and credential names refused |
 | Operator's machine | whatever `--allow-exec` permits | opt-in, per-call confirmation, bounded time/output, tree kill |
+| Provider bearer | `$CWL_HOME/secrets/provider-token`, DPAPI-encrypted | `crypto/rand`, 32 bytes, constant-time compare, required on `/v1/*`; reaches Codex only as `CWL_LOCAL_TOKEN` in its environment |
+| Codex configuration | `$CODEX_HOME/cwl.config.toml`, `<CWL_HOME>/codex-catalog.json` | only these two files are written; `config.toml`, `auth.json` and every other profile are never opened for writing; removal refuses files without the `Written by cwl` marker |
 | MCP bearer token for the tunnel client | child environment only (`CWL_MCP_AUTH`), referenced by `--mcp.extra-headers=Authorization: env:CWL_MCP_AUTH` | never written to disk, never in argv (`TestBuildKeepsSecretsOutOfArgv`, live stub capture) |
 
 ## Defences
@@ -40,6 +46,16 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Silent inference reintroduction | dependency proof on `cmd/cwl` + text scan of the product packages | `TestProductPathHasNoInferenceOrCredentials` |
 | Tunnel argv exposed in `ps` | `env:` and `file:` references only | `TestBuildKeepsSecretsOutOfArgv` |
 | Stale credential file after a crash | there is none: the token travels by environment | `TestBuildKeepsSecretsOutOfArgv` |
+
+## Provider-specific risks
+
+| Risk | Control |
+|---|---|
+| The provider is reachable from a browser page or another machine | binds loopback only; the tunnel forwards `/mcp` only, never `:8766`; bearer required on every request |
+| A caller asks for a model the machine does not have | 400 with the discovered list; no silent substitution, so a weak model is never mistaken for the requested one |
+| Prompt/response logging leaks code | the provider logs method, model and status only; request bodies are never written |
+| Model output drives tool execution | that is Codex's own sandbox and approval policy; the provider never executes anything it generates and advertises no tool of its own |
+| MCP path grows an inference dependency | `TestToolServerCannotReachTheModelProvider` fails if any tool package imports `internal/localapi` |
 
 ## Known limits
 

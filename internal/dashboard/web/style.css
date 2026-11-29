@@ -72,6 +72,8 @@ h2 { font-size: 1.1rem; margin: .25rem 0 1rem; font-weight: 600; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .7rem .85rem; }
 .card .k { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; }
 .card .v { margin-top: .2rem; font-size: 1rem; word-break: break-all; }
+@media (min-width: 560px) { .card.wide { grid-column: span 2; } }
+form.grid .row { grid-column: 1 / -1; margin: 0; }
 .mono, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .85rem; }
 .row { display: flex; gap: .5rem; align-items: end; flex-wrap: wrap; margin: .9rem 0; }
 label { display: flex; flex-direction: column; gap: .25rem; color: var(--muted); font-size: .8rem; min-width: 0; }

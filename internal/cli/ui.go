@@ -48,6 +48,14 @@ func runUI(ctx context.Context, env Env, args []string) int {
 		return 1
 	}
 	defer mgr.Close()
+	// The provider is the reason Codex can select cwl as a model, so the
+	// everyday entry (double-click) starts it alongside the dashboard. A
+	// missing local backend is logged, never fatal: the tunnel half still works.
+	if err := mgr.StartProvider(ctx); err != nil {
+		// An address in use is usually a provider that is already serving; the
+		// dashboard still shows it and the page can start it again.
+		fmt.Fprintf(env.Stderr, "provider: not started here: %s\n", oneLine(err))
+	}
 	dash, err := dashboard.New(mgr, dashboard.Options{
 		Addr: listen, Version: Version,
 		OpenURL: func(u string) {

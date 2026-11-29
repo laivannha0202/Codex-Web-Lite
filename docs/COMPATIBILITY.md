@@ -1,4 +1,4 @@
-# Compatibility matrix — zero-inference MCP runtime
+# Compatibility matrix — MCP runtime + local Codex model provider
 
 Environment: Windows 10.0.26100 amd64, Go 1.27.4 (module `go 1.25.0`),
 `github.com/modelcontextprotocol/go-sdk` v1.8.0. Upstream docs read 2026-11-27:
@@ -72,11 +72,34 @@ flag `internal/tunnel` emits is accepted by it, including the
 runtime API key is not in the vault, so a successful control-plane poll is still
 unproven and is reported as `starting`, never as `ready`.
 
+## B2. Codex model provider (this host)
+
+| Capability | Evidence | Status |
+|---|---|---|
+| Detect real Codex CLI | `cwl codex status` finds `OpenAI.Codex_26.1120.6357.0` app package, `codex-cli 0.171.0-alpha.13.2` via `CWL_CODEX_BIN`/WindowsApps glob | PASS |
+| Install nothing but our files | `cwl codex install` wrote only `$CODEX_HOME/cwl.config.toml` + `<CWL_HOME>/codex-catalog.json`; `config.toml`/`auth.json` byte-identical before/after | PASS |
+| Remove is reversible and guarded | `cwl codex remove` deletes only a file carrying `Written by cwl`; a foreign profile is refused (`TestRemoveRefusesForeignProfile`) | PASS |
+| Catalog parses in Codex | 21 required fields + `model_messages.instructions_template` (25 933 bytes) copied from `codex debug models --bundled`; the `cwl-auto` warning disappeared after adding the alias entry | PASS |
+| Codex text turn end-to-end | `codex -p cwl exec 'say hi'` → provider → backend → `response.completed`, Codex prints `tokens used 220` | PASS (backend = labelled stub) |
+| Codex tool round trip | Codex emitted `exec_command`, the provider returned it as `function_call`, Codex ran PowerShell, result returned and re-streamed | PASS (backend = labelled stub) |
+| 401 without/with wrong bearer | `TestAuthAndModels`; dashboard Test button reports `401 → 200` | PASS |
+| Unknown model refused | `TestUnknownModelIsRefusedNotSubstituted` (400, no redirect) | PASS |
+| Statelessness | `store:true` → 400 `TestStoreTrueRefused` | PASS |
+| Custom (freeform) tools | `apply_patch` carried as one-string function and unwrapped (`TestCustomToolRoundTrip`) | PASS |
+| Namespaced tools flattened | `functions.exec` bundle flattened to `exec_command`, `write_stdin`; `web_search` dropped (`TestNamespaceToolsAreFlattened`) | PASS |
+| No backend = honest failure | `TestNoBackendIsAnHonestError`; `cwl codex install` exits 1 with the real dial error | PASS |
+| Converter robustness | `FuzzBuildChat` 20 s, ~1.03 M execs, no crash | PASS |
+| Real local model (LM Studio/Ollama) | Nothing listens on `:1234` or `:11434` on this host; no LM Studio/Ollama installation found | BLOCKED — inference quality unverified |
+| ChatGPT subscription as Codex backend | No official interface; only consumer-web automation or token extraction, both forbidden | NOT SUPPORTED |
+| Streaming over the real Codex WebSocket transport | Codex fell back to HTTPS automatically (`warning: Falling back from WebSockets to HTTPS`) because it was not offered, and the turn still worked | NOT SUPPORTED (HTTPS only, by design) |
+
 ## C. Deliberately absent
 
 | Not implemented | Why |
 |---|---|
-| Local inference, Codex/SIWC/Responses client | ChatGPT is the only model; legacy code archived on `legacy/siwc-inference` |
+| Local inference inside the MCP binary | ChatGPT is the model there; the provider is a separate endpoint package (`internal/localapi`) that `cmd/cwl`'s tool packages cannot import (`TestToolServerCannotReachTheModelProvider`) |
+| Hosted inference fallback | Provider forwards only to a loopback backend; no OpenAI/Anthropic/Google endpoint, no credential |
+| Codex binary patching / `auth.json` editing | The integration is one profile file plus a catalog; Codex does its own auth for its own providers |
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |
 | OAuth for the local listener | A static bearer token is simpler and sufficient behind the tunnel; `--mcp.oauth-discovery=disabled` |
@@ -86,6 +109,6 @@ unproven and is reported as `starting`, never as `ready`.
 
 | Platform | Build | Runtime |
 |---|---|---|
-| Windows amd64 | PASS | PASS (probe, HTTP smoke, race) |
+| Windows amd64 | PASS | PASS (probe, HTTP smoke, race, real Codex turn) |
 | Linux amd64 | PASS cross-build (cgo off) | BLOCKED — no runner |
 | macOS arm64 | PASS cross-build (cgo off) | BLOCKED — no runner |

@@ -15,6 +15,7 @@ import (
 
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 	"github.com/laivannha0202/codex-web-lite/internal/secret"
 	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
@@ -412,7 +413,7 @@ func (m *Manager) Watch(id string) (<-chan approval.Decision, func()) {
 }
 
 // Close stops any run, for process exit.
-func (m *Manager) Close() { _ = m.Stop() }
+func (m *Manager) Close() { _ = m.StopProvider(); _ = m.Stop() }
 
 // logf records one redacted line.
 func (m *Manager) logf(format string, args ...any) {

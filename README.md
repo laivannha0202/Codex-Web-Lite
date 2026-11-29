@@ -1,9 +1,17 @@
 # Codex Web Lite — MCP-native Go tool server
 
-`cwl` là **MCP tool server cục bộ** viết bằng Go. ChatGPT là bộ suy luận; `cwl`
-chỉ công bố công cụ (đọc/ghi tệp, patch, git, build, test) qua Model Context
-Protocol. Không suy luận cục bộ, không gọi Codex/SIWC/Responses API, không cần API
-key, không scrape trình duyệt.
+`cwl` là công cụ Go cục bộ có **hai nửa tách biệt**:
+
+1. **MCP tool server** — ChatGPT là bộ suy luận; `cwl` chỉ công bố công cụ
+   (đọc/ghi tệp, patch, git, build, test) qua Model Context Protocol. Không có
+   model client, không API key.
+2. **Model provider cho Codex** (tuỳ chọn) — `cwl` phục vụ endpoint **Responses**
+   trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model, và chuyển tiếp
+   sang **model chạy trên máy** (LM Studio hoặc Ollama). Codex giữ nguyên harness
+   của nó: tools, sandbox, approval.
+
+Không có suy luận đám mây, không đọc/không sửa thông tin đăng nhập ChatGPT/Codex,
+không scrape trình duyệt, không vá binary.
 
 Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 `github.com/modelcontextprotocol/go-sdk` v1.8.0.
@@ -23,6 +31,11 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Duyệt thật qua dashboard: `write_file` ghi được khi Cho phép, không ghi khi Từ chối, id cũ ⇒ 409 | PASS |
 | Không rò bí mật: key canary không có trong `CWL_HOME`, log, DOM, `localStorage`, argv; token MCP không ghi ra đĩa | PASS |
 | Không mồ côi tiến trình: tắt `cwl.exe` ⇒ `tunnel-client` chết theo, cổng 8765/8790 được trả | PASS |
+| Nhận diện Codex CLI thật `0.171.0-alpha.13.2`, cài/gỡ profile `cwl` | PASS (máy này) |
+| Codex thật → `cwl provider` → backend: lượt văn bản + vòng tool (`exec_command` chạy, `echo CWL_E2E_OK`) | PASS (backend là **stub** gắn nhãn; không có LM Studio/Ollama trên máy) |
+| Chất lượng suy luận với model thật | **BLOCKED** (không có backend cục bộ nào được cài) |
+| Provider: 401 thiếu/sai bearer, 400 model lạ, từ chối `store:true` | PASS |
+| Dashboard tab Provider/Codex trên Chromium thật (start, test 401→200, install/remove) | PASS |
 | ChatGPT web gọi thật + tunnel thật (cần Platform org + runtime key) | **BLOCKED** |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |
 
@@ -49,7 +62,23 @@ cwl doctor                                         # kiểm tra máy, không g�
 
 Bình thường: nhấp đúp `cwl.exe` (không tham số) → dashboard tự mở ở
 `http://127.0.0.1:8788` → chọn kết nối đã lưu → **Bắt đầu**. Không cần
-PowerShell, không nhập lại key, không nhớ tham số.
+PowerShell, không nhập lại key, không nhớ tham số. Dashboard cũng tự bật
+provider ở `127.0.0.1:8766`.
+
+### Dùng Codex với model cục bộ
+
+```bash
+cwl provider                       # bật endpoint Responses trên loopback
+cwl codex install                  # ghi profile cwl + catalog vào CODEX_HOME
+cwl codex status                   # Codex đã nhận diện? profile đã cài?
+cwl codex launch D:\path\project    # = codex -p cwl --cd <dir>
+cwl codex remove                   # gỡ đúng file cwl đã ghi
+```
+
+Điều kiện: một backend cục bộ đang chạy và đã nạp model — LM Studio
+(`127.0.0.1:1234`) hoặc `ollama serve` (`127.0.0.1:11434`). Trong Codex chọn
+model `cwl-auto` (model đầu tiên/được chọn) hoặc alias `cwl-<tên-model>`.
+Bearer đi vào Codex bằng biến môi trường `CWL_LOCAL_TOKEN`, khoá lưu bằng DPAPI.
 
 ```bash
 cwl                                                # = cwl ui: mở dashboard
@@ -93,13 +122,14 @@ Dashboard (`internal/dashboard`, nhúng bằng `embed`) là kênh duyệt chính
 | MCP đầy đủ (đọc + ghi) | Business / Enterprise / Edu |
 | Pro / Plus | Đọc (read/fetch) theo tài liệu trợ giúp |
 | Free | Không được liệt kê |
-| Suy luận, compaction, subagent của Codex native | Không có; ChatGPT đảm nhiệm |
+| Suy luận, compaction, subagent của Codex native | Nguyên bản của Codex; `cwl provider` chỉ đổi nơi lấy model |
+| Dùng gói ChatGPT làm backend suy luận cho Codex | **NOT SUPPORTED** — không có giao diện chính thức |
 
 ## Tài liệu
 
 | File | Vai trò |
 |---|---|
-| `PROJECT_SPEC.md` | Đặc tả 4.0 (MCP-native, zero inference) |
+| `PROJECT_SPEC.md` | Đặc tả 5.0 (MCP-native + provider cục bộ cho Codex) |
 | `AGENTS.md` | Quy tắc kỹ thuật và bảo mật |
 | `docs/UPSTREAM.md` | Nguồn chính thức đã đọc, commit đã ghim |
 | `docs/COMPATIBILITY.md` | Ma trận PASS/BLOCKED/NOT SUPPORTED |
