@@ -41,15 +41,17 @@ type Options struct {
 	TunnelBin string
 }
 
-// Manager runs at most one connection at a time.
+// Manager runs at most one connection at a time and one model provider.
 type Manager struct {
-	mu      sync.Mutex
-	opt     Options
-	paths   config.Paths
-	secrets *secret.Store
-	logbuf  *LogBuffer
-	run     *run
-	last    error
+	mu       sync.Mutex
+	opt      Options
+	paths    config.Paths
+	secrets  *secret.Store
+	logbuf   *LogBuffer
+	run      *run
+	last     error
+	provider *providerRun
+	prov     *localapi.Provider
 }
 
 // run is one live connection.

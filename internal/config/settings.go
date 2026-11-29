@@ -15,7 +15,7 @@ import (
 // SettingsVersion is the schema this build writes. An older file is migrated
 // on read; a newer one is refused, so a downgrade cannot silently drop fields
 // it does not understand.
-const SettingsVersion = 2
+const SettingsVersion = 3
 
 // Settings is everything the product remembers between runs except secrets.
 // No field here may hold a credential: an API key lives in the OS keystore
@@ -24,12 +24,30 @@ type Settings struct {
 	Version     int          `json:"version"`
 	Connections []Connection `json:"connections,omitempty"`
 	Workspaces  []Workspace  `json:"workspaces,omitempty"`
+	Provider    Provider     `json:"provider,omitempty"`
 	Active      string       `json:"active_connection,omitempty"`
 	Dashboard   Dashboard    `json:"dashboard,omitempty"`
 	// SetupDone marks the first-run wizard as finished, so a reload does not
 	// open it again. Only a saved connection sets it.
 	SetupDone bool   `json:"setup_done,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// Provider is the local model provider Codex selects. It serves only a local
+// inference backend the operator runs; its bearer is in the OS keystore.
+type Provider struct {
+	Addr     string `json:"addr,omitempty"`      // loopback, default 127.0.0.1:8766
+	Backend  string `json:"backend,omitempty"`   // "lmstudio", "ollama" or "" (auto-detect)
+	Default  string `json:"default,omitempty"`   // backend model id that cwl-auto serves
+	TimeoutS int    `json:"timeout_s,omitempty"` // per-request deadline, default 300
+}
+
+// ProviderAddr is the loopback listener the provider uses.
+func (p Provider) ProviderAddr() string {
+	if ValidLoopbackAddr(p.Addr) {
+		return p.Addr
+	}
+	return "127.0.0.1:8766"
 }
 
 // Connection is one saved tunnel saved by name, so the operator never retypes
@@ -139,11 +157,15 @@ func migrateLegacy(p Paths) (Settings, error) {
 	return st, nil
 }
 
-// upgrade lifts an older schema in place. Version 1 had no connections.
+// upgrade lifts an older schema in place. Version 1 had no connections;
+// version 2 had no local model provider.
 func upgrade(st Settings) Settings {
 	switch {
 	case st.Version < 2:
 		st.Connections = nil
+		fallthrough
+	case st.Version < 3:
+		st.Provider = Provider{}
 	}
 	st.Version = SettingsVersion
 	return st
@@ -152,6 +174,13 @@ func upgrade(st Settings) Settings {
 // normalize fills defaults and drops entries that could escape their meaning:
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
+	st.Provider.Addr = st.Provider.ProviderAddr()
+	if st.Provider.Backend != "lmstudio" && st.Provider.Backend != "ollama" {
+		st.Provider.Backend = ""
+	}
+	if st.Provider.TimeoutS < 5 || st.Provider.TimeoutS > 3600 {
+		st.Provider.TimeoutS = 300
+	}
 	if !ValidLoopbackAddr(st.Dashboard.Addr) {
 		st.Dashboard.Addr = DefaultDashboardAddr
 	}

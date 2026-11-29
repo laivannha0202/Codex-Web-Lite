@@ -153,6 +153,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/settings", s.api(s.settings))
 	mux.HandleFunc("/api/settings/save", s.mutate(s.saveSettings))
 	mux.HandleFunc("/api/diagnostics", s.api(s.diagnostics))
+	mux.HandleFunc("/api/provider", s.api(s.providerState))
+	mux.HandleFunc("/api/provider/save", s.mutate(s.saveProvider))
+	mux.HandleFunc("/api/provider/start", s.mutate(s.providerStart))
+	mux.HandleFunc("/api/provider/stop", s.mutate(s.providerStop))
+	mux.HandleFunc("/api/provider/test", s.mutate(s.providerTest))
+	mux.HandleFunc("/api/provider/catalog", s.mutate(s.catalogRefresh))
+	mux.HandleFunc("/api/provider/token", s.mutate(s.tokenRotate))
+	mux.HandleFunc("/api/codex", s.api(s.codexInfo))
+	mux.HandleFunc("/api/codex/install", s.mutate(s.codexInstall))
+	mux.HandleFunc("/api/codex/remove", s.mutate(s.codexRemove))
+	mux.HandleFunc("/api/codex/launch", s.mutate(s.codexLaunch))
 	return s.guard(mux)
 }
 

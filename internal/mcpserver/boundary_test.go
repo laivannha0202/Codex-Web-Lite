@@ -70,3 +70,23 @@ func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestToolServerCannotReachTheModelProvider keeps the two halves apart: the
+// package that answers ChatGPT's tool calls has no import path to the provider,
+// so no tunneled call can turn into an inference request.
+func TestToolServerCannotReachTheModelProvider(t *testing.T) {
+	root := filepath.Join("..", "..")
+	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	for _, pkg := range []string{"./internal/mcpserver", "./internal/workspace", "./internal/tunnel", "./internal/proc"} {
+		cmd := exec.Command(goBin, "list", "-deps", pkg)
+		cmd.Dir = root
+		cmd.Env = proc.ChildEnv()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Skipf("go list unavailable: %v", err)
+		}
+		if strings.Contains(string(out), "codex-web-lite/internal/localapi") {
+			t.Errorf("%s reaches internal/localapi: the tool server must not hold the inference path", pkg)
+		}
+	}
+}

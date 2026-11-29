@@ -1,0 +1,113 @@
+package localapi
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/secret"
+	"github.com/laivannha0202/codex-web-lite/internal/security"
+)
+
+// tokenName is the keystore entry holding the provider's own bearer. It is not
+// the tunnel runtime key, not a ChatGPT or Codex credential, and never leaves
+// this machine: Codex reads it from its own environment at launch.
+const tokenName = "provider-token"
+
+// LoadOrCreateToken returns this install's provider bearer, generating one on
+// first use. The value lives in the OS keystore (DPAPI on Windows).
+func LoadOrCreateToken(store *secret.Store) (string, error) {
+	if tok, err := store.Get(tokenName); err == nil && len(tok) >= 32 {
+		return tok, nil
+	} else if err != nil && !errors.Is(err, secret.ErrNotFound) {
+		return "", err
+	}
+	tok := randomID() + randomID() + randomID() // 36 hex chars
+	if err := store.Set(tokenName, tok); err != nil {
+		return "", fmt.Errorf("localapi: store provider token: %w", err)
+	}
+	return tok, nil
+}
+
+// RotateToken replaces the provider bearer, which invalidates every launch
+// command printed earlier. Codex must be restarted with the new value.
+func RotateToken(store *secret.Store) (string, error) {
+	if err := store.Delete(tokenName); err != nil {
+		return "", err
+	}
+	return LoadOrCreateToken(store)
+}
+
+// CatalogPath is where the generated Codex model catalog is kept.
+func CatalogPath(paths config.Paths) string { return filepath.Join(paths.Root, "codex-catalog.json") }
+
+// WriteCatalog renders and stores the catalog for these entries.
+func WriteCatalog(paths config.Paths, template string, cat Catalog) error {
+	b, err := CatalogJSON(template, cat.Entries, cat.Context)
+	if err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(CatalogPath(paths), b)
+}
+
+// LoopbackOK reports whether addr is a usable loopback listen address.
+func LoopbackOK(addr string) bool { return config.ValidLoopbackAddr(addr) }
+
+// Listen binds the provider listener and refuses anything but loopback, so the
+// endpoint can never be reached from another machine or through the tunnel.
+func Listen(addr string) (net.Listener, error) {
+	if !LoopbackOK(addr) {
+		return nil, fmt.Errorf("localapi: %q must be a loopback address such as %s", addr, DefaultAddr)
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return nil, fmt.Errorf("localapi: %q is not loopback", addr)
+		}
+	}
+	return net.Listen("tcp", addr)
+}
+
+// ProviderTOML is the profile file Codex layers with `-p cwl`. It names this
+// provider, pins the catalog, and sets exactly one credential reference: the
+// environment variable Codex reads. No auth.json is touched and no binary is
+// patched.
+func ProviderTOML(baseURL, catalog string) string {
+	return strings.Join([]string{
+		`# Written by cwl (Codex Web Lite). Remove with: cwl codex remove`,
+		`model_provider = "cwl"`,
+		`model = "cwl-auto"`,
+		`model_catalog_json = ` + tomlString(catalog),
+		`approval_policy = "on-request"`,
+		`sandbox_mode = "workspace-write"`,
+		``,
+		`[model_providers.cwl]`,
+		`name = "Codex Web Lite"`,
+		`base_url = ` + tomlString(baseURL),
+		`env_key = "CWL_LOCAL_TOKEN"`,
+		`wire_api = "responses"`,
+		`requires_openai_auth = false`,
+		`supports_websockets = false`,
+		``,
+	}, "\n")
+}
+
+// tomlString quotes a value so a Windows path with backslashes survives.
+func tomlString(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// Redact is the one redaction helper this package uses, so a backend error that
+// echoes a key cannot reach a log.
+func Redact(s string) string { return security.Redact(s) }
+
+// FileExists reports a regular readable file.
+func FileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}

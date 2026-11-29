@@ -257,3 +257,55 @@ func TestNewRefusesPublicAddr(t *testing.T) {
 		t.Fatalf("loopback refused: %v", err)
 	}
 }
+
+// TestProviderEndpointsNeverLeakTheBearer: the page needs the endpoint, the
+// catalog and the profile text, but the bearer itself belongs only to the
+// keystore and Codex's environment.
+func TestProviderEndpointsNeverLeakTheBearer(t *testing.T) {
+	s, m, _ := newTestServer(t)
+	c := login(t, s)
+
+	rec := do(s, http.MethodGet, "/api/provider", "", c, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/provider = %d: %s", rec.Code, rec.Body)
+	}
+	var st struct {
+		Provider struct {
+			BaseURL  string `json:"base_url"`
+			TokenSet bool   `json:"token_set"`
+			Catalog  struct {
+				Err string `json:"err"`
+			} `json:"catalog"`
+		} `json:"provider"`
+		Profile string `json:"profile"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Provider.BaseURL != "http://127.0.0.1:8766/v1" {
+		t.Errorf("base_url = %q", st.Provider.BaseURL)
+	}
+	if !strings.Contains(st.Profile, `env_key = "CWL_LOCAL_TOKEN"`) || !strings.Contains(st.Profile, `requires_openai_auth = false`) {
+		t.Errorf("profile = %s", st.Profile)
+	}
+	tok, err := m.ProviderToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok == "" || strings.Contains(rec.Body.String(), tok) {
+		t.Fatalf("the bearer leaked into the provider page response")
+	}
+
+	// A non-loopback address is refused outright.
+	rec = mutate(s, c, "/api/provider/save", `{"addr":"0.0.0.0:8766"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("public addr accepted: %d %s", rec.Code, rec.Body)
+	}
+	rec = mutate(s, c, "/api/provider/save", `{"addr":"127.0.0.1:8766","backend":"ollama","default":"m","timeout_s":60}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save = %d %s", rec.Code, rec.Body)
+	}
+	if got := m.SettingsQuiet().Provider; got.Backend != "ollama" || got.Default != "m" || got.TimeoutS != 60 {
+		t.Errorf("saved provider = %+v", got)
+	}
+}

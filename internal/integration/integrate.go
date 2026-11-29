@@ -1,0 +1,169 @@
+// Package codex installs and removes the Codex-side half of Codex Web Lite:
+// one profile file inside the operator's CODEX_HOME, one generated model
+// catalog, and nothing else. It never edits config.toml, never reads auth.json,
+// never patches a binary, and never rewrites unrelated profiles — removal puts
+// the tree back exactly as it was.
+package integration
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/localapi"
+)
+
+// ProfileName is the file Codex layers when started as `codex -p cwl`.
+const ProfileName = "cwl"
+
+// EnvBin lets the operator name a Codex executable the PATH does not carry.
+const EnvBin = "CWL_CODEX_BIN"
+
+// Info is what detection found.
+type Info struct {
+	Bin     string `json:"bin,omitempty"`
+	Version string `json:"version,omitempty"`
+	Home    string `json:"home"`
+	Profile string `json:"profile"`
+	// Installed reports the profile file's presence.
+	Installed bool   `json:"installed"`
+	Err       string `json:"error,omitempty"`
+}
+
+// Discover locates Codex: env override, then PATH, then the Windows app
+// package installation. Absence is reported, never guessed past.
+func Discover(home string) Info {
+	info := Info{Home: home}
+	if bin := strings.TrimSpace(os.Getenv(EnvBin)); bin != "" {
+		info.Bin = bin
+	} else if p, err := exec.LookPath("codex"); err == nil {
+		info.Bin = p
+	} else if p := windowsApp(); p != "" {
+		info.Bin = p
+	}
+	info.Profile = ProfilePath(home)
+	if _, err := os.Stat(info.Profile); err == nil {
+		info.Installed = true
+	}
+	if info.Bin == "" {
+		info.Err = "codex is not on PATH and no app package was found; install Codex CLI or set " + EnvBin
+		return info
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, info.Bin, "--version").Output()
+	if err != nil {
+		info.Err = "codex --version failed: " + oneLine(err)
+		return info
+	}
+	info.Version = strings.TrimSpace(string(out))
+	return info
+}
+
+// versionRe reads the CLI banner, e.g. "codex-cli 0.171.0".
+var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?`)
+
+// Semver extracts the numeric version from a banner, or "".
+func Semver(banner string) string { return versionRe.FindString(banner) }
+
+// ProfilePath is the profile file Codex layers with `-p cwl`.
+func ProfilePath(home string) string { return filepath.Join(home, ProfileName+".config.toml") }
+
+// Install writes the profile and catalog for this provider and returns the
+// paths. base is the provider root (e.g. http://127.0.0.1:8766/v1).
+func Install(home, base, catalogPath string) (Info, error) {
+	if home == "" {
+		return Info{}, errors.New("codex: CODEX_HOME is not known")
+	}
+	if !localapi.FileExists(catalogPath) {
+		return Info{}, fmt.Errorf("codex: model catalog %s is missing; refresh the model catalog first", catalogPath)
+	}
+	if _, err := os.Stat(home); err != nil {
+		return Info{}, fmt.Errorf("codex: CODEX_HOME %s does not exist: %w", home, err)
+	}
+	body := localapi.ProviderTOML(base, catalogPath)
+	if err := writeAtomic(ProfilePath(home), []byte(body)); err != nil {
+		return Info{}, err
+	}
+	return Discover(home), nil
+}
+
+// Remove deletes only the profile this package wrote. A file that does not
+// carry the cwl header is left alone and reported, because it is not ours.
+func Remove(home string) (Info, error) {
+	p := ProfilePath(home)
+	if b, err := os.ReadFile(p); err == nil && !bytes.Contains(b, []byte("Written by cwl")) {
+		return Info{Home: home, Profile: p}, fmt.Errorf("codex: %s was not written by cwl; leaving it untouched", p)
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Info{Home: home, Profile: p}, err
+	}
+	return Discover(home), nil
+}
+
+// writeAtomic replaces one file inside an existing directory.
+func writeAtomic(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
+	if err != nil {
+		return fmt.Errorf("codex: create temp beside %s: %w", path, err)
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+// windowsApp finds the Codex app package's bundled CLI.
+func windowsApp() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	root := os.Getenv("ProgramFiles")
+	if root == "" {
+		return ""
+	}
+	pkgs, err := filepath.Glob(filepath.Join(root, "WindowsApps", "OpenAI.Codex_*"))
+	if err != nil {
+		return ""
+	}
+	for _, p := range pkgs {
+		bin := filepath.Join(p, "app", "resources", "codex.exe")
+		if localapi.FileExists(bin) {
+			return bin
+		}
+	}
+	return ""
+}
+
+// Home resolves the Codex home: CODEX_HOME when set, otherwise ~/.codex.
+func Home() string {
+	if h := strings.TrimSpace(os.Getenv("CODEX_HOME")); h != "" {
+		return h
+	}
+	u, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(u, ".codex")
+}
+
+func oneLine(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(err.Error()), " ")
+}

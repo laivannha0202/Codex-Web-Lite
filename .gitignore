@@ -42,3 +42,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Playwright CLI scratch (local UI review)
+/.playwright-cli/
