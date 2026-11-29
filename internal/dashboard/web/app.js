@@ -486,15 +486,22 @@ function providerErr(e) {
   box.classList.toggle('hidden', !msg);
 }
 
+let lastProvider = null;
+
 function renderProvider(r) {
   const p = r.provider;
+  lastProvider = p;
   const label = { stopped: 'đã dừng', running: 'sẵn sàng', failed: 'lỗi' }[p.state] || p.state;
   $('#pv-url').textContent = p.base_url || '—';
   $('#pv-state').textContent = label;
   $('#pv-count').textContent = String((p.catalog.entries || []).length) + ' (handoff)';
   $('#pv-harness').textContent = p.harness ? (p.harness_running ? 'bật, tool server chạy' : 'bật, chưa cấp capability') : 'tắt';
-  $('#pv-ws').textContent = p.workspace || '—';
-  $('#pv-token').textContent = p.token_set ? 'đã lưu (keystore)' : 'chưa có';
+  $('#pv-policy').textContent = { 'read-only': 'chỉ đọc', manual: 'hỏi từng lần', autonomous: 'tự chạy trong trusted root' }[p.policy] || 'chưa đặt';
+  $('#pv-token').textContent = p.token_set ? (p.control_token_set ? 'đã lưu, hai khoá riêng' : 'mới có khoá model') : 'chưa có';
+  $('#pv-live').textContent = p.live ? 'từ tiến trình đang chạy' : (p.running ? 'tại đây' : '—');
+  renderRoots(p.roots || []);
+  const pol = document.querySelector(`#f-policy input[value="${p.policy || 'read-only'}"]`);
+  if (pol) pol.checked = true;
   $('#cx-bin').textContent = p.codex.bin || 'không tìm thấy';
   $('#cx-ver').textContent = p.codex.version || '—';
   $('#cx-state').textContent = p.codex.installed ? 'đã cài' : 'chưa cài';
@@ -566,10 +573,50 @@ $('#f-provider').addEventListener('submit', async ev => {
       harness: f.get('harness') === 'on',
       harness_write: f.get('harness_write') === 'on',
       harness_exec: f.get('harness_exec') === 'on',
+      // Roots and policy have their own controls; keep what is saved so a save
+      // here cannot silently drop them.
+      roots: (lastProvider && lastProvider.roots) || [],
+      policy: (lastProvider && lastProvider.policy) || 'read-only',
     });
     await loadProvider();
     providerErr(null);
   } catch (e) { providerErr(e); }
+});
+
+function renderRoots(roots) {
+  const tb = $('#t-roots tbody');
+  tb.replaceChildren();
+  if (!roots.length) {
+    tb.append(el('tr', {}, el('td', { colspan: '2' }, 'chưa có root — harness sẽ không cấp tool nào')));
+    return;
+  }
+  for (const r of roots) {
+    const del = el('button', {}, 'Bỏ');
+    del.addEventListener('click', async () => {
+      try { await api('/api/roots/remove', { path: r }); await loadProvider(); }
+      catch (e) { providerErr(e); }
+    });
+    tb.append(el('tr', {}, el('td', { class: 'mono' }, r), el('td', {}, del)));
+  }
+}
+
+$('#root-add').addEventListener('click', async () => {
+  const p = $('#root-path').value.trim();
+  if (!p) return;
+  try { await api('/api/roots/add', { path: p }); $('#root-path').value = ''; await loadProvider(); }
+  catch (e) { providerErr(e); }
+});
+$('#root-pick').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/workspaces/pick', {});
+    if (r.path) $('#root-path').value = r.path;
+  } catch (e) { providerErr(e); }
+});
+$('#f-policy').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { await api('/api/policy', { policy: String(f.get('policy') || 'read-only') }); await loadProvider(); }
+  catch (e) { providerErr(e); }
 });
 
 // ---- codex integration ----------------------------------------------------

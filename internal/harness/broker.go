@@ -52,8 +52,13 @@ type Options struct {
 	Root       string // absolute workspace root; every tool resolves inside it
 	AllowWrite bool
 	AllowExec  bool
-	Version    string
-	Log        func(string)
+	Roots      []string // every directory the operator trusts; empty means Root
+	// Trusted is the operator's saved policy: side effects allowed by the write
+	// and exec flags run without a per-call question. It is read from settings,
+	// never from a tool argument.
+	Trusted bool
+	Version string
+	Log     func(string)
 }
 
 // Grant and Tool re-export the provider-side wire types, so one definition
@@ -108,10 +113,24 @@ func (b *Broker) logf(format string, args ...any) {
 }
 
 // Acquire opens the tool session and mints a capability for one Codex task.
-func (b *Broker) Acquire(ctx context.Context, task string) (*Grant, error) {
+// session names the Codex conversation; the second call for it reuses the single
+// cached tool session, so one provider serves many workspaces without
+// re-opening the server per turn.
+func (b *Broker) Acquire(ctx context.Context, session string) (*Grant, error) {
+	return b.AcquireIn(ctx, session, "")
+}
+
+// AcquireIn mints a capability for one Codex task in one directory. An empty
+// dir means the operator's single trusted root. A dir outside the trusted roots
+// is refused here, before any tool session exists.
+func (b *Broker) AcquireIn(ctx context.Context, session, dir string) (*Grant, error) {
+	root, err := b.resolveRoot(dir)
+	if err != nil {
+		return nil, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if err := b.ensureLocked(ctx); err != nil {
+	if err := b.ensureLocked(ctx, root); err != nil {
 		return nil, err
 	}
 	tools, err := b.listLocked(ctx)
@@ -122,14 +141,14 @@ func (b *Broker) Acquire(ctx context.Context, task string) (*Grant, error) {
 	cap := randomCap()
 	g := &grant{
 		view: Grant{
-			Capability: cap, Task: task, Workspace: b.opt.Root,
+			Capability: cap, Task: session, Workspace: b.opt.Root,
 			Write: b.opt.AllowWrite, Exec: b.opt.AllowExec,
 			Tools: tools, ExpiresAt: time.Now().Add(TTL),
 		},
 		expires: time.Now().Add(TTL),
 	}
 	b.grants[cap] = g
-	b.logf("harness: capability for task %q minted (%d tools, write %v, exec %v)", task, len(tools), b.opt.AllowWrite, b.opt.AllowExec)
+	b.logf("harness: capability for session %q minted (%d tools, write %v, exec %v)", session, len(tools), b.opt.AllowWrite, b.opt.AllowExec)
 	return &g.view, nil
 }
 
@@ -264,17 +283,30 @@ func (b *Broker) Close() {
 	b.dropLocked()
 }
 
-func (b *Broker) ensureLocked(ctx context.Context) error {
-	if b.sess != nil {
+func (b *Broker) ensureLocked(ctx context.Context, root string) error {
+	if b.sess != nil && b.ws != nil && b.ws.Root == root {
 		return nil
 	}
-	w, err := workspace.Open(b.opt.Root, workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec})
+	if b.sess != nil {
+		b.dropLocked()
+	}
+	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec}
+	if b.opt.Trusted {
+		// One gate, not two: the operator's policy already authorized this root,
+		// so the workspace layer must not also wait for a human that is not
+		// there. A nil approver is the documented unattended behaviour.
+		pol.Approve = nil
+	}
+	w, err := workspace.Open(root, pol)
 	if err != nil {
 		return err
 	}
 	b.gate = approval.NewSilent()
 	b.ws = w
-	srv := mcpserver.New(w, b.opt.Version, b.gate)
+	// The operator's standing authorization: this root is trusted and the write
+	// and exec flags were their own consent, so a side effect inside it runs
+	// without a second question. Nothing here widens the OS sandbox.
+	srv := mcpserver.NewTrusted(w, b.opt.Version, b.gate, b.opt.Trusted)
 	t1, t2 := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, t1, nil)
 	if err != nil {
@@ -287,8 +319,63 @@ func (b *Broker) ensureLocked(ctx context.Context) error {
 		return fmt.Errorf("harness: connect to the tool server: %w", err)
 	}
 	b.sess = sess
-	b.logf("harness: native tool server ready for %s (write %v, exec %v)", b.opt.Root, b.opt.AllowWrite, b.opt.AllowExec)
+	b.opt.Root = root
+	b.logf("harness: native tool server ready for %s (write %v, exec %v)", root, b.opt.AllowWrite, b.opt.AllowExec)
 	return nil
+}
+
+// resolveRoot maps a turn directory to the one root its tool session serves: the
+// trusted root itself, a directory inside it, or one of the operator's other
+// trusted roots. Anything else is refused with the roots named, never silently
+// widened.
+func (b *Broker) resolveRoot(dir string) (string, error) {
+	roots := b.opt.Roots
+	if len(roots) == 0 && b.opt.Root != "" {
+		roots = []string{b.opt.Root}
+	}
+	if dir == "" {
+		if len(roots) == 1 {
+			return roots[0], nil
+		}
+		if len(roots) == 0 {
+			return "", errors.New("harness: no trusted root is configured; add one on the dashboard's Trusted roots page")
+		}
+		return "", fmt.Errorf("harness: this session reported no directory and %d trusted roots exist: %s", len(roots), strings.Join(roots, ", "))
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("harness: %q: %w", dir, err)
+	}
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("harness: %q does not resolve: %w", dir, err)
+	}
+	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("harness: %q is not a directory on this machine", abs)
+	}
+	for _, r := range roots {
+		r, err := filepath.EvalSymlinks(r)
+		if err != nil {
+			continue
+		}
+		if contains(r, abs) {
+			return abs, nil
+		}
+	}
+	return "", fmt.Errorf("harness: %q is outside every trusted root (%s); add it on the dashboard's Trusted roots page", abs, strings.Join(roots, ", "))
+}
+
+// contains reports whether p is root or lies under it. Windows paths compare
+// case-insensitively, as the filesystem does.
+func contains(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".."
 }
 
 func (b *Broker) listLocked(ctx context.Context) ([]Tool, error) {

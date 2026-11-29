@@ -35,6 +35,12 @@ type sideEffect struct {
 // The model cannot assert approval: its arguments are bound into the request
 // identity, so an answered request cannot be replayed for other content.
 func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideEffect) (*mcp.CallToolResult, bool) {
+	// A trusted workspace runs its policy without asking: the operator already
+	// authorized this root and these flags. The workspace layer applies the same
+	// policy, so nothing here widens what a tool may touch.
+	if b.trusted {
+		return nil, true
+	}
 	if !elicitable(req) {
 		return awaitLocal(b, e, ctx)
 	}

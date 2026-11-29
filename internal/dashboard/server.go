@@ -166,6 +166,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/codex/install", s.mutate(s.codexInstall))
 	mux.HandleFunc("/api/codex/remove", s.mutate(s.codexRemove))
 	mux.HandleFunc("/api/codex/launch", s.mutate(s.codexLaunch))
+	mux.HandleFunc("/api/roots/add", s.mutate(s.rootsAdd))
+	mux.HandleFunc("/api/roots/remove", s.mutate(s.rootsRemove))
+	mux.HandleFunc("/api/policy", s.mutate(s.policySave))
 	return s.guard(mux)
 }
 

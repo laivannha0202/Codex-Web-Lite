@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -60,6 +61,12 @@ type ProviderState struct {
 	Harness     bool             `json:"harness"`
 	HarnessUp   bool             `json:"harness_running"`
 	Workspace   string           `json:"workspace,omitempty"`
+	Policy      string           `json:"policy"`
+	Roots       []string         `json:"roots,omitempty"`
+	Control     bool             `json:"control_token_set"`
+	// Live echoes the running process's own report. When it is present the page
+	// shows that, because a local struct cannot know what another process does.
+	Live *localapi.StatusReport `json:"live,omitempty"`
 }
 
 // Provider reports the provider's live state.
@@ -71,25 +78,69 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 	}
 	st.BaseURL = "http://" + st.Addr + "/v1"
 	st.TokenSet = m.secrets.Has("provider-token")
+	st.Control = m.secrets.Has("control-token")
+	st.Policy = cfg.Policy
+	st.Roots = m.harnessRoots()
 	m.mu.Lock()
 	r := m.provider
 	prov := m.prov
 	m.mu.Unlock()
 	if r == nil && probeProvider(ctx, st.Addr) {
 		// Another cwl process owns this endpoint (the CLI asking about a
-		// dashboard-run provider). Say so instead of claiming it is stopped.
+		// dashboard-run provider). Say so instead of claiming it is stopped,
+		// then read that process's own report so both agree.
 		st.Running, st.State = true, Running
+		if live := m.liveStatus(ctx, st.Addr); live != nil {
+			st.Live = live
+			st.HarnessUp = live.Harness
+			st.Workspace = strings.Join(live.Roots, "; ")
+			st.Policy = live.Policy
+			st.Roots = live.Roots
+			if len(live.Tasks) > 0 {
+				st.Tasks = live.Tasks
+			}
+		}
 	}
 	if r != nil {
 		st.Running, st.State, st.Error = true, Running, r.errString()
 		st.HarnessUp = r.harness != nil
-		st.Workspace = m.harnessRoot()
+		st.Workspace = strings.Join(m.harnessRoots(), "; ")
 	}
 	st.Catalog = prov.Catalog(ctx)
 	if prov != nil {
 		st.Tasks = prov.Board().Tasks()
 	}
 	return st
+}
+
+// liveStatus asks a running provider for its own report with the control
+// bearer. A nil result means the process did not answer, and the caller keeps
+// its local view.
+func (m *Manager) liveStatus(ctx context.Context, addr string) *localapi.StatusReport {
+	tok, err := m.ControlToken()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/status", nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil
+	}
+	var out localapi.StatusReport
+	if json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out) != nil {
+		return nil
+	}
+	return &out
 }
 
 // probeProvider reports whether some process answers the provider port with a
@@ -116,8 +167,13 @@ func (r *providerRun) errString() string {
 	return r.err.Error()
 }
 
-// ProviderToken returns the provider bearer, creating it on first use.
+// ProviderToken returns the model bearer Codex holds, creating it on first use.
 func (m *Manager) ProviderToken() (string, error) { return localapi.LoadOrCreateToken(m.secrets) }
+
+// ControlToken returns the operator bearer, which never reaches Codex.
+func (m *Manager) ControlToken() (string, error) {
+	return localapi.LoadOrCreateControlToken(m.secrets)
+}
 
 // RotateProviderToken replaces the bearer; every printed launch command and
 // running Codex session must then be restarted.
@@ -181,14 +237,21 @@ func (m *Manager) instructionsTemplate() string {
 	return cat.Models[0].ModelMessages.Template
 }
 
-// harnessRoot is the workspace the broker is bound to: the first saved
-// workspace, which is what the operator picked for Codex.
-func (m *Manager) harnessRoot() string {
+// harnessRoots is every directory the operator trusts, normalized. An install
+// upgraded from a single-workspace build keeps its saved workspaces as roots;
+// an operator configuring the policy later adds more. No root means the broker
+// serves no tools, which is the safe default.
+func (m *Manager) harnessRoots() []string {
 	st := m.SettingsQuiet()
-	if len(st.Workspaces) > 0 {
-		return st.Workspaces[0].Path
+	roots := st.Provider.Roots
+	if len(roots) == 0 {
+		for _, w := range st.Workspaces {
+			if w.Path != "" {
+				roots = append(roots, w.Path)
+			}
+		}
 	}
-	return ""
+	return roots
 }
 
 // StartProvider launches the loopback provider with its own bearer.
@@ -210,13 +273,19 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	control, err := m.ControlToken()
+	if err != nil {
+		cancel()
+		return err
+	}
 	r := &providerRun{cancel: cancel, done: make(chan struct{}), addr: addr, token: tok}
 	if cfg.Harness {
-		root := m.harnessRoot()
-		if root == "" {
-			m.logf("harness: no workspace is saved; the broker stays off")
+		roots := m.harnessRoots()
+		if len(roots) == 0 {
+			m.logf("harness: no trusted root is configured; the broker serves no tools")
 		} else if broker, err := harness.New(harness.Options{
-			Root: root, AllowWrite: cfg.HarnessWrite, AllowExec: cfg.HarnessExec,
+			Roots: roots, AllowWrite: cfg.HarnessWrite, AllowExec: cfg.HarnessExec,
+			Trusted: cfg.Policy == config.PolicyAutonomous,
 			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) },
 		}); err != nil {
 			cancel()
@@ -227,10 +296,16 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	m.provider = r
-	prov := &localapi.Provider{Token: tok}
+	prov := &localapi.Provider{Token: tok, ControlToken: control, CreatedAt: time.Now()}
 	prov.Log = func(s string) { m.logf("provider: %s", localapi.Redact(s)) }
 	prov.Settings = func() localapi.Settings {
-		return localapi.Settings{Timeout: time.Duration(m.SettingsQuiet().Provider.TimeoutS) * time.Second}
+		st := m.SettingsQuiet()
+		return localapi.Settings{
+			Timeout: time.Duration(st.Provider.TimeoutS) * time.Second,
+			Policy:  st.Provider.Policy, Roots: m.harnessRoots(),
+			Write: st.Provider.HarnessWrite, Exec: st.Provider.HarnessExec,
+			Harness: st.Provider.Harness,
+		}
 	}
 	if r.harness != nil {
 		prov.Harness = r.harness

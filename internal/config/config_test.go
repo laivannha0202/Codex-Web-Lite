@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,11 +152,16 @@ func TestOlderSettingsIsMigrated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"version": 3`) {
+	if !strings.Contains(string(b), fmt.Sprintf(`"version": %d`, config.SettingsVersion)) {
 		t.Fatalf("migration not persisted: %s", b)
 	}
 	if st.Provider.ProviderAddr() != config.DefaultProvider || st.Provider.TimeoutS != 900 {
 		t.Fatalf("provider defaults not applied: %+v", st.Provider)
+	}
+	// An upgraded install must keep asking for every side effect: the new policy
+	// field defaults to manual, never to autonomous.
+	if st.Provider.Policy != config.PolicyManual {
+		t.Fatalf("upgrade chose policy %q, want %q", st.Provider.Policy, config.PolicyManual)
 	}
 }
 

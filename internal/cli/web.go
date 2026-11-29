@@ -25,6 +25,7 @@ import (
 
 const usageWeb = `cwl web — hand Codex turns to your own ChatGPT Web conversation
 
+cwl web status                   the running provider's own report
 cwl web tasks                    list turns waiting for an answer, oldest first
 cwl web claim <id>               print the paste-ready prompt for one turn
 cwl web push <id> --text "..."   hand the conversation's answer back
@@ -39,8 +40,40 @@ cwl web harness pending <capability>       side effects waiting for your answer
 cwl web harness allow|deny <capability> <approval-id>
 cwl web harness release <capability>
 
-Environment: CWL_PROVIDER_TOKEN overrides the keystore bearer.
+Every command uses the operator bearer from the OS keystore. The model bearer
+Codex holds cannot reach these routes, and no key is ever read from a URL.
 `
+
+// webStatus prints the provider's own report: the same bytes the dashboard
+// reads, so the two can never describe different states.
+func webStatus(ctx context.Context, c *webClient, env Env) int {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, code, err := c.do(ctx, http.MethodGet, "/status", nil)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cwl web: %s\n", oneLine(err))
+		return 1
+	}
+	if code != http.StatusOK {
+		fmt.Fprintf(env.Stderr, "cwl web: HTTP %d %s\n", code, string(raw))
+		return 1
+	}
+	var st localapi.StatusReport
+	if err := json.Unmarshal(raw, &st); err != nil {
+		fmt.Fprintf(env.Stderr, "cwl web: %s\n", oneLine(err))
+		return 1
+	}
+	fmt.Fprintf(env.Stdout, "provider  %s  up %ds\n", st.Addr, st.UptimeS)
+	fmt.Fprintf(env.Stdout, "harness   %s\n", onOff(st.Harness))
+	fmt.Fprintf(env.Stdout, "policy    %s\n", valueOr(st.Policy, "not set"))
+	fmt.Fprintf(env.Stdout, "write     %s\nexec      %s\n", onOff(st.Write), onOff(st.Exec))
+	for _, r := range st.Roots {
+		fmt.Fprintf(env.Stdout, "root      %s\n", r)
+	}
+	fmt.Fprintf(env.Stdout, "tasks     %d\n", len(st.Tasks))
+	fmt.Fprintf(env.Stdout, "inference %s\n", st.Inference)
+	return 0
+}
 
 // webClient is the control-plane client.
 type webClient struct {
@@ -62,6 +95,8 @@ func runWeb(ctx context.Context, env Env, args []string) int {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch args[0] {
+	case "status":
+		return webStatus(ctx, c, env)
 	case "tasks":
 		return webTasks(ctx, env, c)
 	case "claim":
@@ -98,12 +133,11 @@ func newWebClient() (*webClient, error) {
 		return nil, err
 	}
 	defer mgr.Close()
-	tok := strings.TrimSpace(os.Getenv("CWL_PROVIDER_TOKEN"))
-	if tok == "" {
-		tok, err = mgr.ProviderToken()
-		if err != nil {
-			return nil, err
-		}
+	// The control bearer, not the model bearer: cwl web reads prompts and writes
+	// answers, which the half Codex holds must never be able to do.
+	tok, err := mgr.ControlToken()
+	if err != nil {
+		return nil, err
 	}
 	return &webClient{
 		base:  "http://" + mgr.ProviderAddr(),

@@ -58,10 +58,17 @@ var prompts = []promptSpec{
 // is required whenever write or exec is enabled: without it, a side effect that
 // its client cannot confirm is refused rather than run unattended.
 func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mcp.Server {
+	return NewTrusted(w, version, approvals, false)
+}
+
+// NewTrusted is New with the operator's standing authorization: a trusted
+// workspace runs writes and commands allowed by its policy without asking per
+// call. The caller sets it only from saved operator consent.
+func NewTrusted(w *workspace.Workspace, version string, approvals *approval.Engine, trusted bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
-		Instructions: instructions(w, approvals != nil),
+		Instructions: instructionsPolicy(w, approvals != nil, trusted),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals}
+	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trusted: trusted}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
@@ -69,6 +76,12 @@ func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mc
 }
 
 func instructions(w *workspace.Workspace, localApproval bool) string {
+	return instructionsPolicy(w, localApproval, false)
+}
+
+// instructionsPolicy states the actual policy the session runs under, so the
+// model knows whether a side effect will run or must be asked for.
+func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) string {
 	policy := "read-only"
 	if w.Policy.Write {
 		policy = "write enabled"
@@ -76,8 +89,13 @@ func instructions(w *workspace.Workspace, localApproval bool) string {
 	if w.Policy.Exec {
 		policy += ", command execution enabled"
 	}
+	if trusted {
+		policy += "; this is the user's trusted workspace, so allowed writes and commands run without a per-call question"
+	}
 	if w.Policy.Write || w.Policy.Exec {
-		policy += "; every write and command needs the user's approval first"
+		if !trusted {
+			policy += "; every write and command needs the user's approval first"
+		}
 		if localApproval {
 			policy += " (if this client cannot ask, the request appears on the cwl terminal and is denied unless a human answers there)"
 		}
@@ -97,6 +115,11 @@ type bindings struct {
 	started   time.Time
 	version   string
 	approvals *approval.Engine
+	// trusted is the operator's standing authorization for side effects inside
+	// the workspace root: the write/exec flags were already consent, so a
+	// trusted session runs without a per-call question. It is only ever set by
+	// the operator's own policy, never by a tool argument.
+	trusted bool
 }
 
 // approvalKey is the input-request id used for a confirmation. A retry carries

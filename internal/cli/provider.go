@@ -71,12 +71,49 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 	defer mgr.Close()
 	switch args[0] {
 	case "install":
-		info, err := mgr.InstallCodex(ctx)
+		global := false
+		for _, a := range args[1:] {
+			if a == "--global" || a == "-g" {
+				global = true
+			}
+		}
+		info, gerr := mgr.InstallCodex(ctx)
 		printCodex(env, info)
+		if gerr != nil {
+			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(gerr))
+			return 1
+		}
+		if !global {
+			fmt.Fprintln(env.Stdout, "profile only; add --global for the cwl-codex launcher on PATH")
+			return 0
+		}
+		g, err := mgr.InstallCodexGlobal(ctx)
 		if err != nil {
 			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
 			return 1
 		}
+		fmt.Fprintf(env.Stdout, "launcher  %s\n", g.Launcher)
+		fmt.Fprintf(env.Stdout, "path      %s\n", onOff(g.PATH))
+		fmt.Fprintln(env.Stdout, "open a new terminal, then run: cwl-codex")
+		return 0
+	case "uninstall":
+		g, err := mgr.UninstallCodexGlobal()
+		if g.Launcher != "" {
+			fmt.Fprintf(env.Stdout, "removed   %s\n", g.Launcher)
+		}
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
+			return 1
+		}
+		fmt.Fprintln(env.Stdout, "profile, launcher, PATH entry and config marker removed")
+		return 0
+	case "restore":
+		p, err := mgr.RestoreCodexConfig()
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
+			return 1
+		}
+		fmt.Fprintf(env.Stdout, "restored  %s\n", p)
 		return 0
 	case "remove":
 		info, err := mgr.RemoveCodex()
@@ -95,15 +132,30 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 		return 0
 	case "launch":
 		dir := "."
-		if len(args) > 1 {
-			dir = args[1]
+		for _, a := range args[1:] {
+			if !strings.HasPrefix(a, "-") {
+				dir = a
+			}
 		}
-		cmd, err := mgr.LaunchCodex(dir)
+		if _, err := mgr.RunCodex(ctx, dir); err != nil {
+			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
+			return 1
+		}
+		return 0
+	case "diagnose":
+		d, err := mgr.DiagnoseCodex(ctx)
+		fmt.Fprintf(env.Stdout, "profile   %s\n", onOff(d.ProfileOK))
+		fmt.Fprintf(env.Stdout, "catalog   %s\n", d.CatalogFile)
+		for _, s := range d.Slugs {
+			fmt.Fprintf(env.Stdout, "model     %s\n", s)
+		}
+		if d.CatalogErr != "" {
+			fmt.Fprintf(env.Stdout, "catalog   %s\n", d.CatalogErr)
+		}
 		if err != nil {
 			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
 			return 1
 		}
-		fmt.Fprintf(env.Stdout, "launched: %s\n", cmd)
 		return 0
 	case "profile":
 		fmt.Fprint(env.Stdout, mgr.ProfileText())
@@ -129,6 +181,12 @@ func providerInfo(ctx context.Context, env Env, args []string, mgr *app.Manager)
 		fmt.Fprintf(env.Stdout, "provider  %s  %s\n", st.BaseURL, onOff(st.Running))
 		fmt.Fprintf(env.Stdout, "codex     %s\n", valueOr(st.Codex.Version, "not found"))
 		fmt.Fprintf(env.Stdout, "harness   %s\n", onOff(st.HarnessUp))
+		// The running process's own report wins over a local struct: that is what
+		// keeps this line and the dashboard from disagreeing.
+		fmt.Fprintf(env.Stdout, "policy    %s\n", valueOr(st.Policy, "not set"))
+		if len(st.Roots) > 0 {
+			fmt.Fprintf(env.Stdout, "roots     %s\n", strings.Join(st.Roots, ", "))
+		}
 		fmt.Fprintf(env.Stdout, "tasks     %d open\n", len(st.Tasks))
 		return 0
 	default:
@@ -181,11 +239,16 @@ func installedWord(ok bool) string {
 
 const usageCodex = `cwl codex — the native Codex integration
 
-cwl codex install          write the cwl profile and model catalog into Codex
-cwl codex remove           delete only the profile cwl wrote
-cwl codex status           show the detected Codex and the profile state
-cwl codex launch [DIR]     start Codex on this provider in DIR
-cwl codex profile          print the exact profile file cwl writes
+cwl codex install [--global]  write the cwl profile and model catalog into Codex;
+                              --global also puts the cwl-codex launcher on PATH
+cwl codex uninstall           remove the launcher, PATH entry and config marker
+cwl codex restore             put back the pre-install config.toml
+cwl codex remove              delete only the profile cwl wrote
+cwl codex status              show the detected Codex and the profile state
+cwl codex diagnose            what Codex's own model picker lists for the profile
+cwl codex launch [DIR]        run the operator's Codex on this provider in DIR
+cwl codex profile             print the exact profile file cwl writes
 
-Nothing here edits Codex's config.toml or auth.json, and no binary is patched.
+Nothing here edits auth.json and no binary is patched. The launcher runs the
+operator's own Codex; plain codex keeps its default model and provider.
 `

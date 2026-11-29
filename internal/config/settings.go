@@ -15,7 +15,7 @@ import (
 // SettingsVersion is the schema this build writes. An older file is migrated
 // on read; a newer one is refused, so a downgrade cannot silently drop fields
 // it does not understand.
-const SettingsVersion = 3
+const SettingsVersion = 4
 
 // Settings is everything the product remembers between runs except secrets.
 // No field here may hold a credential: an API key lives in the OS keystore
@@ -46,7 +46,28 @@ type Provider struct {
 	// tools the broker spawns; each is still reported, never inferred.
 	HarnessWrite bool `json:"harness_write,omitempty"`
 	HarnessExec  bool `json:"harness_exec,omitempty"`
+	// Policy is the execution policy for brokered side effects. "autonomous"
+	// means a write or command inside a trusted root runs on the standing
+	// consent above with no per-call question; "manual" asks for every one;
+	// "read-only" refuses all of them. Anything unrecognised is manual.
+	Policy string `json:"policy,omitempty"`
+	// Roots are the directories the operator trusts. A Codex session whose
+	// directory is not under one of them gets no tools at all.
+	Roots []string `json:"trusted_roots,omitempty"`
+	// Autostart is the operator's consent for a login item that starts the
+	// dashboard and provider; the scheduled task is the consent record.
+	Autostart bool `json:"autostart,omitempty"`
+	// CodexGlobal records an installed global `cwl-codex` launcher, whose
+	// removal needs the operator's consent — never a silent replacement.
+	CodexGlobal bool `json:"codex_global,omitempty"`
 }
+
+// Execution policies.
+const (
+	PolicyReadOnly   = "read-only"
+	PolicyManual     = "manual"
+	PolicyAutonomous = "autonomous"
+)
 
 // DefaultProvider is the shipped provider configuration.
 const DefaultProvider = "127.0.0.1:8766"
@@ -167,7 +188,9 @@ func migrateLegacy(p Paths) (Settings, error) {
 }
 
 // upgrade lifts an older schema in place. Version 1 had no connections;
-// version 2 had no local model provider.
+// version 2 had no local model provider; version 3 had no trusted roots and no
+// execution policy, so an upgraded install keeps its workspaces as roots and
+// keeps asking for every side effect.
 func upgrade(st Settings) Settings {
 	switch {
 	case st.Version < 2:
@@ -175,6 +198,18 @@ func upgrade(st Settings) Settings {
 		fallthrough
 	case st.Version < 3:
 		st.Provider = Provider{}
+	}
+	if st.Version < 4 {
+		if st.Provider.Policy == "" {
+			st.Provider.Policy = PolicyManual
+		}
+		if len(st.Provider.Roots) == 0 {
+			for _, w := range st.Workspaces {
+				if w.Path != "" {
+					st.Provider.Roots = append(st.Provider.Roots, w.Path)
+				}
+			}
+		}
 	}
 	st.Version = SettingsVersion
 	return st
@@ -184,6 +219,20 @@ func upgrade(st Settings) Settings {
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
 	st.Provider.Addr = st.Provider.ProviderAddr()
+	switch st.Provider.Policy {
+	case PolicyAutonomous, PolicyManual:
+	default:
+		st.Provider.Policy = PolicyReadOnly
+	}
+	seen := map[string]bool{}
+	roots := st.Provider.Roots[:0]
+	for _, r := range st.Provider.Roots {
+		if abs, err := filepath.Abs(strings.TrimSpace(r)); err == nil && abs != "" && !seen[abs] {
+			seen[abs] = true
+			roots = append(roots, abs)
+		}
+	}
+	st.Provider.Roots = roots
 	if st.Provider.TimeoutS < 30 || st.Provider.TimeoutS > 3600 {
 		st.Provider.TimeoutS = 900
 	}

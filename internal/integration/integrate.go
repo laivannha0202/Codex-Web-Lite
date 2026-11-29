@@ -48,6 +48,8 @@ func Discover(home string) Info {
 		info.Bin = p
 	} else if p := windowsApp(); p != "" {
 		info.Bin = p
+	} else if p := userLocalCodex(); p != "" {
+		info.Bin = p
 	}
 	info.Profile = ProfilePath(home)
 	if _, err := os.Stat(info.Profile); err == nil {
@@ -144,6 +146,25 @@ func windowsApp() string {
 		bin := filepath.Join(p, "app", "resources", "codex.exe")
 		if localapi.FileExists(bin) {
 			return bin
+		}
+	}
+	return ""
+}
+
+// userLocalCodex finds the per-user Codex install. A shell whose PATH predates
+// that install cannot see `codex`, and the operator should not have to open a
+// new terminal for cwl to find what `codex` already works with.
+func userLocalCodex() string {
+	base := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if base == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		filepath.Join("Programs", "OpenAI", "Codex", "bin", "codex.exe"),
+		filepath.Join("Programs", "OpenAI", "Codex", "codex.exe"),
+	} {
+		if p := filepath.Join(base, rel); localapi.FileExists(p) {
+			return p
 		}
 	}
 	return ""

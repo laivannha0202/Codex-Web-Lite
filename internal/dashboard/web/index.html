@@ -71,8 +71,9 @@
     <div class="card"><div class="k">Trạng thái</div><div class="v" id="pv-state">—</div></div>
     <div class="card"><div class="k">Model</div><div class="v" id="pv-count">0</div></div>
     <div class="card"><div class="k">Full Harness (tool native)</div><div class="v" id="pv-harness">—</div></div>
-    <div class="card"><div class="k">Workspace của broker</div><div class="v mono" id="pv-ws">—</div></div>
+    <div class="card"><div class="k">Quyền thực thi</div><div class="v" id="pv-policy">—</div></div>
     <div class="card"><div class="k">Bearer riêng của cwl</div><div class="v" id="pv-token">—</div></div>
+    <div class="card"><div class="k">Nguồn trạng thái</div><div class="v" id="pv-live">—</div></div>
   </div>
   <p id="pv-error" class="err hidden" role="alert"></p>
   <div class="row">
@@ -88,6 +89,21 @@
     <label class="chk"><input type="checkbox" name="harness_write"> Cho Harness ghi tệp</label>
     <label class="chk"><input type="checkbox" name="harness_exec"> Cho Harness chạy lệnh</label>
     <div class="row"><button class="primary">Lưu</button></div>
+  </form>
+  <h3>Trusted roots</h3>
+  <p class="hint">Codex mở thư mục nào trong danh sách này thì ChatGPT Web mới được dùng tool ở đó. Thư mục khác bị từ chối ngay, không hỏi. Không thêm cả ổ đĩa.</p>
+  <table id="t-roots"><thead><tr><th>Thư mục</th><th></th></tr></thead><tbody></tbody></table>
+  <div class="row">
+    <input id="root-path" placeholder="D:\Code\project" spellcheck="false">
+    <button id="root-pick">Chọn…</button>
+    <button id="root-add" class="primary">Thêm root</button>
+  </div>
+  <h3>Chính sách thực thi</h3>
+  <form id="f-policy" class="grid">
+    <label class="chk"><input type="radio" name="policy" value="read-only"> Chỉ đọc — mọi ghi và lệnh bị từ chối</label>
+    <label class="chk"><input type="radio" name="policy" value="manual"> Hỏi từng lần — mặc định</label>
+    <label class="chk"><input type="radio" name="policy" value="autonomous"> Tự chạy trong trusted root — không hỏi lại</label>
+    <div class="row"><button class="primary">Lưu chính sách</button></div>
   </form>
   <h3>Task đang chờ</h3>
   <p class="hint">Mỗi dòng là một lượt Codex đang đứng chờ. <b>Claim</b> hiện prompt để dán; <b>Huỷ</b> là emergency stop. Trong terminal: <code>cwl web tasks</code>, <code>cwl web claim &lt;id&gt;</code>, <code>cwl web push &lt;id&gt; --file answer.txt</code>.</p>

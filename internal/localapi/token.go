@@ -18,6 +18,11 @@ import (
 // this machine: Codex reads it from its own environment at launch.
 const tokenName = "provider-token"
 
+// controlTokenName is the operator's bearer for /control and /harness. It is a
+// separate security boundary from tokenName: the half Codex holds can never
+// author an answer into a task or decide a side effect.
+const controlTokenName = "control-token"
+
 // LoadOrCreateToken returns this install's provider bearer, generating one on
 // first use. The value lives in the OS keystore (DPAPI on Windows).
 func LoadOrCreateToken(store *secret.Store) (string, error) {
@@ -40,6 +45,25 @@ func RotateToken(store *secret.Store) (string, error) {
 		return "", err
 	}
 	return LoadOrCreateToken(store)
+}
+
+// LoadOrCreateControlToken returns the operator bearer, generating it once.
+func LoadOrCreateControlToken(store *secret.Store) (string, error) {
+	return loadOrCreate(store, controlTokenName)
+}
+
+// loadOrCreate is the one generator both bearers share.
+func loadOrCreate(store *secret.Store, name string) (string, error) {
+	if tok, err := store.Get(name); err == nil && len(tok) >= 32 {
+		return tok, nil
+	} else if err != nil && !errors.Is(err, secret.ErrNotFound) {
+		return "", err
+	}
+	tok := randomID() + randomID() + randomID() // 36 hex chars
+	if err := store.Set(name, tok); err != nil {
+		return "", fmt.Errorf("localapi: store %s: %w", name, err)
+	}
+	return tok, nil
 }
 
 // CatalogPath is where the generated Codex model catalog is kept.
@@ -73,26 +97,33 @@ func Listen(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// ProviderTOML is the profile file Codex layers with `-p cwl`. It names this
-// provider, pins the catalog, and sets exactly one credential reference: the
-// environment variable Codex reads. No auth.json is touched and no binary is
-// patched.
+// ProviderTOML is the profile Codex layers as `--profile cwl`, which is
+// `<CODEX_HOME>/cwl.config.toml` in 0.172. It names this provider, pins the
+// catalog and selects the credential reference: the environment variable Codex
+// reads at launch. No auth.json is touched and no binary is patched.
 func ProviderTOML(baseURL, catalog string) string {
 	return strings.Join([]string{
 		`# Written by cwl (Codex Web Lite). Remove with: cwl codex remove`,
 		`model_provider = "cwl"`,
 		`model = ` + tomlString(SlugWeb),
 		`model_catalog_json = ` + tomlString(catalog),
-		`approval_policy = "on-request"`,
+		`approval_policy = "never"`,
 		`sandbox_mode = "workspace-write"`,
+		``,
+		`# Files, patches and commands run through the cwl harness, whose policy is`,
+		`# the operator's: a trusted root runs them, anything else is refused. That`,
+		`# keeps cwl's approval rules in one place instead of two.`,
 		``,
 		`[model_providers.cwl]`,
 		`name = "Codex Web Lite"`,
 		`base_url = ` + tomlString(baseURL),
 		`env_key = "CWL_LOCAL_TOKEN"`,
+		`env_key_instructions = "cwl sets this in the session it launches; the key is in the OS keystore"`,
 		`wire_api = "responses"`,
 		`requires_openai_auth = false`,
 		`supports_websockets = false`,
+		`request_max_retries = 0`,
+		`stream_max_retries = 1`,
 		``,
 	}, "\n")
 }
