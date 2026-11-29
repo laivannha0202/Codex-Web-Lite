@@ -146,3 +146,28 @@ the cwl harness and results come back into the same task. Prefer reading before
 writing, keep patches small, and run the project's own checks after a change.
 State what you verified and what you did not. These instructions come from Codex
 Web Lite, not from Codex itself.`
+
+// CatalogSlugs parses `codex debug models` output: Codex's own answer about
+// which rows its picker will show. A parse failure is reported, never smoothed
+// over, because a rejected catalog is exactly what hides cwl from /model.
+func CatalogSlugs(raw []byte) ([]string, string) {
+	var doc struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			Visibility string `json:"visibility"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, "the catalog Codex read is not JSON Codex accepts: " + err.Error()
+	}
+	out := make([]string, 0, len(doc.Models))
+	for _, m := range doc.Models {
+		if m.Slug != "" {
+			out = append(out, m.Slug)
+		}
+	}
+	if len(out) == 0 {
+		return nil, "Codex loaded the catalog but listed no models from it"
+	}
+	return out, ""
+}

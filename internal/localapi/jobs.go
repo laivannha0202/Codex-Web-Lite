@@ -104,7 +104,8 @@ func ParsePiece(raw []byte) (Piece, error) {
 type Task struct {
 	ID        string    `json:"id"`
 	Owner     string    `json:"owner"`
-	Workspace string    `json:"workspace"`
+	Session   string    `json:"session,omitempty"` // Codex session the turn belongs to
+	Workspace string    `json:"workspace"`         // absolute path, resolved at registration
 	State     string    `json:"state"`
 	Answer    string    `json:"answer,omitempty"`
 	Excerpt   string    `json:"prompt_excerpt"`
@@ -133,15 +134,18 @@ type webTask struct {
 	ended   bool
 }
 
-// Profile is what the board needs from the provider.
+// Profile is what the board needs from the provider. Tools is the tool list the
+// turn declared, kept so the handoff prompt can name the surface honestly.
 type Profile struct {
-	Log func(string)
+	Log   func(string)
+	Tools json.RawMessage
 }
 
 // TurnView is one Codex turn distilled into what a Web conversation needs.
 type TurnView struct {
-	Owner     string
-	Workspace string
+	Owner     string // Codex session name or id, for the operator
+	Session   string // Codex conversation id, the harness capability's binding
+	Workspace string // absolute directory Codex reported for this turn
 	Prompt    string
 }
 
@@ -164,7 +168,7 @@ func (b *Board) Register(p Profile, view TurnView) (string, error) {
 	id := "resp_" + randomID() + randomID()
 	t := &webTask{}
 	t.job = Task{
-		ID: id, Owner: view.Owner, Workspace: view.Workspace, State: "new",
+		ID: id, Owner: view.Owner, Session: view.Session, Workspace: view.Workspace, State: "new",
 		Prompt: view.Prompt, Excerpt: excerpt(view.Prompt),
 		CreatedAt: now, ExpiresAt: now.Add(ClaimTTL),
 	}

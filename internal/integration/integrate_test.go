@@ -100,3 +100,79 @@ func TestSemver(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigMarkerIsReversible: a global install adds a marked block to the
+// operator's config.toml, keeps their original as the restore point, and
+// removal puts the file back byte for byte. A file cwl never touched is left
+// alone, and a second install does not stack a second block.
+func TestConfigMarkerIsReversible(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	original := "model = \"gpt-5\"\n\n[mcp_servers.x]\ncommand = \"x\""
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := addConfigMarker(path); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), markBegin) != 1 {
+		t.Fatalf("marker block written %d times:\n%s", strings.Count(string(b), markBegin), b)
+	}
+	if !strings.HasPrefix(string(b), original) {
+		t.Fatal("the operator's own content was rewritten, not appended to")
+	}
+	if bak, err := os.ReadFile(path + ".cwl-backup"); err != nil || string(bak) != original {
+		t.Fatalf("backup = %q, %v", bak, err)
+	}
+	if err := removeConfigMarker(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != original+"\n" {
+		t.Fatalf("after removal = %q, %v", after, err)
+	}
+	if err := removeConfigMarker(path); err != nil {
+		t.Fatalf("second removal: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != original+"\n" {
+		t.Fatalf("removal touched a file without a marker: %q", after)
+	}
+}
+
+// TestRestoreConfigPutsTheOriginalBack: the documented undo returns the exact
+// pre-install file, so an operator can always get their Codex back.
+func TestRestoreConfigPutsTheOriginalBack(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("model = \"v1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := addConfigMarker(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreConfig(dir); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "model = \"v1\"\n" {
+		t.Fatalf("restored file = %q, %v", b, err)
+	}
+}
+
+// TestLauncherRunsTheOperatorsCodex: the script names an absolute cwl, selects
+// no model of its own, and says how to remove itself.
+func TestLauncherRunsTheOperatorsCodex(t *testing.T) {
+	s := launcherScript(`C:\tools\cwl.exe`)
+	for _, want := range []string{`"C:\tools\cwl.exe" codex launch`, launcherMark, "codex uninstall"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("launcher lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "CWL_LOCAL_TOKEN") {
+		t.Error("the launcher script would carry the bearer; it must only pass the command")
+	}
+}

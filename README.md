@@ -9,7 +9,8 @@
    **Responses** trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model.
    Mỗi lượt của Codex thành một **task**: bạn dán prompt vào chính cuộc trò chuyện
    ChatGPT Web của mình, rồi trả câu trả lời về (`cwl web push`). Không có suy luận
-   nào trong `cwl`. Codex giữ nguyên harness: tools, sandbox, approval.
+   nào trong `cwl`. Với **Full Harness**, Codex nhường bộ tool cho `cwl`: cuộc trò
+   chuyện ChatGPT Web gọi chính 19 tool đó, còn sandbox của Codex vẫn giữ nguyên.
 
 Không đọc session trình duyệt, không trích cookie, không dùng API key, không gọi
 endpoint model nào, không chạy model thay thế, không vá binary. Tự động gửi prompt
@@ -38,7 +39,10 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Provider handoff: catalog 2 slug, 401 thiếu/sai bearer, 400 model lạ, lượt văn bản, `tool_call` ⇒ `function_call`, trả lời rỗng ⇒ failed, cancel, push sau khi kết thúc ⇒ 409 | PASS (test thuần Go) |
 | Full Harness: capability là cổng duy nhất, tool lạ bị từ chối, mutation lặp lại bị từ chối, ghi cần duyệt | PASS (test thuần Go) |
 | Tự động gửi prompt vào chatgpt.com + đọc câu trả lời | **AUTOMATIC_WEB_BACKEND_BLOCKED** — không DOM automation, không cookie |
-| Lượt Codex thật trên máy này qua handoff (`codex -p cwl exec`) | **BLOCKED** — sai/thiếu binary Codex trên PATH; cần thao tác tay ở chatgpt.com |
+| Lượt Codex thật trên máy này qua handoff (`codex -p cwl exec`, Codex 0.172.0) | PASS — task vào đúng workspace, trả lời về `exit=0`, không `Reconnecting` |
+| Cài theo từng người dùng: `cwl codex install --global`, `cwl-codex`, gỡ/khôi phục | PASS — launcher + PATH HKCU + marker `config.toml`, gỡ trả file byte-identical |
+| Hai bearer tách biệt: model bearer ↔ `/v1/*`, control bearer ↔ `/control/*`, `/prompt/`, `/harness/*` | PASS — chéo nhau đều 401, `?token=` bị bỏ |
+| Chính sách `read-only` / `manual` / `autonomous`; trusted roots nhiều ổ đĩa | PASS — autonomous không hỏi, manual treo tới hết hạn rồi từ chối, root ngoài danh sách 503 |
 | Dashboard tab Provider/Codex trên Chromium thật (start, test 401→200, install/remove) | PASS |
 | ChatGPT web gọi thật + tunnel thật (cần Platform org + runtime key) | **BLOCKED** |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |
@@ -69,21 +73,38 @@ Bình thường: nhấp đúp `cwl.exe` (không tham số) → dashboard tự m�
 PowerShell, không nhập lại key, không nhớ tham số. Dashboard cũng tự bật
 provider ở `127.0.0.1:8766`.
 
-### Dùng Codex với model cục bộ
+### Dùng Codex với backend ChatGPT Web
 
 ```bash
-cwl provider                       # bật endpoint Responses trên loopback
-cwl codex install                  # ghi profile cwl + catalog vào CODEX_HOME
-cwl codex status                   # Codex đã nhận diện? profile đã cài?
-cwl codex launch D:\path\project    # = codex -p cwl --cd <dir>
-cwl codex remove                   # gỡ đúng file cwl đã ghi
+cwl codex install --global         # profile cwl + catalog + cwl-codex.cmd + PATH (HKCU)
+cwl codex diagnose                 # Codex nào, profile nào, slug nào (hỏi chính Codex)
+cwl codex launch D:\path\project   # = codex -p cwl --cd <dir>, trong terminal hiện tại
+cwl web status                     # provider đang chạy: policy, roots, harness, task
+cwl codex uninstall                # gỡ launcher + PATH + marker
+cwl codex restore                  # khôi phục config.toml từ bản backup
 ```
 
-Điều kiện: đã đăng nhập ChatGPT (`cwl provider login`) và tài khoản có grant
-`chatgpt.tokens.use.direct`. Trong Codex chọn `cwl-auto` (model mặc định) hoặc
-slug model do tài khoản liệt kê (ví dụ `gpt-6.2-sol`). Bearer riêng của provider
-đi vào Codex bằng biến môi trường `CWL_LOCAL_TOKEN`; token tài khoản nằm trong
-DPAPI và chỉ thoát ra dưới dạng header Bearer tới endpoint đã công bố.
+Sau khi cài, mở terminal mới và chạy `cwl-codex` trong bất kỳ thư mục dự án nào trên
+bất kỳ ổ đĩa nào đã thêm vào **Trusted roots**. Model hiện trong `/model` là
+`cwl-web`.
+
+Ba khoá riêng biệt, không khoá nào thay được khoá kia:
+
+- **model bearer** — Codex giữ (biến môi trường `CWL_LOCAL_TOKEN`), chỉ mở `/v1/*`.
+- **control bearer** — chỉ trong DPAPI, chỉ mở `/control/*`, `/prompt/`, `/harness/*`.
+- **dashboard session** — cookie HttpOnly từ link một lần in ra console.
+
+**Chính sách thực thi** (tab Provider → Chính sách):
+
+| Policy | Ghi tệp | Chạy lệnh |
+|---|---|---|
+| `read-only` | từ chối | từ chối |
+| `manual` | hỏi ở dashboard/console, hết hạn 100 s ⇒ từ chối | như trên |
+| `autonomous` | chạy ngay trong trusted root | chạy ngay trong trusted root |
+
+`autonomous` không mở sandbox: Codex vẫn chạy `sandbox_mode = "workspace-write"`,
+và `os.Root` vẫn chặn đường dẫn ra ngoài root. Thư mục ngoài trusted roots bị từ
+chối ngay ở broker, không hỏi.
 
 ```bash
 cwl                                                # = cwl ui: mở dashboard

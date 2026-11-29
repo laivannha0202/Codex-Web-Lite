@@ -126,3 +126,54 @@ func TestWritesNeedTheOperator(t *testing.T) {
 		t.Fatal("an identical mutation replayed")
 	}
 }
+
+// TestTrustedRootsDecideTheWorkspace: a capability is minted for the session's
+// own trusted root, a directory inside one, or another trusted root — and any
+// other path is refused before a tool session exists.
+func TestTrustedRootsDecideTheWorkspace(t *testing.T) {
+	a, b2 := t.TempDir(), t.TempDir()
+	inside := filepath.Join(b2, "sub")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	b, err := New(Options{Roots: []string{a, b2}, Version: "test"})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	t.Cleanup(b.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	g, err := b.AcquireIn(ctx, "resp_a", b2)
+	if err != nil {
+		t.Fatalf("second root refused: %v", err)
+	}
+	if g.Workspace != b2 {
+		t.Fatalf("workspace = %q, want %q", g.Workspace, b2)
+	}
+	if _, err := b.AcquireIn(ctx, "resp_b", inside); err != nil {
+		t.Fatalf("subdirectory of a trusted root refused: %v", err)
+	}
+	_, err = b.AcquireIn(ctx, "resp_c", other)
+	if err == nil {
+		t.Fatal("a directory outside every trusted root was served")
+	}
+	if !strings.Contains(err.Error(), "outside every trusted root") || !strings.Contains(err.Error(), a) {
+		t.Fatalf("refusal does not name the roots: %v", err)
+	}
+}
+
+// TestMissingDirectoryRefusal: a session that reports no directory with several
+// roots must be told to choose, never silently handed the first.
+func TestMissingDirectoryRefusal(t *testing.T) {
+	a, b2 := t.TempDir(), t.TempDir()
+	b, err := New(Options{Roots: []string{a, b2}, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	if _, err := b.Acquire(context.Background(), "resp_x"); err == nil || !strings.Contains(err.Error(), "no directory") {
+		t.Fatalf("ambiguous acquire = %v", err)
+	}
+}

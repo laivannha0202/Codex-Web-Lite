@@ -457,3 +457,65 @@ measurement, docs, release.
 | 2 | Linux/macOS runtime | a runner; only cross-builds are proven, and off Windows the keystore backend is a `0600` file |
 | 3 | OS-level sandbox | out of scope by design; documented as a limit |
 | 4 | Native folder picker (`/api/workspaces/pick`) | NOT TESTED: an OS modal cannot be driven from a headless tab; only the non-Windows 501 path is code-verified |
+
+## PROVIDER-4 — native Codex loop on Windows, multi-root, autonomous policy (2026-11-30)
+
+Target: the operator's daily loop — per-user install on any drive, `cwl-codex`,
+Codex `-p cwl`, `/model` shows `cwl-web`, one coding turn through their own
+ChatGPT Web conversation, answer back in the same task.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| Credentials | two bearers: model bearer (Codex's `CWL_LOCAL_TOKEN`) opens only `/v1/*`; control bearer (keystore only) opens `/control/*`, `/prompt/`, `/harness/*`. `?token=` removed. |
+| Workspace | resolved from Codex's own turn data (`<cwd>` in environment context, then `thread_id` table, then turn metadata `workspaces`), never from model arguments. |
+| Harness | `Options.Roots []string`; `AcquireIn(ctx, session, dir)`; `resolveRoot` accepts a trusted root or any directory under it (case-insensitive), refuses everything else naming the roots. |
+| Policy | `read-only` / `manual` / `autonomous` in `settings.json` v4; trusted root + autonomous ⇒ no per-call question, at both gates (`mcpserver.confirm` and `workspace.Policy.Approve`); OS sandbox untouched. |
+| Install | `cwl codex install --global`: marked block appended to `config.toml` (never replacing it), `.cwl-backup` kept, `cwl-codex.cmd` in `%LOCALAPPDATA%\Programs\cwl\bin`, HKCU `Environment\Path`; `uninstall` removes exactly those, `restore` returns the original file. |
+| Discovery | a shell whose PATH predates the Codex install still finds it: `LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe` is probed after `CWL_CODEX_BIN`/`PATH`. |
+| Status | `GET /status` (control bearer) reports version, uptime, harness, policy, roots, write, exec, tasks, sessions, `inference:"none"`; the dashboard shows it live. |
+| Dashboard | Trusted roots table + add/remove, policy radio; both refuse relative paths, files and drive roots. |
+
+### Defects found and fixed
+
+| # | Defect | Root cause | Fix | Evidence |
+|---|---|---|---|---|
+| D1 | Autonomous write still blocked with `was not approved ... in time` | the trusted early-return had been patched into `server.go`, but `confirm` lives in `approval.go`, so the patch silently no-op'd | early return at the top of `confirm` | `write_file notes.txt` through `/harness/invoke` wrote the file, no prompt |
+| D2 | Same write also waited 100 s | second gate: `workspace.Policy.Approve` was the silent dashboard engine, which never answers | nil approver (documented unattended behaviour) when the root is trusted | write completed in <1 s |
+| D3 | `cwl codex launch` failed with "stdin is not a terminal" | the launcher ran before the profile was installed in the isolated `CODEX_HOME`, so the child exited on a missing profile | not a defect: the profile install precedes the launch; re-run with the profile installed succeeds | `codex install` then `codex launch`, exit 0 |
+| D4 | `curl -d "$VAR"` sent ids with a trailing `\r` | Windows shell quoting | payload built by a program into a file, `--data-binary @file` | push/finish accepted |
+
+### Gates (all after the last edit)
+
+| # | Command | Result |
+|---|---|---|
+| 1 | `gofmt -l internal cmd` | clean |
+| 2 | `go mod tidy -diff` / `go mod verify` | clean / all modules verified |
+| 3 | `go vet ./...` | 0 |
+| 4 | `go test -count=1 ./...` | 0 — 12 packages |
+| 5 | `go test -race -count=1 ./internal/{localapi,harness,dashboard,config,app}` (mingw gcc) | 0 |
+| 6 | `go test -fuzz FuzzPatchPaths -fuzztime 10s` / `FuzzReadFileWindow` 8 s | 1 686 037 / 138 162 execs, no crash |
+| 7 | `CGO_ENABLED=0` linux/amd64, windows/arm64 | 0 |
+| 8 | `go build -trimpath -o bin/cwl.exe` | 0 — 14 872 064 bytes |
+| 9 | `cwl codex diagnose` | `profile on`, catalog 2 slugs (`cwl-web`, `cwl-web-thinks`) from Codex itself |
+| 10 | `cwl mcp-probe --root . --invoke workspace_status` | 19 tools (14 read-only), `ok:` output |
+| 11 | `/v1/models` with model bearer | `["cwl-web","cwl-web-thinks"]`; `/healthz` 200 |
+| 12 | Cross-bearer matrix | model→`/control/tasks` 401, control→`/v1/models` 401, `?token=` 401, no bearer 401 |
+| 13 | Real Codex turn (0.172.0) from `D:\.tools\t1` | task registered with `session` and `workspace`, push+finish ⇒ Codex streamed the text, `exit=0`, zero `Reconnecting` |
+| 14 | `/harness/acquire` matrix | second drive 200 with that root; `D:\Code`, `C:\Windows` 503 naming the trusted roots |
+| 15 | Autonomous `write_file` then `run_command` through the broker | file written, command output `autonomous write ok`, no approval; `../../Windows/win.ini` refused as outside the root |
+| 16 | `manual` policy | write blocked, no file, no pending approval left behind |
+| 17 | `cwl codex install --global` (sandbox `CODEX_HOME` + `CWL_BIN_DIR`) | launcher written, HKCU `Path` gained the entry, marker appended, backup kept |
+| 18 | `cwl codex uninstall` | launcher gone, `Path` back to its previous value, marker removed, `config.toml` byte-identical to the original |
+| 19 | Dashboard (Chromium, signed-in) | Provider page shows policy `hỏi từng lần`, live status `từ tiến trình đang chạy`, roots table with both drives; policy radio saved and re-rendered |
+| 20 | `TestConfigMarkerIsReversible`, `TestRestoreConfigPutsTheOriginalBack`, `TestLauncherRunsTheOperatorsCodex` | PASS |
+
+### Still BLOCKED
+
+| # | Item | Needs |
+|---|---|---|
+| 1 | Live ChatGPT Web conversation driven by the automatic path | `AUTOMATIC_WEB_BACKEND_BLOCKED` by design; the operator pastes and returns the answer |
+| 2 | `cwl codex uninstall` on the operator's real `config.toml` | it was proven on a sandbox home; touching the real file is the operator's call |
+| 3 | Linux/macOS runtime | only cross-builds are proven |
+| 4 | Start-at-login / tray | field exists (`Autostart`), not wired; unchanged |

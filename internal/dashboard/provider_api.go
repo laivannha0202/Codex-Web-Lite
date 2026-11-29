@@ -22,6 +22,9 @@ func (s *Server) providerState(w http.ResponseWriter, r *http.Request) {
 }
 
 // providerTaskClaim shows the paste-ready prompt for one turn. The dashboard
+//
+// It runs on the control bearer, so the answer path and the model path stay
+// separate credentials.
 // reads it from the loopback control plane with the provider bearer, exactly as
 // `cwl web claim` does, so both paths exercise the same gate.
 func (s *Server) providerTaskClaim(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +40,7 @@ func (s *Server) providerTaskClaim(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "the provider listener is not running; press Start"})
 		return
 	}
-	tok, err := s.mgr.ProviderToken()
+	tok, err := s.mgr.ControlToken()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
 		return

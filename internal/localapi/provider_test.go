@@ -11,10 +11,16 @@ import (
 )
 
 // newProvider gives a provider with a short claim window and no harness.
+const (
+	testModelToken   = "test-provider-bearer-0123456789abcdef"
+	testControlToken = "test-control-bearer-0123456789abcdef"
+)
+
 func newProvider(t *testing.T) *Provider {
 	t.Helper()
 	p := &Provider{
-		Token: "test-provider-bearer-0123456789abcdef",
+		Token:        testModelToken,
+		ControlToken: testControlToken,
 		Settings: func() Settings {
 			return Settings{Timeout: 5 * time.Second}
 		},
@@ -112,17 +118,17 @@ func TestTextHandoffRoundTrip(t *testing.T) {
 		})
 	}()
 	id := waitForTask(t, p)
-	if rec := do(t, h, http.MethodGet, "/control/claim?id="+id, p.Token, nil); rec.Code != http.StatusOK {
+	if rec := do(t, h, http.MethodGet, "/control/claim?id="+id, p.ControlToken, nil); rec.Code != http.StatusOK {
 		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
 	} else if !strings.Contains(rec.Body.String(), "explain the diff") {
 		t.Errorf("the claim does not carry the prompt: %s", rec.Body)
 	}
-	if rec := do(t, h, http.MethodPost, "/control/push", p.Token, map[string]any{
+	if rec := do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{
 		"id": id, "text": "The diff renames one field.",
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("push: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(t, h, http.MethodPost, "/control/finish", p.Token, map[string]any{"id": id}); rec.Code != http.StatusOK {
+	if rec := do(t, h, http.MethodPost, "/control/finish", p.ControlToken, map[string]any{"id": id}); rec.Code != http.StatusOK {
 		t.Fatalf("finish: %d %s", rec.Code, rec.Body)
 	}
 	rec := <-done
@@ -168,7 +174,7 @@ func TestToolCallBecomesAFunctionCall(t *testing.T) {
 	}()
 	id := waitForTask(t, p)
 	push := `{"kind":"tool_call","tool":{"call_id":"call_1","name":"read_file","arguments":{"path":"go.mod"}}}`
-	if rec := do(t, h, http.MethodPost, "/control/push", p.Token, map[string]any{
+	if rec := do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{
 		"id": id, "turn": json.RawMessage(push),
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("push tool_call: %d %s", rec.Code, rec.Body)
@@ -205,12 +211,12 @@ func TestToolCallBecomesAFunctionCall(t *testing.T) {
 		})
 	}()
 	id2 := waitForTask(t, p)
-	rec2 := do(t, h, http.MethodGet, "/control/claim?id="+id2, p.Token, nil)
+	rec2 := do(t, h, http.MethodGet, "/control/claim?id="+id2, p.ControlToken, nil)
 	if !strings.Contains(rec2.Body.String(), "module example.test") {
 		t.Fatalf("the tool result is missing from the handoff prompt: %s", rec2.Body)
 	}
-	do(t, h, http.MethodPost, "/control/push", p.Token, map[string]any{"id": id2, "text": "It names module example.test."})
-	do(t, h, http.MethodPost, "/control/finish", p.Token, map[string]any{"id": id2})
+	do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{"id": id2, "text": "It names module example.test."})
+	do(t, h, http.MethodPost, "/control/finish", p.ControlToken, map[string]any{"id": id2})
 	res := <-done2
 	if res.Code != http.StatusOK {
 		t.Fatalf("second turn = %d %s", res.Code, res.Body)
@@ -229,7 +235,7 @@ func TestEmptyAnswerFailsLoudly(t *testing.T) {
 		})
 	}()
 	id := waitForTask(t, p)
-	do(t, h, http.MethodPost, "/control/finish", p.Token, map[string]any{"id": id})
+	do(t, h, http.MethodPost, "/control/finish", p.ControlToken, map[string]any{"id": id})
 	rec := <-done
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("empty answer = %d %s", rec.Code, rec.Body)
@@ -271,10 +277,10 @@ func TestPushAfterFinishIsRefused(t *testing.T) {
 		})
 	}()
 	id := waitForTask(t, p)
-	do(t, h, http.MethodPost, "/control/push", p.Token, map[string]any{"id": id, "text": "done"})
-	do(t, h, http.MethodPost, "/control/finish", p.Token, map[string]any{"id": id})
+	do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{"id": id, "text": "done"})
+	do(t, h, http.MethodPost, "/control/finish", p.ControlToken, map[string]any{"id": id})
 	<-done
-	if rec := do(t, h, http.MethodPost, "/control/push", p.Token, map[string]any{"id": id, "text": "late"}); rec.Code != http.StatusConflict {
+	if rec := do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{"id": id, "text": "late"}); rec.Code != http.StatusConflict {
 		t.Fatalf("late push = %d %s", rec.Code, rec.Body)
 	}
 }
@@ -283,7 +289,7 @@ func TestPushAfterFinishIsRefused(t *testing.T) {
 // pretending to offer tools.
 func TestHarnessOffIsExplicit(t *testing.T) {
 	p := newProvider(t)
-	rec := do(t, p.Handler(), http.MethodPost, "/harness/acquire", p.Token, map[string]any{"task": "resp_x"})
+	rec := do(t, p.Handler(), http.MethodPost, "/harness/acquire", p.ControlToken, map[string]any{"task": "resp_x"})
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Full Harness") {
 		t.Fatalf("harness off = %d %s", rec.Code, rec.Body)
 	}
@@ -323,7 +329,7 @@ func waitForTask(t *testing.T, p *Provider) string {
 
 func TestHealthzReportsNoInference(t *testing.T) {
 	p := newProvider(t)
-	rec := do(t, p.Handler(), http.MethodGet, "/healthz", p.Token, nil)
+	rec := do(t, p.Handler(), http.MethodGet, "/healthz", p.ControlToken, nil)
 	var out map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
@@ -333,5 +339,85 @@ func TestHealthzReportsNoInference(t *testing.T) {
 	}
 	if _, ok := out["tasks"]; !ok {
 		t.Error("healthz does not report the task count")
+	}
+}
+
+// TestTwoBearersAreDisjoint: the half Codex holds must never open the control
+// plane, the operator half must never impersonate the model, and a key in the
+// query string is not accepted at all — Codex 0.172 misreads a control answer
+// as an empty model turn, so this boundary is what keeps a turn honest.
+func TestTwoBearersAreDisjoint(t *testing.T) {
+	p := newProvider(t)
+	h := p.Handler()
+	if rec := do(t, h, http.MethodGet, "/v1/models", p.ControlToken, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("control bearer opened the model plane: %d", rec.Code)
+	}
+	if rec := do(t, h, http.MethodGet, "/control/tasks", p.Token, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("model bearer opened the control plane: %d", rec.Code)
+	}
+	if rec := do(t, h, http.MethodGet, "/control/tasks?token="+p.ControlToken, "", nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("query-string bearer accepted: %d", rec.Code)
+	}
+	if rec := do(t, h, http.MethodGet, "/control/tasks", p.ControlToken, nil); rec.Code != http.StatusOK {
+		t.Errorf("control bearer refused on its own plane: %d", rec.Code)
+	}
+}
+
+// TestStatusReportsTheRunningPolicy: the dashboard and CLI read one endpoint, so
+// they cannot disagree about whether the harness is on.
+func TestStatusReportsTheRunningPolicy(t *testing.T) {
+	p := newProvider(t)
+	p.CreatedAt = time.Now().Add(-3 * time.Second)
+	p.Settings = func() Settings {
+		return Settings{Timeout: 5 * time.Second, Policy: "autonomous", Roots: []string{`C:\Code`}, Write: true, Exec: true}
+	}
+	rec := do(t, p.Handler(), http.MethodGet, "/status", p.ControlToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body)
+	}
+	var st StatusReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.OK || st.Policy != "autonomous" || len(st.Roots) != 1 || !st.Write || !st.Exec {
+		t.Fatalf("status = %+v", st)
+	}
+	if st.Harness {
+		t.Error("status claimed a harness this provider does not run")
+	}
+	if st.Inference != "none" {
+		t.Errorf("inference = %q", st.Inference)
+	}
+}
+
+// TestWorkspaceComesFromCodexNotTheModel: the directory a turn belongs to is
+// read from Codex's own environment context inside the turn input, so the
+// broker authorizes against a real path and the model can never name its own
+// workspace. A relative <cwd> is ignored rather than trusted.
+func TestWorkspaceComesFromCodexNotTheModel(t *testing.T) {
+	turn := func(text string) request {
+		raw, err := json.Marshal([]map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "input_text", "text": text},
+			},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request{Input: raw}
+	}
+	cases := []struct{ name, text, want string }{
+		{"absolute", `<environment_context><cwd>D:\.tools\t1</cwd></environment_context>`, `D:\.tools\t1`},
+		{"relative ignored", `<environment_context><cwd>./rel</cwd></environment_context>`, ""},
+		{"absent", "plain prompt", ""},
+	}
+	for _, c := range cases {
+		if got := workspaceOf("codex", turn(c.text)); got != c.want {
+			t.Errorf("%s: workspace = %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := workspaceOf(`D:\Code`, turn("no context")); got != `D:\Code` {
+		t.Errorf("an absolute owner must win: %q", got)
 	}
 }

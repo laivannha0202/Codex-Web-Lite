@@ -8,6 +8,8 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,13 +32,24 @@ const DefaultTimeout = 15 * time.Minute
 // its own loopback bearer — never a ChatGPT or Codex credential — and performs
 // no inference: every turn waits for the operator's real Web conversation.
 type Provider struct {
+	// Token is the model bearer Codex holds: /v1/models and /v1/responses.
 	Token string
+	// ControlToken is the operator bearer: everything that reads a prompt,
+	// writes an answer or decides a side effect. It is separate so the half
+	// given to Codex can never author an answer into a task.
+	ControlToken string
 	// Settings returns the current configuration, read per request so a
 	// dashboard edit applies without a restart.
 	Settings func() Settings
 	Log      func(string)
 	// Harness brokers native tools for the Web conversation; nil serves none.
 	Harness Harness
+	// Sessions maps a Codex session id to the directory its turns came from,
+	// so a capability is minted for that session's own workspace.
+	Sessions *Dirs
+	// CreatedAt is when this process started, so the dashboard can tell a live
+	// provider from a stale record.
+	CreatedAt time.Time
 
 	board *Board
 	once  sync.Once
@@ -46,6 +59,7 @@ type Provider struct {
 // provider package stays free of the tool server it brokers.
 type Harness interface {
 	Acquire(ctx context.Context, task string) (*Grant, error)
+	AcquireIn(ctx context.Context, task, dir string) (*Grant, error)
 	Invoke(ctx context.Context, capability, tool string, args map[string]any) (*ToolResult, error)
 	Release(capability string) bool
 	Pending(capability string) []any
@@ -77,10 +91,45 @@ type ToolResult struct {
 	Error  bool   `json:"is_error,omitempty"`
 }
 
-// Settings is what the provider needs from the saved configuration.
+// Settings is what the provider needs from the saved configuration. It is read
+// per request, so a dashboard edit applies without a restart.
 type Settings struct {
 	// Timeout bounds one turn's wait for the operator; 0 means the default.
 	Timeout time.Duration
+	// Policy, Roots, Write, Exec and Harness describe the operator's standing
+	// authorization; they are reported, never inferred.
+	Policy  string
+	Roots   []string
+	Write   bool
+	Exec    bool
+	Harness bool
+}
+
+// StatusReport is the live state of one running provider: what every client
+// must show, so the CLI and the dashboard cannot disagree.
+type StatusReport struct {
+	OK        bool              `json:"ok"`
+	Version   string            `json:"version"`
+	Addr      string            `json:"addr"`
+	StartedAt time.Time         `json:"started_at"`
+	UptimeS   int64             `json:"uptime_s"`
+	Harness   bool              `json:"harness"`
+	Policy    string            `json:"policy"`
+	Roots     []string          `json:"roots"`
+	Write     bool              `json:"write"`
+	Exec      bool              `json:"exec"`
+	Tasks     []Task            `json:"tasks"`
+	Sessions  map[string]string `json:"sessions"`
+	// Inference is never automatic here; the field says so in one place.
+	Inference string `json:"inference"`
+}
+
+// Dirs returns the session table, creating it on first use.
+func (p *Provider) Dirs() *Dirs {
+	if p.Sessions == nil {
+		p.Sessions = NewDirs()
+	}
+	return p.Sessions
 }
 
 // Board exposes the task registry (for the dashboard and CLI).
@@ -111,18 +160,19 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("/v1/models", p.auth(p.models))
 	mux.HandleFunc("/v1/responses", p.auth(p.responses))
 	mux.HandleFunc("/v1/responses/", p.auth(p.cancelRoute))
-	mux.HandleFunc("/control/tasks", p.auth(p.tasks))
-	mux.HandleFunc("/control/claim", p.auth(p.claim))
-	mux.HandleFunc("/control/push", p.auth(p.push))
-	mux.HandleFunc("/control/finish", p.auth(p.finish))
-	mux.HandleFunc("/control/cancel", p.auth(p.cancel))
-	mux.HandleFunc("/prompt/", p.auth(p.promptPage))
-	mux.HandleFunc("/harness/acquire", p.auth(p.harnessAcquire))
-	mux.HandleFunc("/harness/invoke", p.auth(p.harnessInvoke))
-	mux.HandleFunc("/harness/release", p.auth(p.harnessRelease))
-	mux.HandleFunc("/harness/state", p.auth(p.harnessState))
-	mux.HandleFunc("/harness/approvals", p.auth(p.harnessApprovals))
-	mux.HandleFunc("/harness/approval", p.auth(p.harnessApproval))
+	mux.HandleFunc("/control/tasks", p.control(p.tasks))
+	mux.HandleFunc("/control/claim", p.control(p.claim))
+	mux.HandleFunc("/control/push", p.control(p.push))
+	mux.HandleFunc("/control/finish", p.control(p.finish))
+	mux.HandleFunc("/control/cancel", p.control(p.cancel))
+	mux.HandleFunc("/prompt/", p.control(p.promptPage))
+	mux.HandleFunc("/harness/acquire", p.control(p.harnessAcquire))
+	mux.HandleFunc("/harness/invoke", p.control(p.harnessInvoke))
+	mux.HandleFunc("/harness/release", p.control(p.harnessRelease))
+	mux.HandleFunc("/harness/state", p.control(p.harnessState))
+	mux.HandleFunc("/harness/approvals", p.control(p.harnessApprovals))
+	mux.HandleFunc("/harness/approval", p.control(p.harnessApproval))
+	mux.HandleFunc("/status", p.control(p.status))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "provider": "codex-web-lite", "version": Version,
@@ -132,35 +182,60 @@ func (p *Provider) Handler() http.Handler {
 	return mux
 }
 
-// auth requires the provider's own bearer on every route, `?token=` included so
-// a shell one-liner can drive a task.
+// auth requires the model bearer on the two Responses routes Codex calls. That
+// bearer must never also open the control plane, where an answer is written
+// into a task.
 func (p *Provider) auth(next http.HandlerFunc) http.HandlerFunc {
+	return p.bearer(p.Token, next)
+}
+
+// control gates the operator's own endpoints: reading a prompt, answering it and
+// deciding a side effect. It accepts only the control bearer, which stays in the
+// OS keystore and is never given to Codex; no query string is read, so the key
+// cannot leak into a URL, a shell history or a proxy log.
+func (p *Provider) control(next http.HandlerFunc) http.HandlerFunc {
+	return p.bearer(p.ControlToken, next)
+}
+
+func (p *Provider) bearer(want string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := headerToken(r)
-		if tok == "" {
-			tok = r.URL.Query().Get("token")
-		}
-		if !p.tokenOK(tok) {
-			writeErr(w, http.StatusUnauthorized, "invalid or missing provider token: this endpoint accepts only the cwl provider key from the OS keystore")
+		if !tokenOK(want, headerToken(r)) {
+			writeErr(w, http.StatusUnauthorized, "invalid or missing bearer for this endpoint")
 			return
 		}
 		next(w, r)
 	}
 }
 
-func (p *Provider) tokenOK(tok string) bool {
-	if tok == "" || len(tok) != len(p.Token) {
+// tokenOK compares in constant time and refuses an unset expectation.
+func tokenOK(want, got string) bool {
+	if want == "" || len(got) != len(want) {
 		return false
 	}
 	var diff byte
-	for i := range tok {
-		diff |= tok[i] ^ p.Token[i]
+	for i := range got {
+		diff |= got[i] ^ want[i]
 	}
 	return diff == 0
 }
 
 func headerToken(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+// status is the one runtime truth: the dashboard, the CLI and the tray all read
+// this instead of guessing from local fields.
+func (p *Provider) status(w http.ResponseWriter, r *http.Request) {
+	s := Settings{}
+	if p.Settings != nil {
+		s = p.Settings()
+	}
+	writeJSON(w, http.StatusOK, StatusReport{
+		OK: true, Version: Version, Addr: r.Host, StartedAt: p.CreatedAt,
+		UptimeS: int64(time.Since(p.CreatedAt).Seconds()),
+		Harness: p.Harness != nil, Policy: s.Policy, Roots: s.Roots, Write: s.Write, Exec: s.Exec,
+		Tasks: p.Board().Tasks(), Sessions: p.Dirs().All(), Inference: "none",
+	})
 }
 
 // models answers the listing Codex reads.
@@ -176,14 +251,18 @@ func (p *Provider) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-// request is the subset of the Responses body this provider reads. Nothing is
-// forwarded anywhere: the fields become the handoff prompt.
+// request is the subset of a Responses body this provider reads. Nothing is
+// forwarded anywhere: the fields become the handoff prompt. Tools are read only
+// so the provider can tell Codex truthfully that this backend runs none itself.
 type request struct {
-	Model        string            `json:"model"`
-	Stream       bool              `json:"stream"`
-	Input        json.RawMessage   `json:"input"`
-	Instructions string            `json:"instructions"`
-	Metadata     map[string]string `json:"metadata"`
+	Model          string            `json:"model"`
+	Stream         bool              `json:"stream"`
+	Input          json.RawMessage   `json:"input"`
+	ToolChoice     string            `json:"tool_choice"`
+	Tools          json.RawMessage   `json:"tools"`
+	Instructions   string            `json:"instructions"`
+	Metadata       map[string]string `json:"metadata"`
+	ClientMetadata map[string]any    `json:"client_metadata"`
 }
 
 // responses hands one turn over and streams the Web answer back.
@@ -223,7 +302,8 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), p.timeout())
 	defer cancel()
 
-	id, err := p.Board().Register(Profile{Log: p.Log}, view)
+	p.Dirs().Set(view.Session, view.Workspace)
+	id, err := p.Board().Register(Profile{Log: p.Log, Tools: in.Tools}, view)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -231,6 +311,10 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
 
 	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id}
+	// The harness path (native tools for the Web conversation) or a turn that
+	// declared no tools: either way Codex must not be told it has a tool
+	// surface this backend will never dispatch.
+	s.toolsOff = p.Harness != nil || in.ToolChoice == "none"
 	if f, ok := w.(http.Flusher); ok {
 		s.flusher = f
 	}
@@ -260,6 +344,8 @@ type sink struct {
 	items    []map[string]any
 	flusher  http.Flusher
 	ending   string
+	seq      int
+	toolsOff bool // Codex's tools were withheld, so their calls are echoed back locally
 }
 
 func (s *sink) emit(event string, v any) {
@@ -277,11 +363,30 @@ func (s *sink) emit(event string, v any) {
 			"response": map[string]any{"id": s.id, "object": "response", "status": "in_progress", "model": s.model, "output": []any{}},
 		})
 	}
-	b, _ := json.Marshal(v)
+	// Codex deserializes each data line as the typed event, so a frame carries
+	// its own `type` and the response-scoped sequence number; a frame missing
+	// either is dropped and the turn reports "Reconnecting".
+	b, _ := json.Marshal(withType(v, event, s.seq))
+	s.seq++
 	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, b)
 	if s.flusher != nil {
 		s.flusher.Flush()
 	}
+}
+
+// withType stamps the two fields the Responses stream schema requires at the
+// top level of every event payload.
+func withType(v any, kind string, seq int) map[string]any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return map[string]any{"type": kind, "sequence_number": seq, "value": v}
+	}
+	out := make(map[string]any, len(m)+2)
+	for k, x := range m {
+		out[k] = x
+	}
+	out["type"], out["sequence_number"] = kind, seq
+	return out
 }
 
 // textOut appends assistant text, emitting one message item per contiguous run.
@@ -308,31 +413,56 @@ func (s *sink) textOut(add string) {
 	})
 }
 
-// closeText finishes the open message item.
+// closeText finishes the open message item. The content_part.done frame is
+// what makes Codex commit the part; without it the message renders truncated.
 func (s *sink) closeText() {
 	if !s.textSeen {
 		return
 	}
-	s.items[s.textIdx]["status"] = "completed"
+	full := s.text.String()
+	part := map[string]any{"type": "output_text", "text": full, "annotations": []any{}}
+	item := s.items[s.textIdx]
+	item["status"] = "completed"
+	item["content"] = []any{part}
 	s.emit("response.output_text.done", map[string]any{
-		"item_id": s.msgID, "output_index": s.textIdx, "content_index": 0, "text": s.text.String(),
+		"item_id": s.msgID, "output_index": s.textIdx, "content_index": 0, "text": full,
 	})
-	s.emit("response.output_item.done", map[string]any{"output_index": s.textIdx, "item": s.items[s.textIdx]})
+	s.emit("response.content_part.done", map[string]any{
+		"item_id": s.msgID, "output_index": s.textIdx, "content_index": 0, "part": part,
+	})
+	s.emit("response.output_item.done", map[string]any{"output_index": s.textIdx, "item": item})
 	s.textSeen = false
 	s.text.Reset()
 }
 
 // callOut emits one function_call item for Codex to execute.
+// callOut emits one function_call item. When Codex's tool surface was withheld
+// (the harness path) the item names a name Codex never registered, so Codex
+// echoes it back as an unknown tool instead of running it twice.
 func (s *sink) callOut(c *call) {
 	s.closeText()
 	idx := len(s.items)
+	name := c.name
+	if s.toolsOff && !s.builtin(name) {
+		name = "cwl_" + name
+	}
 	item := map[string]any{
-		"type": "function_call", "id": c.id, "call_id": c.callID, "name": c.name,
+		"type": "function_call", "id": c.id, "call_id": c.callID, "name": name,
 		"arguments": string(c.args), "status": "completed",
 	}
 	s.items = append(s.items, item)
 	s.emit("response.output_item.added", map[string]any{"output_index": idx, "item": item})
 	s.emit("response.output_item.done", map[string]any{"output_index": idx, "item": item})
+}
+
+// builtin reports the tool names Codex implements itself rather than in its
+// request's tool list, so a Web turn may always ask for them.
+func (s *sink) builtin(name string) bool {
+	switch name {
+	case "exec_command", "write_stdin", "apply_patch", "view_image":
+		return true
+	}
+	return false
 }
 
 func (s *sink) complete(status string) {
@@ -350,10 +480,16 @@ func (s *sink) response(status string) map[string]any {
 	for _, it := range s.items {
 		out = append(out, it)
 	}
-	return map[string]any{
+	m := map[string]any{
 		"id": s.id, "object": "response", "status": status, "model": s.model, "output": out,
-		"usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+		// No token accounting exists for a Web conversation; zero here means
+		// "not measured", never "no usage".
+		"usage": nil,
 	}
+	if s.toolsOff {
+		m["tools"] = []any{}
+	}
+	return m
 }
 
 func (s *sink) fail(msg string) {
@@ -424,11 +560,109 @@ func turnView(in request) (TurnView, error) {
 	if err != nil {
 		return TurnView{}, err
 	}
-	return TurnView{Owner: ownerOf(in.Metadata), Workspace: workspaceOf(in.Metadata), Prompt: full}, nil
+	owner := ownerOf(in.Metadata)
+	return TurnView{Owner: owner, Session: sessionOf(in), Workspace: workspaceOf(owner, in), Prompt: full}, nil
 }
 
-// ownerOf and workspaceOf read Codex's metadata, the honest identity of the
-// task a Web conversation is answering.
+// sessionOf is the Codex conversation id, the identity a harness capability is
+// bound to: every turn of one Codex session resolves to one workspace.
+func sessionOf(in request) string {
+	if tm := turnMeta(in.ClientMetadata); tm != nil {
+		if v, _ := tm["thread_id"].(string); v != "" {
+			return v
+		}
+		if v, _ := tm["session_id"].(string); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// turnMeta decodes Codex's own turn metadata. In 0.172 the session and
+// workspace facts live in `client_metadata.x-codex-turn-metadata`, not in the
+// old `metadata` field.
+func turnMeta(cm map[string]any) map[string]any {
+	raw, ok := cm["x-codex-turn-metadata"].(string)
+	if !ok || raw == "" {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// workspaceOf resolves the absolute directory this turn belongs to: Codex's own
+// reported directory first (0.172 lists the working tree under `workspaces`),
+// then the provider's launch record for that session. A resolved path is not
+// authorization: the broker checks it against the operator's trusted roots
+// before serving any tool, and a model-supplied path is never trusted.
+func workspaceOf(owner string, in request) string {
+	if filepath.IsAbs(owner) {
+		return filepath.Clean(owner)
+	}
+	// Codex's own environment context carries the working directory. It is the
+	// most precise source and needs no state: 0.172 sends it in the first user
+	// message of every turn.
+	if dir := cwdOf(in.Input); dir != "" {
+		return dir
+	}
+	cm := in.ClientMetadata
+	if tm := turnMeta(cm); tm != nil {
+		if dirs, ok := tm["workspaces"].(map[string]any); ok {
+			var abs []string
+			for dir := range dirs {
+				if filepath.IsAbs(dir) {
+					abs = append(abs, filepath.Clean(dir))
+				}
+			}
+			sort.Strings(abs)
+			if len(abs) > 0 {
+				return abs[0]
+			}
+		}
+	}
+	return ""
+}
+
+// cwdOf reads the working directory out of Codex's environment context, which
+// 0.172 sends as text inside the turn input. A relative or absent value yields
+// "" so the caller falls through; JSON escapes `<`, so the input is decoded
+// rather than scanned.
+func cwdOf(input json.RawMessage) string {
+	if len(input) == 0 {
+		return ""
+	}
+	var items []struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(input, &items) != nil {
+		return ""
+	}
+	for _, it := range items {
+		for _, c := range it.Content {
+			const open, close = "<cwd>", "</cwd>"
+			i := strings.Index(c.Text, open)
+			if i < 0 {
+				continue
+			}
+			rest := c.Text[i+len(open):]
+			j := strings.Index(rest, close)
+			if j < 0 {
+				continue
+			}
+			if dir := strings.TrimSpace(rest[:j]); filepath.IsAbs(dir) {
+				return filepath.Clean(dir)
+			}
+		}
+	}
+	return ""
+}
+
+// ownerOf reads the identity Codex reports for the session, for the operator.
 func ownerOf(m map[string]string) string {
 	for _, k := range []string{"session_name", "thread_name", "session_id", "cwd"} {
 		if v := strings.TrimSpace(m[k]); v != "" {
@@ -436,15 +670,6 @@ func ownerOf(m map[string]string) string {
 		}
 	}
 	return "codex"
-}
-
-func workspaceOf(m map[string]string) string {
-	for _, k := range []string{"cwd", "workspace", "project"} {
-		if v := strings.TrimSpace(m[k]); v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // renderPrompt turns the Responses input into the text a person pastes into
@@ -651,14 +876,27 @@ func (p *Provider) promptPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	// The harness note states the actual authority this turn has: the broker
+	// checks the root, so telling the model "no" in the prompt is not enough,
+	// and telling it "yes" in a root it does not have would be a lie.
+	harness := ""
+	if p.Harness != nil && t.Workspace != "" {
+		harness = "<p>Tools: <b>enabled</b> for <code>" + html.EscapeString(t.Workspace) +
+			"</code>. Call them with the <code>cwl_</code> prefix; the broker refuses anything outside a trusted root.</p>"
+	} else if p.Harness != nil {
+		harness = "<p>Tools: <b>off this turn</b> — Codex reported no workspace for it, so the broker grants nothing.</p>"
+	} else {
+		harness = "<p>Tools: <b>off</b> — the Full Harness is disabled; this is a text handoff.</p>"
+	}
 	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>cwl task %s</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem}textarea{width:100%%;height:60vh;font:12px/1.4 ui-monospace}code{background:#eee}</style>
 <h1>Task %s</h1><p>owner <code>%s</code> · workspace <code>%s</code> · %s</p>
+%s
 <p>Open <a href="https://chatgpt.com/" target="_blank" rel="noreferrer">ChatGPT</a>, <b>%s</b>, paste, pick your model and effort, then send.</p>
 <textarea readonly>%s</textarea>
 <p>Then hand the answer back with <code>cwl web push %s --file answer.txt</code>.</p>`,
 		html.EscapeString(t.ID), html.EscapeString(t.ID), html.EscapeString(t.Owner),
-		html.EscapeString(t.Workspace), html.EscapeString(t.State), chatAction(t.State),
+		html.EscapeString(t.Workspace), harness, html.EscapeString(t.State), chatAction(t.State),
 		html.EscapeString(t.Prompt), html.EscapeString(t.ID))
 }
 
@@ -678,12 +916,17 @@ func (p *Provider) harnessAcquire(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Task string `json:"task"`
+		Dir  string `json:"dir"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	g, err := p.Harness.Acquire(r.Context(), in.Task)
+	dir := in.Dir
+	if dir == "" {
+		dir = p.Dirs().Get(in.Task)
+	}
+	g, err := p.Harness.AcquireIn(r.Context(), in.Task, dir)
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
