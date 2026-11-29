@@ -1,0 +1,382 @@
+package localapi
+
+// The task job board: one entry per Codex turn that waits for a ChatGPT Web
+// conversation and carries its answer back. It holds no inference; it routes.
+//
+// Who may act: only a caller holding the provider bearer, which is written 0600
+// into the cwl state dir and never leaves this host. That is the single gate —
+// no second token to remember. A task that already ended refuses every later
+// push or finish, so a stale answer cannot replay into another turn.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ClaimTTL bounds how long an unclaimed task waits for the operator.
+const ClaimTTL = 10 * time.Minute
+
+// TaskTTL bounds one finished task's record.
+const TaskTTL = 40 * time.Minute
+
+// AnswerMaxBytes bounds the assistant text mirrored into one response.
+const AnswerMaxBytes = 1 << 20
+
+// WSTool is one native Codex tool call as the ChatGPT side asked for it.
+type WSTool struct {
+	CallID string          `json:"call_id"`
+	Name   string          `json:"name"`
+	Args   json.RawMessage `json:"arguments"`
+}
+
+// Piece is one increment of a ChatGPT answer handed back to Codex: assistant
+// text, or a request to run one native tool.
+type Piece struct {
+	Kind string
+	Text string
+	Tool WSTool
+}
+
+// ParsePiece accepts one JSON object: `text`, `tool_call`, or the whole
+// envelope. An empty object is refused rather than accepted as an empty answer.
+func ParsePiece(raw []byte) (Piece, error) {
+	var shape struct {
+		Kind  string   `json:"kind"`
+		Text  *string  `json:"text"`
+		Tool  *WSTool  `json:"tool"`
+		Tool2 *WSTool  `json:"tool_call"`
+		Calls []WSTool `json:"tool_calls"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		// A bare JSON string is the operator pasting plain prose.
+		var text string
+		if json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) != "" {
+			return Piece{Kind: "text", Text: text}, nil
+		}
+		return Piece{}, fmt.Errorf("turn is not JSON: %w", err)
+	}
+	p := Piece{Kind: shape.Kind}
+	if shape.Text != nil {
+		p.Text = *shape.Text
+	}
+	switch {
+	case shape.Tool != nil:
+		p.Tool = *shape.Tool
+	case shape.Tool2 != nil:
+		p.Tool = *shape.Tool2
+	case len(shape.Calls) == 1:
+		p.Tool = shape.Calls[0]
+	case len(shape.Calls) > 1:
+		return Piece{}, errors.New("send one tool_call per turn: cwl runs each call, then waits for the next")
+	}
+	if p.Kind == "" {
+		switch {
+		case p.Tool.Name != "":
+			p.Kind = "tool_call"
+		case p.Text != "":
+			p.Kind = "text"
+		default:
+			return Piece{}, errors.New("turn carries no text or tool_call; nothing was accepted")
+		}
+	}
+	switch p.Kind {
+	case "text", "tool_call":
+	default:
+		return Piece{}, fmt.Errorf("unknown turn kind %q: use text or tool_call", p.Kind)
+	}
+	if p.Kind == "tool_call" {
+		if p.Tool.Name == "" || p.Tool.CallID == "" {
+			return Piece{}, errors.New("tool_call needs call_id and name")
+		}
+		if len(p.Tool.Args) == 0 {
+			p.Tool.Args = json.RawMessage(`{}`)
+		}
+	}
+	return p, nil
+}
+
+// Task is one turn as the operator's terminal sees it. Prompt is filled only
+// for the operator's own claim, never in a listing.
+type Task struct {
+	ID        string    `json:"id"`
+	Owner     string    `json:"owner"`
+	Workspace string    `json:"workspace"`
+	State     string    `json:"state"`
+	Answer    string    `json:"answer,omitempty"`
+	Excerpt   string    `json:"prompt_excerpt"`
+	Prompt    string    `json:"prompt,omitempty"`
+	Step      int       `json:"step"`
+	Tools     int       `json:"tool_calls"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// call is one native tool call waiting for Codex to run it.
+type call struct {
+	id      string
+	callID  string
+	name    string
+	args    json.RawMessage
+	emitted bool
+}
+
+// webTask is the live record.
+type webTask struct {
+	mu      sync.Mutex
+	job     Task
+	texts   []string
+	pending []*call
+	ended   bool
+}
+
+// Profile is what the board needs from the provider.
+type Profile struct {
+	Log func(string)
+}
+
+// TurnView is one Codex turn distilled into what a Web conversation needs.
+type TurnView struct {
+	Owner     string
+	Workspace string
+	Prompt    string
+}
+
+// Board is the task registry. One per provider process.
+type Board struct {
+	mu    sync.Mutex
+	tasks map[string]*webTask
+	order []string
+}
+
+// NewBoard starts an empty registry.
+func NewBoard() *Board { return &Board{tasks: map[string]*webTask{}} }
+
+// Register records a Codex turn and returns the claimable task id.
+func (b *Board) Register(p Profile, view TurnView) (string, error) {
+	if strings.TrimSpace(view.Prompt) == "" {
+		return "", errors.New("this turn carries no prompt text to hand over")
+	}
+	now := time.Now()
+	id := "resp_" + randomID() + randomID()
+	t := &webTask{}
+	t.job = Task{
+		ID: id, Owner: view.Owner, Workspace: view.Workspace, State: "new",
+		Prompt: view.Prompt, Excerpt: excerpt(view.Prompt),
+		CreatedAt: now, ExpiresAt: now.Add(ClaimTTL),
+	}
+	b.mu.Lock()
+	b.tasks[id] = t
+	b.order = append(b.order, id)
+	if len(b.order) > 200 {
+		b.order = append([]string(nil), b.order[len(b.order)-200:]...)
+		keep := make(map[string]bool, len(b.order))
+		for _, old := range b.order {
+			keep[old] = true
+		}
+		for old := range b.tasks {
+			if !keep[old] {
+				delete(b.tasks, old)
+			}
+		}
+	}
+	b.mu.Unlock()
+	if p.Log != nil {
+		p.Log(fmt.Sprintf("task %s waiting for a ChatGPT Web handoff (owner %q, workspace %q)", id, view.Owner, view.Workspace))
+	}
+	return id, nil
+}
+
+// Tasks lists tasks, oldest first, without prompt text.
+func (b *Board) Tasks() []Task {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]Task, 0, len(b.order))
+	for _, id := range b.order {
+		if t := b.tasks[id]; t != nil {
+			out = append(out, t.view(false))
+		}
+	}
+	return out
+}
+
+// Task returns one task without prompt text.
+func (b *Board) Task(id string) (Task, bool) {
+	t := b.find(id)
+	if t == nil {
+		return Task{}, false
+	}
+	return t.view(false), true
+}
+
+// Claim hands the full prompt to the operator.
+func (b *Board) Claim(id string) (Task, error) {
+	t := b.find(id)
+	if t == nil {
+		return Task{}, b.missing(id)
+	}
+	return t.view(true), nil
+}
+
+// Push accepts one piece from the operator's conversation.
+func (b *Board) Push(id string, p Piece) (Task, error) {
+	t := b.find(id)
+	if t == nil {
+		return Task{}, b.missing(id)
+	}
+	if err := t.apply(p); err != nil {
+		return Task{}, err
+	}
+	return t.view(false), nil
+}
+
+// Finish ends the turn: it delivers the queued text and completes the
+// response, or fails it with the operator's reason.
+func (b *Board) Finish(id, reason string) (Task, error) {
+	t := b.find(id)
+	if t == nil {
+		return Task{}, b.missing(id)
+	}
+	t.finish(reason)
+	return t.view(false), nil
+}
+
+// Cancel ends a task by id (dashboard emergency stop).
+func (b *Board) Cancel(id, reason string) bool {
+	t := b.find(id)
+	if t == nil {
+		return false
+	}
+	t.finish(reason)
+	return true
+}
+
+// Texts copies the assistant text pieces pushed so far, in order.
+func (b *Board) Texts(id string) []string {
+	t := b.find(id)
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.texts...)
+}
+
+// Claimed returns the snapshot plus the tool calls Codex must run now.
+func (b *Board) Claimed(id string) (Task, []*call) {
+	t := b.find(id)
+	if t == nil {
+		return Task{}, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []*call
+	for _, c := range t.pending {
+		if !c.emitted {
+			c.emitted = true
+			out = append(out, c)
+		}
+	}
+	return t.job, out
+}
+
+// Delivered marks that Codex received the answer.
+func (b *Board) Delivered(id string) {
+	if t := b.find(id); t != nil {
+		t.mu.Lock()
+		if t.job.State == "done" {
+			t.job.State = "delivered"
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (b *Board) find(id string) *webTask {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tasks[id]
+}
+
+func (b *Board) missing(id string) error {
+	return fmt.Errorf("no task %q is open: it may have finished or expired; run `cwl web tasks`", id)
+}
+
+// apply folds one Web piece into the Codex turn.
+func (t *webTask) apply(p Piece) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended {
+		return errors.New("this task has already finished; Codex asks again for a new one")
+	}
+	if p.Text != "" {
+		t.texts = append(t.texts, p.Text)
+		t.job.Answer = appendCapped(t.job.Answer, p.Text, AnswerMaxBytes)
+	}
+	if p.Tool.Name != "" {
+		for _, old := range t.pending {
+			if old.callID == p.Tool.CallID {
+				return fmt.Errorf("call_id %q was already queued; each call runs once", p.Tool.CallID)
+			}
+		}
+		t.pending = append(t.pending, &call{
+			id: "fc_" + randomID(), callID: p.Tool.CallID, name: p.Tool.Name, args: p.Tool.Args,
+		})
+		t.job.Step++
+	}
+	t.job.Tools = len(t.pending)
+	t.job.State = "running"
+	t.job.ExpiresAt = time.Now().Add(ClaimTTL)
+	return nil
+}
+
+// finish closes the turn exactly once.
+func (t *webTask) finish(reason string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended {
+		return
+	}
+	t.ended = true
+	t.job.ExpiresAt = time.Now().Add(TaskTTL)
+	if strings.TrimSpace(t.job.Answer) == "" {
+		t.job.State = "failed"
+		if reason == "" {
+			reason = "the ChatGPT Web turn ended without an answer"
+		}
+		t.job.Answer = reason
+		return
+	}
+	t.job.State = "done"
+}
+
+func (t *webTask) view(replay bool) Task {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v := t.job
+	if !replay {
+		v.Prompt = ""
+	}
+	return v
+}
+
+func excerpt(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	return s
+}
+
+func appendCapped(s, add string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	s += add
+	if len(s) > n {
+		s = s[:n]
+	}
+	return s
+}

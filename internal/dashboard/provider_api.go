@@ -2,12 +2,12 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
-
-	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // providerState is the Model Provider page content: endpoint, bearer presence,
@@ -21,28 +21,50 @@ func (s *Server) providerState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// providerLogin runs the documented ChatGPT sign-in. The operator approves in
-// their own browser; the answer carries the account, never a token.
-func (s *Server) providerLogin(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), localapi.LoginTimeout+30*time.Second)
-	defer cancel()
-	a, err := s.mgr.LoginChatGPT(ctx)
-	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
+// providerTaskClaim shows the paste-ready prompt for one turn. The dashboard
+// reads it from the loopback control plane with the provider bearer, exactly as
+// `cwl web claim` does, so both paths exercise the same gate.
+func (s *Server) providerTaskClaim(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
 		return
 	}
-	cat, rerr := s.mgr.RefreshCatalog(ctx)
-	out := map[string]any{"account": a, "catalog": cat}
-	if rerr != nil {
-		out["warning"] = errText(rerr)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	st := s.mgr.Provider(ctx)
+	if !st.Running {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the provider listener is not running; press Start"})
+		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	tok, err := s.mgr.ProviderToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
+		return
+	}
+	out, code, err := controlGet(ctx, st.Addr, "/control/claim?id="+id, tok)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errText(err)})
+		return
+	}
+	writeJSON(w, code, out)
 }
 
-// providerLogout forgets the account and empties the model catalog.
-func (s *Server) providerLogout(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.LogoutChatGPT(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
+// providerTaskCancel ends one turn: the dashboard's emergency stop.
+func (s *Server) providerTaskCancel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errText(err)})
+		return
+	}
+	if in.Reason == "" {
+		in.Reason = "cancelled from the dashboard"
+	}
+	if !s.mgr.CancelTask(in.ID, in.Reason) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no such task"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -111,9 +133,7 @@ func (s *Server) providerTest(w http.ResponseWriter, r *http.Request) {
 	if err2 != nil {
 		res["error"] = errText(err2)
 	}
-	if st.Catalog.Err != "" {
-		res["backend_error"] = st.Catalog.Err
-	}
+	res["backend"] = st.Catalog.Backend
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -190,6 +210,26 @@ func (s *Server) tokenRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "length": len(tok)})
+}
+
+// controlGet issues one authenticated GET against the loopback control plane
+// and returns the decoded body with its status code.
+func controlGet(ctx context.Context, addr, path, token string) (any, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer res.Body.Close()
+	var out any
+	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&out); err != nil {
+		return nil, res.StatusCode, err
+	}
+	return out, res.StatusCode, nil
 }
 
 // probeURL issues one GET with an optional bearer and returns the status code.

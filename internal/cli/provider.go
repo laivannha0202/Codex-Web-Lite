@@ -12,7 +12,6 @@ import (
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
-	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // runProvider serves the local Responses endpoint Codex selects. It is the
@@ -25,7 +24,7 @@ func runProvider(ctx context.Context, env Env, args []string) int {
 			return 1
 		}
 		defer mgr.Close()
-		return providerAccount(ctx, env, args, mgr)
+		return providerInfo(ctx, env, args, mgr)
 	}
 	fs := flag.NewFlagSet("provider", flag.ContinueOnError)
 	addr := fs.String("addr", "", "loopback listen address (default: saved, 127.0.0.1:8766)")
@@ -52,9 +51,6 @@ func runProvider(ctx context.Context, env Env, args []string) int {
 	}
 	cat := mgr.Catalog(ctx)
 	fmt.Fprintf(env.Stderr, "provider: http://%s/v1  backend=%s models=%d\n", mgr.ProviderAddr(), cat.Backend, len(cat.Entries))
-	if cat.Err != "" {
-		fmt.Fprintf(env.Stderr, "provider: %s\n", cat.Err)
-	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()
@@ -118,42 +114,22 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 	}
 }
 
-// providerAccount handles `cwl provider login|logout|status|models`.
-func providerAccount(ctx context.Context, env Env, args []string, mgr *app.Manager) int {
+// providerInfo handles `cwl provider status|models`.
+func providerInfo(ctx context.Context, env Env, args []string, mgr *app.Manager) int {
 	switch args[0] {
-	case "login":
-		fmt.Fprintf(env.Stderr, "opening the ChatGPT sign-in page; approve %q in the browser\n", localapi.ActivationScope)
-		a, err := mgr.LoginChatGPT(ctx)
-		if err != nil {
-			fmt.Fprintf(env.Stderr, "cwl provider login: %s\n", oneLine(err))
-			return 1
-		}
-		fmt.Fprintf(env.Stdout, "signed in as %s (plan %s, expires %s)\n", valueOr(a.Email, "unknown"), valueOr(a.Plan, "unspecified"), a.Expiry.Format(time.RFC3339))
-		return 0
-	case "logout":
-		if err := mgr.LogoutChatGPT(); err != nil {
-			fmt.Fprintf(env.Stderr, "cwl provider logout: %s\n", oneLine(err))
-			return 1
-		}
-		return 0
 	case "models":
-		cat := mgr.Catalog(ctx)
-		if cat.Err != "" {
-			fmt.Fprintf(env.Stderr, "cwl provider models: %s\n", cat.Err)
-			return 1
-		}
-		for _, e := range cat.Entries {
-			fmt.Fprintf(env.Stdout, "%-32s %s\n", e.Slug, e.Display)
+		for _, e := range mgr.Catalog(ctx).Entries {
+			fmt.Fprintf(env.Stdout, "%-16s %s\n", e.Slug, e.Display)
 		}
 		return 0
 	case "status":
-		a, err := mgr.Account()
-		if err != nil {
-			fmt.Fprintln(env.Stdout, "chatgpt  not signed in (run `cwl provider login`)")
-			return 1
-		}
-		fmt.Fprintf(env.Stdout, "chatgpt  %s plan=%s expires=%s\n", valueOr(a.Email, "unknown"), valueOr(a.Plan, "unspecified"), a.Expiry.Format(time.RFC3339))
-		fmt.Fprintf(env.Stdout, "provider %s\n", mgr.ProviderAddr())
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		st := mgr.Provider(ctx)
+		fmt.Fprintf(env.Stdout, "provider  %s  %s\n", st.BaseURL, onOff(st.Running))
+		fmt.Fprintf(env.Stdout, "codex     %s\n", valueOr(st.Codex.Version, "not found"))
+		fmt.Fprintf(env.Stdout, "harness   %s\n", onOff(st.HarnessUp))
+		fmt.Fprintf(env.Stdout, "tasks     %d open\n", len(st.Tasks))
 		return 0
 	default:
 		fmt.Fprintf(env.Stderr, "cwl provider: unknown subcommand %q\n\n"+usageProvider, args[0])
@@ -161,16 +137,14 @@ func providerAccount(ctx context.Context, env Env, args []string, mgr *app.Manag
 	}
 }
 
-const usageProvider = `cwl provider — the ChatGPT-backed model endpoint Codex selects
+const usageProvider = `cwl provider — the ChatGPT Web handoff endpoint Codex selects
 
-cwl provider login     sign in to ChatGPT in the browser (plan usage)
-cwl provider logout    forget the account and its model catalog
-cwl provider status    show the signed-in account and the endpoint
-cwl provider models    list the account's model catalog
 cwl provider           serve 127.0.0.1:8766/v1 until Ctrl-C
+cwl provider status    show the endpoint, Codex integration and open tasks
+cwl provider models    list the two handoff models
 
-Inference goes to the documented plan-usage endpoint with the account's own
-token. No browser session is read, no key is invented, no other model answers.
+No inference happens here. Each Codex turn becomes a task you hand to your own
+ChatGPT Web conversation; cwl reports the answer back. Run "cwl web" to drive it.
 `
 
 // printCodex reports detection facts, never a secret.
@@ -182,6 +156,13 @@ func printCodex(env Env, info integration.Info) {
 	if info.Err != "" {
 		fmt.Fprintf(env.Stdout, "problem %s\n", info.Err)
 	}
+}
+
+func onOff(ok bool) string {
+	if ok {
+		return "on"
+	}
+	return "off"
 }
 
 func valueOr(v, fallback string) string {

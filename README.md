@@ -5,13 +5,15 @@
 1. **MCP tool server** — ChatGPT là bộ suy luận; `cwl` chỉ công bố công cụ
    (đọc/ghi tệp, patch, git, build, test) qua Model Context Protocol. Không có
    model client, không API key.
-2. **Model provider cho Codex** (tuỳ chọn) — `cwl` phục vụ endpoint **Responses**
-   trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model, và chuyển tiếp
-   lên `api.openai.com/v1/responses` bằng token **Sign in with ChatGPT (plan usage)**
-   của chính tài khoản bạn. Codex giữ nguyên harness: tools, sandbox, approval.
+2. **ChatGPT Web handoff provider cho Codex** (tuỳ chọn) — `cwl` phục vụ endpoint
+   **Responses** trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model.
+   Mỗi lượt của Codex thành một **task**: bạn dán prompt vào chính cuộc trò chuyện
+   ChatGPT Web của mình, rồi trả câu trả lời về (`cwl web push`). Không có suy luận
+   nào trong `cwl`. Codex giữ nguyên harness: tools, sandbox, approval.
 
-Không đọc session trình duyệt, không trích cookie, không dùng API key trả tiền
-riêng, không chạy model thay thế, không vá binary.
+Không đọc session trình duyệt, không trích cookie, không dùng API key, không gọi
+endpoint model nào, không chạy model thay thế, không vá binary. Tự động gửi prompt
+lên chatgpt.com rồi đọc lại câu trả lời là **AUTOMATIC_WEB_BACKEND_BLOCKED**.
 
 Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 `github.com/modelcontextprotocol/go-sdk` v1.8.0.
@@ -33,9 +35,10 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Không mồ côi tiến trình: tắt `cwl.exe` ⇒ `tunnel-client` chết theo, cổng 8765/8790 được trả | PASS |
 | Nhận diện Codex CLI thật `0.171.0-alpha.13.2`, cài/gỡ profile `cwl` | PASS (máy này) |
 | Codex thật → `cwl provider` → backend: lượt văn bản + vòng tool (`exec_command` chạy, `echo CWL_E2E_OK`) | PASS (backend là **stub** gắn nhãn, chạy trên bản trước khi chuyển sang route ChatGPT) |
-| Route plan usage (`api.openai.com/v1/responses`) | Test giao thức PASS với fixture httptest (SSE nguyên văn, 429 giữ 429); lượt thật **BLOCKED** — cần tài khoản duyệt consent |
-| Chất lượng suy luận với model thật | **BLOCKED** (không có backend cục bộ nào được cài) |
-| Provider: 401 thiếu/sai bearer, 400 model lạ, từ chối `store:true` | PASS |
+| Provider handoff: catalog 2 slug, 401 thiếu/sai bearer, 400 model lạ, lượt văn bản, `tool_call` ⇒ `function_call`, trả lời rỗng ⇒ failed, cancel, push sau khi kết thúc ⇒ 409 | PASS (test thuần Go) |
+| Full Harness: capability là cổng duy nhất, tool lạ bị từ chối, mutation lặp lại bị từ chối, ghi cần duyệt | PASS (test thuần Go) |
+| Tự động gửi prompt vào chatgpt.com + đọc câu trả lời | **AUTOMATIC_WEB_BACKEND_BLOCKED** — không DOM automation, không cookie |
+| Lượt Codex thật trên máy này qua handoff (`codex -p cwl exec`) | **BLOCKED** — sai/thiếu binary Codex trên PATH; cần thao tác tay ở chatgpt.com |
 | Dashboard tab Provider/Codex trên Chromium thật (start, test 401→200, install/remove) | PASS |
 | ChatGPT web gọi thật + tunnel thật (cần Platform org + runtime key) | **BLOCKED** |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |

@@ -1,10 +1,11 @@
 # Codex Web Lite — implementation specification
 
-Version: 6.0 MCP tool server + ChatGPT plan-usage model provider | 2026-11-29 |
-Supersedes 5.0: the provider's upstream is no longer a local inference server
-(LM Studio/Ollama, removed) but the operator's own ChatGPT account through the
-documented Sign-in with ChatGPT plan-usage interface. The zero-inference MCP
-runtime is unchanged and still enforced by the boundary test.
+Version: 7.0 MCP tool server + ChatGPT Web handoff provider | 2026-11-29 |
+Supersedes 6.0: the provider no longer calls any inference API. Each Codex turn
+becomes a task handed to the operator's own ChatGPT Web conversation, and the
+answer comes back through cwl. `cwl` performs no inference, holds no OpenAI or
+Codex credential, and automates no browser. The zero-inference MCP runtime is
+unchanged and still enforced by the boundary test.
 
 ## 1. Objective (authoritative)
 
@@ -12,20 +13,21 @@ Two halves, deliberately separate:
 
 1. **Tool server (4.0, unchanged).** ChatGPT is the reasoning side; `cwl` only
    exposes tools over MCP. This path contains no model client and no API key.
-2. **Model provider (opt-in).** `cwl` serves Codex CLI/Desktop as a Responses
-   endpoint on loopback. Its one upstream is `api.openai.com/v1/responses`
-   called with the operator's own ChatGPT account token, obtained through the
-   documented **Sign in with ChatGPT** OAuth flow (`dynamic_agent_client`,
-   PKCE, loopback callback, JWKS-verified ID token, scope
-   `chatgpt.tokens.use.direct`). Codex keeps its own harness (tools, sandbox,
-   approvals); the provider only authenticates and relays.
+2. **Web handoff provider (opt-in).** `cwl` serves Codex CLI/Desktop as a
+   Responses endpoint on loopback. Every turn becomes one task: cwl renders the
+   turn as a paste-ready prompt, the operator sends it in their own ChatGPT Web
+   conversation, and the reply is pushed back into the same task. cwl holds no
+   inference client, makes no outbound model request, and reads no cookie,
+   session or token. Codex keeps its own harness (tools, sandbox, approvals) and
+   executes every tool itself.
 
 - MCP is the exclusive AI-to-tool protocol; the MCP binary contains no model
   client, no inference request, no API key, no provider fallback.
-- The provider calls exactly one hosted API, the one OpenAI documents for this
-  flow. It never automates the ChatGPT web app, never reads a browser session or
-  cookie, never extracts Codex credentials, never rotates accounts and never
-  substitutes another model when the account's list lacks the requested one.
+- The provider calls no hosted API at all. Automatic submission to chatgpt.com
+  (DOM automation, session reuse, output scraping) is refused and reported as
+  `AUTOMATIC_WEB_BACKEND_BLOCKED`; the manual handoff is the supported route. It
+  never reads a browser session or cookie, never extracts Codex credentials,
+  never rotates accounts and never substitutes another model.
 - `cwl` serves MCP over stdio (local clients, offline checks) and Streamable HTTP
   for ChatGPT web, reached through the operator's public HTTPS endpoint or the
   official OpenAI Secure MCP Tunnel. `cwl` never opens a public interface.
@@ -37,8 +39,8 @@ Two halves, deliberately separate:
 
 If a task would require a model call in the MCP path it is out of scope, not
 reimplemented. Using a ChatGPT subscription as a model backend is supported
-**only** through the documented plan-usage interface above; consumer-web
-automation and token extraction remain forbidden by §9.
+**only** through the manual Web handoff above; consumer-web automation and token
+extraction remain forbidden by §9.
 
 The reference project (`miuuyy/codex-chatgpt-web`, MIT, 6.2.0) reaches ChatGPT
 Web through an Electron browser worker that types into the web UI. That
@@ -53,7 +55,8 @@ ledger.
 | `cwl mcp-probe` | Offline conformance check: real in-memory MCP session, lists tools with `readOnlyHint`, optionally invokes one. No network, no account. |
 | `cwl tunnel` | Serves the loopback endpoint and supervises the official `tunnel-client` (discovery, `doctor`, health/ready, restart backoff, graceful shutdown, secret-free argv). |
 | `cwl doctor` | Offline prerequisite report: build, workspace, token file, tunnel client, tunnel identity, running listener. |
-| `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects; upstream is the signed-in ChatGPT account. `login`/`logout`/`status`/`models` manage that account. |
+| `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects. No inference: each turn waits for a Web handoff. `status`/`models` report the endpoint and the two fixed slugs. |
+| `cwl web` | The handoff driver: `tasks`, `claim <id>`, `push <id> --text/--file/--json`, `finish`, `cancel`, and `harness acquire/invoke/pending/allow/deny/release`. |
 | `cwl codex install/remove/status/launch/profile` | Writes/removes one `cwl.config.toml` plus a generated catalog in `CODEX_HOME`; launches `codex -p cwl`. Never edits `config.toml`, never reads `auth.json`, never patches a binary. |
 | `cwl version`, `cwl help` | Build identity and the full surface. |
 
@@ -83,31 +86,34 @@ and the DPAPI keystore, and `cmd/cwl` may not import the provider package.
 Codex CLI/Desktop (own harness: tools, sandbox, approvals)
         │  Responses API · loopback only · own bearer (CWL_LOCAL_TOKEN)
         ▼
-  cwl provider ── internal/localapi ──► api.openai.com/v1/responses
-        │                                  (SSE relayed verbatim)
-        ├── siwc      OAuth loopback + PKCE, issued client ID retained, ID token verified against JWKS
-        ├── models    GET /v1/models with the account token; only `visibility: list`
-        ├── catalog   codex-catalog.json: model_catalog_json Codex must parse
-        └── token     provider bearer in DPAPI, constant-time compare, 401 without it
+  cwl provider ── internal/localapi ──► task board ──► operator's own chat
+        │                                   ▲            (paste prompt)
+        │                                   └── /control/push (answer)
+        ├── catalog  two fixed rows: cwl-web, cwl-web-thinks
+        ├── board    ClaimTTL 10m · TaskTTL 40m · answer cap 1 MiB
+        ├── token    provider bearer in DPAPI, constant-time, 401 without it
+        └── harness  internal/harness: native MCP tools for the Web turn
 ```
 
-- **What is advertised is what the account lists.** Slugs are the account's own;
-  `cwl-auto` resolves to the operator's default (else the first) listed model,
-  and an unknown model is `400`, never a quiet redirect.
-- **The request is relayed as sent.** Every field Codex writes — tools
-  (function, custom/freeform, namespace bundles), reasoning effort, images,
-  instructions — reaches the upstream unchanged; only `model` is resolved.
-- **The stream is relayed as received.** Event names, ids, order, output items
-  and usage are the account's own; nothing is synthesised. A non-200 is mapped
-  to a truthful status (429 stays 429, 401 stays 401) with the upstream message.
-- `store: true` is refused: plan usage requires `store=false`.
-- The instructions Codex uses are its own, taken from `codex debug models
-  --bundled`; a short truthful fallback is used when that command is missing.
-- A context window is written into the catalog only when the account reports one
-  or Codex's bundled catalog supplies it; no budget is invented.
-- Failure is honest: with no signed-in account (or a grant without
-  `chatgpt.tokens.use.direct`) the catalog is empty, carries the reason, and
-  every request is refused. Nothing is answered by a stub.
+- **The catalog is fixed and truthful**: two slugs, one backend
+  (`chatgpt-web`), `inference: "none"` in `/healthz`, token counts reported as 0
+  because cwl never measured them.
+- **The prompt is a rendering, not a forward.** Instructions, transcript and
+  tool results are formatted for a human to paste; image bytes are named, never
+  copied. A turn with no text is refused, not answered by a stub.
+- **The answer comes back once.** Text streams to Codex as it is pushed; a
+  `tool_call` becomes a native `function_call` item that Codex executes itself,
+  and the next turn carries that result back into the prompt. A task that
+  already ended refuses later pushes, so a stale answer cannot replay.
+- **Failure is honest**: nothing claimed within 10 minutes fails the turn naming
+  `cwl web claim`; an empty finish fails it with a reason Codex reports;
+  cancellation is honoured on both `/v1/responses/{id}/cancel` and the control
+  plane.
+- **Full Harness (opt-in)**: `internal/harness` gives the Web conversation the
+  same 19 native tools a local client gets, in one workspace, under the operator's
+  write/exec policy. Every write and command still waits for the operator's
+  `/harness/approval` answer, a mutation with identical arguments runs once per
+  capability, and capability expiry or release stops access.
 
 Rules: the only secret `cwl` owns is the MCP bearer token (`$CWL_HOME/mcp-token`,
 private dir, or `CWL_MCP_TOKEN`). Tunnel identity (`CWL_TUNNEL_ID`,
@@ -182,7 +188,8 @@ serving a request.
 | Tunnel argv and logs carry no secret | `tunnel_test.go` |
 | Token file removed when the run ends | `tunnel_test.go` |
 | MCP packages cannot reach the provider package | `boundary_test.go` (`go list -deps` on four tool packages) |
-| Provider refuses unknown model, `store:true`, missing/wrong bearer | `internal/localapi/provider_test.go` |
+| Provider refuses unknown model, missing/wrong bearer, claims nothing it cannot do | `internal/localapi/provider_test.go` |
+| Capability is the only tool gate; unadvertised tool, replayed mutation and unanswered write all refused | `internal/harness/broker_test.go` |
 | Install touches only the profile; remove refuses foreign files | `internal/integration/integrate_test.go` |
 
 ## 8. Verification gates
@@ -193,16 +200,16 @@ patch and read-window parsers; `CGO_ENABLED=0` cross-builds for linux/amd64 and
 darwin/arm64; `cwl mcp-probe --invoke`; HTTP smoke (401, `/healthz`, real
 `initialize`); dependency proof on `cmd/cwl`.
 
-Plus the provider gates: the `internal/localapi` fixture tests, and a real Codex turn
-against the real provider (text turn, tool round trip, `codex -p cwl exec`,
-`tokens used` reported). That turn used a **stub backend** on the earlier
-local-inference build. The current provider's protocol gates run against an
-httptest fixture of the documented endpoints; a real plan-usage turn is BLOCKED
-because it needs the operator to approve the consent screen.
+Plus the provider gates: `internal/localapi/provider_test.go` (catalog, bearer,
+unknown model, text round trip, tool round trip, empty answer, cancel, stale
+push), `internal/harness/broker_test.go` (capability gate, unadvertised tool,
+replayed mutation, operator-approved write), and one real `codex -p cwl exec`
+turn with a handoff driven by `cwl web`. The automatic Web backend is BLOCKED by
+design (`AUTOMATIC_WEB_BACKEND_BLOCKED`), not attempted.
 
 Live gates need the operator's account and are reported `BLOCKED`, never `PASS`:
-ChatGPT adding the server, plan entitlement, real tunnel, write confirmation in
-the host UI, a real account turn,
+ChatGPT adding the server, real tunnel, write confirmation in the host UI, a
+real Codex turn on this host (needs the Codex binary on PATH),
 
 ## 9. Non-goals
 
@@ -211,6 +218,6 @@ provider fallback, unauthenticated public MCP, inbound firewall ports, an
 unsandboxed arbitrary shell, RAG/vector DB, Docker/Redis as requirements, a
 second agent engine, reimplementation of the tunnel protocol.
 
-The provider is **not** a general hosted-API proxy: it forwards only to the one
-documented plan-usage endpoint with the operator's own account token, and it holds no
-OpenAI credential. Making ChatGPT Web reason for Codex is NOT SUPPORTED (§1).
+The provider is **not** a hosted-API proxy: it holds no OpenAI credential and
+calls no model endpoint. Automatic submission to chatgpt.com is NOT SUPPORTED
+and is reported `AUTOMATIC_WEB_BACKEND_BLOCKED`; only the manual handoff exists.

@@ -1,11 +1,13 @@
-# Implementation progress — MCP runtime + ChatGPT plan-usage provider (PROVIDER-2)
+# Implementation progress — MCP runtime + ChatGPT Web handoff provider (PROVIDER-3)
 
 Status: the MCP half is unchanged (pure MCP over stdio/HTTP, official tunnel
-supervised). The provider half was rebuilt this session: the local
-LM Studio/Ollama route is deleted, and the one upstream is now the operator's
-own ChatGPT account through the documented **Sign in with ChatGPT plan usage**
-interface. Live account gates remain BLOCKED: they need a human to approve the
-consent screen.
+supervised). The provider half was rebuilt again this session: the account
+sign-in and hosted-API forward are deleted, and every Codex turn is now a
+**manual Web handoff** — cwl renders the turn as a paste-ready prompt, the
+operator sends it in their own ChatGPT Web conversation, and the answer is
+pushed back into the same task. No inference, no OpenAI or Codex credential, no
+browser automation. The automatic Web backend is refused and reported
+`AUTOMATIC_WEB_BACKEND_BLOCKED`.
 
 Status: product path is pure MCP over stdio/HTTP, with the official tunnel
 supervised. Offline gates and the local read-only HTTP/doctor gates pass; the
@@ -15,14 +17,15 @@ key.
 
 ## Resume instructions
 
-Read `AGENTS.md`, `PROJECT_SPEC.md` (v6.0), `docs/COMPATIBILITY.md` §B/§B2/§B3, then
-this file. The provider package is `internal/localapi` (`siwc.go` = OAuth +
-account, `engine.go` = relay, `discover.go` = account model list). The old chat
-completions converter (`convert.go`) and LM Studio/Ollama discovery are deleted;
-`git log` keeps them. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
-`internal/workspace` + `internal/tunnel` + `internal/proc`. The SIWC/inference
-code lives only on the local branch `legacy/siwc-inference` (`20fd67d`); `main`
-does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
+Read `AGENTS.md`, `PROJECT_SPEC.md` (v7.0), `docs/COMPATIBILITY.md` §B/§B3, then
+this file. The provider package is `internal/localapi` (`discover.go` = two fixed
+slugs, `jobs.go` = task board, `engine.go` = Responses surface + control plane,
+`token.go` = profile + bearer). `internal/harness` is the opt-in broker that gives
+the Web conversation the native tools. The product path is `cmd/cwl` →
+`internal/cli` → `internal/mcpserver` + `internal/workspace` + `internal/tunnel` +
+`internal/proc`. `internal/localapi` stays unreachable from those packages, and
+`TestProductPathHasNoInferenceOrCredentials` proves the binary holds no model
+client.
 
 ## Phase table
 
@@ -38,7 +41,9 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | MCP-2g Verification | DONE (offline) | commands and exit codes below |
 | MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
 | PROVIDER-1 Native Codex provider | DONE (protocol PASS, inference BLOCKED) | `internal/localapi` (discover, convert, engine, catalog, token, transport), `internal/integration` (one-file profile), `cmd/cwl provider|codex`, dashboard Provider/Codex pages; real `codex-cli 0.171.0-alpha.13.2` completed a text turn and an `exec_command` round trip against it — upstream was a **labelled stub**, no LM Studio/Ollama on this host |
-| PROVIDER-2 ChatGPT plan-usage provider | DONE (protocol PASS, live account BLOCKED) | `internal/localapi` rebuilt: `siwc.go` (OAuth loopback + PKCE, JWKS verification, refresh, `/v1/models`), `engine.go` (verbatim SSE relay to `api.openai.com/v1/responses`), `discover.go` (account catalog); `convert.go`/`catalog.go` (chat-completions) deleted; `cwl provider login|logout|status|models`, dashboard Provider page with account/plan. Live authorize returns `400 invalid_authorize_client`, so no real turn is claimed |
+| PROVIDER-2 account-signed hosted inference | REMOVED | the OAuth account client (`siwc.go`) and the API forward were deleted with their tests; no hosted inference path remains |
+| PROVIDER-3 ChatGPT Web handoff provider | DONE (protocol PASS, manual step by design) | `internal/localapi`: `jobs.go` (task board with `ClaimTTL`/`TaskTTL`, answer cap, once-only finish, replay refusal), `engine.go` (Responses surface emitting message and `function_call` items, SSE + buffered, `/control/{tasks,claim,push,finish,cancel}`, `/prompt/{id}`, `/healthz` with `inference:"none"`), `discover.go` (two fixed slugs); `internal/cli/web.go` (`tasks`, `claim`, `push`, `finish`, `cancel`, `harness …`); dashboard Provider page rewritten to the task queue with claim/cancel; tests in `internal/localapi/provider_test.go` |
+| PROVIDER-3 Full Harness broker | DONE (protocol PASS, tool execution opt-in) | `internal/harness`: one capability per task over an in-memory MCP session on the same 19 tools, workspace fixed at `New`, mutation replay refused, capability expiry 15 min, every write/command answered through `/harness/approval`; tests in `internal/harness/broker_test.go` |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
 ## Current environment
@@ -53,25 +58,17 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 - No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
   action taken
 
-## Execution log (PROVIDER-2: ChatGPT plan-usage provider, this session)
+## Execution log (PROVIDER-3: ChatGPT Web handoff provider, this session)
 
 | # | Action | Command | Result |
 |---|---|---|---|
-| Q1 | Delete the local-inference route | `git rm internal/localapi/{convert,catalog}.go` | LM Studio/Ollama discovery and the chat-completions converter are gone; no reference remains in code |
-| Q2 | Login flow | `TestLoginCompletesTheDocumentedFlow` | PKCE, loopback callback, state/nonce, JWKS RS256, activation scope — all asserted against an httptest fixture |
-| Q3 | Refusals | `TestLoginRejectsAForeignState`, `TestLoginRequiresTheActivationScope`, `TestUnknownModelIsRefusedNotSubstituted`, `TestStoreTrueRefused` | each refuses without storing or forwarding anything |
-| Q4 | Relay | `TestResponsesAreForwardedVerbatim`, `TestBufferedPathPassesTheAnswerThrough`, `TestUpstreamRefusalKeepsItsStatus` | event names, ids, order and usage are the account's own; 429 stays 429 |
-| Q5 | Honesty when logged out | `TestNoAccountIsAnHonestRefusal` | `/v1/models` 200 + empty list + reason; `/v1/responses` 400; nothing sent upstream |
-| Q6 | Formatting / vet / tests | `gofmt -l .` (empty), `go vet ./...`, `go test -count=1 ./...` | 0 |
-| Q7 | Race | `CGO_ENABLED=1 CC=D:\tools\mingw\mingw64\bin\gcc.exe go test -race -count=1 ./internal/{localapi,app,dashboard,cli}` | 0 |
-| Q8 | Fuzz | `go test -run=NONE -fuzz=Fuzz{PatchPaths,ReadFileWindow} -fuzztime=5s ./internal/workspace/` | 0 |
-| Q9 | Cross-builds | `CGO_ENABLED=0 GOOS={linux/amd64,darwin/arm64,windows/arm64}` | 0 |
-| Q10 | Release build | `go build -trimpath -ldflags="-s -w" -o bin/cwl.exe ./cmd/cwl` | 0 — 10 873 856 bytes |
-| Q11 | CLI without an account | `cwl provider status` / `models` / `bogus` | 1 with the real reason / 1 with `run \`cwl provider login\`` / 2 with usage — no invention |
-| Q12 | Dashboard, real browser | Provider tab at `127.0.0.1:8793`, 390×844 | account `chưa đăng nhập`, plan `—`, 0 rows, error names the login command, Test reports `không bearer → 401 · có bearer → 200`, login opens the browser, no horizontal overflow, no token in the DOM |
-| Q13 | Live authorize | browser + curl, `client_id=dynamic_agent_client`, loopback `{1455,54321}` × `{/auth/callback,/callback}` | `400 invalid_authorize_client` → BLOCKED, needs client registration on the account side |
-| Q14 | MCP half unchanged | `cwl mcp-probe --invoke workspace_status` | 19 tools listed, `write:false`, `inference:"none"`, answer returned |
-
+| R1 | Delete the account-signed route | `git rm internal/localapi/siwc.go`, `rm internal/localapi/provider_test.go`, `rm internal/app/account.go` | OAuth client, JWKS, refresh, hosted-API forward and its tests are gone; `grep -ri siwc` over `internal`/`cmd` is empty |
+| R2 | Task board | `TestTextHandoffRoundTrip`, `TestPushAfterFinishIsRefused`, `TestParsePieceRejectsEmptyAndMultiCall` | one turn ⇒ one task ⇒ one answer; a finished task refuses later pushes; an empty turn is not an answer |
+| R3 | Tool round trip | `TestToolCallBecomesAFunctionCall` | `tool_call` from the conversation becomes a native `function_call` item; the second turn's prompt carries `[tool result from my machine]` |
+| R4 | Honesty | `TestEmptyAnswerFailsLoudly`, `TestUnknownModelIsRefusedWithTheList`, `TestHealthzReportsNoInference`, `TestEveryRouteNeedsTheProviderBearer` | empty answer ⇒ 503 naming the reason; unknown model ⇒ 400 naming a usable slug; `inference:"none"`; 401 without the bearer |
+| R5 | Full Harness broker | `TestBrokerServesTheNativeTools`, `TestCapabilityIsTheGate`, `TestUnadvertisedToolIsRefused`, `TestWritesNeedTheOperator` | 19 tools reachable under a capability; unknown/released capability refused; unadvertised tool refused; write refused until the operator answers, then runs once |
+| R6 | Formatting / vet / tests | `gofmt -l .` (empty), `go vet ./...`, `go test -count=1 ./...` | 0 |
+| R7 | Dashboard | Provider page rewritten (task queue, claim, emergency stop, harness switches); `internal/dashboard/server_test.go` updated | no sign-in button remains; the page carries no token |
 
 ## Execution log (PROVIDER-1, this session)
 
@@ -130,9 +127,9 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` |
 | 5 | Secure MCP Tunnel end to end | Platform org, tunnel id, runtime API key, installed `tunnel-client` |
 | 6 | Progress notifications received | a host that sends a `progressToken` |
-| 7 | Live sign-in for `cwl provider` | an account whose plan may use the plan-usage interface; `authorize` currently answers `400 invalid_authorize_client` for the documented client |
-| 8 | Real plan-usage turn (models, reasoning, a Codex turn with `tokens used`) | step 7 |
-| 9 | Codex tool round trip on the plan-usage build | step 7 + a Codex CLI on PATH |
+| 7 | Automatic Web backend (send the prompt into chatgpt.com and read the answer back) | a legal non-manual mechanism; refused by design, reported `AUTOMATIC_WEB_BACKEND_BLOCKED` |
+| 8 | Real Codex turn through the handoff on this host (`codex -p cwl exec`) | the Codex binary on PATH (not found here) + the operator pasting into their own chat |
+| 9 | Full Harness round trip in a live chat | steps 8 plus the operator's `/harness/approval` answers |
 
 ## Known gaps
 
@@ -141,11 +138,11 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
   flag surface (verified by `run --help`), but no live control-plane poll has
   been observed: that needs the operator's tunnel id and runtime key.
 - Fuzz runs are short (5–10 s each), not a proof.
-- The plan-usage provider has never carried a real turn on this host: the
-  authorize endpoint rejects the documented client (`400 invalid_authorize_client`),
-  so every inference claim is fixture-level only.
-- Codex CLI is not on PATH here; the `cwl codex` gates were verified on the
-  earlier build and have not been re-run against the plan-usage provider.
+- The handoff provider needs a human in the loop by construction: cwl cannot
+  send the prompt or read the answer itself. Every inference claim is therefore
+  about the routing, never about the model.
+- Codex CLI is not on PATH here; a real `codex -p cwl exec` turn through the
+  handoff has not been run on this build.
 - Local approval is a process-level gate, not an OS one: a program running as
   the same user can type `y <id>` into the console or read the bearer token.
   `ponytail:` upgrade path — require the console answer from a separate Windows

@@ -37,20 +37,19 @@ except for the race gate.
 | `BenchmarkResolve` | 165–193 ns/op, 24 B/op, 2 allocs/op |
 | `FuzzPatchPaths` | 1 726 413 execs / 10 s, no crasher |
 | `FuzzReadFileWindow` | 320 951 execs / 10 s, no crasher |
-| Provider text turn (stub backend, 2 chunks) | 2.5 ms min / 6.3 ms mean, whole SSE read |
-| Provider tool-call turn | 2.2 ms min / 2.7 ms mean |
-| Provider `GET /v1/models` (cache hit) | 0.5 ms min / 0.6 ms mean |
+| Provider text turn (handoff, one push) | measured by `TestTextHandoffRoundTrip`; the cost is one 100 ms poll tick plus the JSON render |
+| Provider tool-call turn | `TestToolCallBecomesAFunctionCall`; one poll tick, no model latency |
+| Provider `GET /v1/models` | fixed two-row catalog, no I/O |
 | `cwl version` / `cwl codex profile` | 12 ms / 16 ms |
 | `cwl mcp-probe --invoke` | 19 ms |
-| Codex turn overhead (real Codex, stub backend) | Codex reported `tokens used 220`; the tool round trip completed in 2.05 s wall, of which the provider contributed ~2 ms |
+| Codex turn overhead (historical: earlier local-backend build, labelled stub) | 2.05 s wall for a tool round trip, provider share ~2 ms; kept as the previous build's record, not a claim about the handoff |
 
 ## Notes
 
-- The provider numbers measure **passthrough overhead only**: the stub backend
-  answers instantly, so the figures exclude real model latency. These numbers
-  date from the local-backend build; the current provider streams the account's
-  own event stream, so its share is the same relay cost. No measurement of real
-  plan inference was possible on this host (no consent-approved account).
+- The provider measures **routing overhead only**: cwl renders the prompt and
+  polls the task board every 100 ms. Wall-clock for a real turn is dominated by
+  the operator typing and sending in their own chat, which is not a cwl cost and
+  is not claimed as a speed figure.
 
 - Every MCP call is a fresh HTTP POST with no session id: stateless Streamable
   HTTP costs no handshake per call beyond `initialize` being repeated by hosts
@@ -60,5 +59,6 @@ except for the race gate.
 - The command budget (110 s default, 115 s cap) sits under the tunnel's 120 s
   request deadline, so a slow build is cut off by cwl before the tunnel drops
   the call.
-- Not measured: real ChatGPT round-trip latency and tunnel overhead. Both need
-  an eligible account and a live tunnel; no number is claimed.
+- Not measured: tunnel overhead and a real end-to-end Codex turn through the
+  handoff. Both need a live tunnel and the Codex binary on this host; no number
+  is claimed.

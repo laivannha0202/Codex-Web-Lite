@@ -208,7 +208,7 @@ func TestNoCredentialReads(t *testing.T) {
 	}
 	cs := connect(t, testWorkspace(t, workspace.Policy{}), nil, nil)
 	res := call(t, cs, "workspace_status", map[string]any{})
-	if !strings.Contains(text(res), "no Codex, SIWC or API key is read") {
+	if !strings.Contains(text(res), "no Codex credential, account token or API key is read") {
 		t.Fatalf("status: %s", text(res))
 	}
 }

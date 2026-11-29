@@ -13,3 +13,6 @@ func randomID() string {
 	}
 	return hex.EncodeToString(b[:])
 }
+
+// PromptMaxBytes bounds the prompt handed over; Codex compacts its own history.
+const PromptMaxBytes = 32 << 20

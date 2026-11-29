@@ -32,7 +32,8 @@ cwl mcp         serve tools to a local MCP client (stdio) or to a tunnel (http)
 cwl mcp-probe   list the advertised tools and invoke one, proving the engine
 cwl tunnel      run the official Secure MCP Tunnel client against this server
 cwl doctor      check this machine's prerequisites, offline
-cwl provider    serve the ChatGPT-backed model endpoint Codex selects (loopback only)
+cwl provider    serve the ChatGPT Web handoff endpoint Codex selects (loopback only)
+cwl web         hand Codex turns to your own ChatGPT Web conversation
 cwl codex       install/remove/status/launch the native Codex integration
 cwl version     print the version
 cwl help        print this text
@@ -69,6 +70,8 @@ func Run(ctx context.Context, env Env, args []string) int {
 		return runDoctor(ctx, env, args[1:])
 	case "provider":
 		return runProvider(ctx, env, args[1:])
+	case "web":
+		return runWeb(ctx, env, args[1:])
 	case "codex":
 		return runCodex(ctx, env, args[1:])
 	default:

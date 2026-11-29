@@ -59,28 +59,53 @@ cannot be reached through ChatGPT. Stop `cwl.exe` and the connection, the tunnel
 client and the listener stop together. If the port is taken,
 `cwl ui --addr 127.0.0.1:9788` picks another, and *Cài đặt* saves it.
 
-## Codex with your ChatGPT account
+## Codex with your own ChatGPT Web conversation
 
 Two extra steps, both reversible, both inside the same dashboard.
 
-1. **Provider** tab → **Đăng nhập ChatGPT**. The system browser opens the
-   documented consent page; approve plan usage. Nothing is stored unless the
-   grant includes `chatgpt.tokens.use.direct`. The same step headless:
-   `cwl provider login`.
-2. **Provider** tab → check *Endpoint* (`http://127.0.0.1:8766/v1`), press
-   **Start**, then **Test Provider**. The test proves the gate: the same URL
-   without the bearer answers `401`, with it `200`. The model table lists exactly
-   what the backend reported.
-3. **Codex** tab → **Install Codex Integration**. Only two files appear:
+1. **Provider** tab → press **Start**. The endpoint is
+   `http://127.0.0.1:8766/v1`; **Test Provider** proves the gate (same URL
+   without the bearer answers `401`, with it `200`). Nothing is signed in here:
+   cwl never holds a ChatGPT, OpenAI or Codex credential.
+2. **Codex** tab → **Install Codex Integration**. Only two files appear:
    `$CODEX_HOME/cwl.config.toml` and `$CWL_HOME/codex-catalog.json`. The page
    shows the exact profile text; nothing else in `CODEX_HOME` is touched.
-4. **Launch Codex** opens `codex -p cwl --cd <workspace>`; the bearer reaches it
+3. **Launch Codex** opens `codex -p cwl --cd <workspace>`; the bearer reaches it
    as `CWL_LOCAL_TOKEN` in its environment, never in argv.
 
-In Codex, select `cwl-auto` (the operator's default model, else the first
-discovered) or an alias `cwl-<model>`. If the provider is not running, Codex
-reports a connection error; start it from the page or with `cwl provider`.
-**Remove Codex Integration** deletes only the profile cwl wrote.
+In Codex, select `cwl-web` (or `cwl-web-thinks`). The first turn does not answer
+by itself: it becomes a task waiting for you.
+
+```bash
+cwl web tasks                          # what Codex is waiting on
+cwl web claim resp_…                   # the paste-ready prompt
+# paste it into your own chatgpt.com conversation and send it
+cwl web push resp_… --file answer.txt  # hand the answer back
+cwl web push resp_… --json '{"kind":"tool_call","tool":{"call_id":"c1","name":"read_file","arguments":{"path":"go.mod"}}}'
+cwl web finish resp_…                  # done, no more text
+cwl web cancel resp_…                  # end it; Codex reports the reason
+```
+
+The same flow lives in the dashboard's Provider tab: each task row has **Claim**
+(shows the prompt) and **Huỷ** (emergency stop). If nothing claims a turn within
+10 minutes, Codex gets an explicit failure naming `cwl web claim` — never a
+silent empty answer.
+
+**Full Harness** (Provider tab, opt-in) lets that same conversation use the
+native tools inside the first saved workspace. Every write and command still
+needs your answer:
+
+```bash
+cwl web harness acquire resp_…         # mint a 15-minute capability
+cwl web harness invoke <cap> read_file --json '{"path":"go.mod"}'
+cwl web harness pending <cap>          # side effects waiting for you
+cwl web harness allow <cap> <approval-id>
+cwl web harness release <cap>
+```
+
+Automatic submission to chatgpt.com is **not** implemented and is reported
+`AUTOMATIC_WEB_BACKEND_BLOCKED`: it would need DOM automation and session reuse,
+which this project refuses.
 
 ```bash
 cwl provider --addr 127.0.0.1:8766     # headless equivalent of the tab
@@ -89,8 +114,8 @@ cwl codex launch D:\code\project       # codex -p cwl --cd …
 cwl codex remove
 ```
 
-There is no hosted fallback: if nothing answers on `:1234` or `:11434`,
-`cwl codex install` fails with the dial error and the dashboard says the same.
+There is no fallback model: with the provider stopped Codex reports a connection
+error, and with no answer pushed the turn fails with a reason.
 
 ## Run without the dashboard
 

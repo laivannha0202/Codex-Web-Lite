@@ -491,30 +491,51 @@ function renderProvider(r) {
   const label = { stopped: 'đã dừng', running: 'sẵn sàng', failed: 'lỗi' }[p.state] || p.state;
   $('#pv-url').textContent = p.base_url || '—';
   $('#pv-state').textContent = label;
-  $('#pv-account').textContent = p.account && p.account.email ? p.account.email : 'chưa đăng nhập';
-  $('#pv-plan').textContent = (p.account && p.account.plan) || '—';
-  $('#pv-count').textContent = String((p.catalog.entries || []).length);
+  $('#pv-count').textContent = String((p.catalog.entries || []).length) + ' (handoff)';
+  $('#pv-harness').textContent = p.harness ? (p.harness_running ? 'bật, tool server chạy' : 'bật, chưa cấp capability') : 'tắt';
+  $('#pv-ws').textContent = p.workspace || '—';
   $('#pv-token').textContent = p.token_set ? 'đã lưu (keystore)' : 'chưa có';
   $('#cx-bin').textContent = p.codex.bin || 'không tìm thấy';
   $('#cx-ver').textContent = p.codex.version || '—';
   $('#cx-state').textContent = p.codex.installed ? 'đã cài' : 'chưa cài';
   $('#cx-profile').textContent = r.profile || '';
-  const err = p.error || p.catalog.error || '';
-  providerErr(err ? new Error(err) : null);
-  const tb = $('#t-models tbody');
+  providerErr(p.error ? new Error(p.error) : null);
+  renderTasks(p.tasks || []);
+}
+
+function renderTasks(tasks) {
+  const tb = $('#t-tasks tbody');
   tb.replaceChildren();
-  for (const m of p.catalog.entries || []) {
+  for (const t of tasks) {
+    const claim = el('button', {}, 'Claim');
+    claim.addEventListener('click', () => claimTask(t.id));
+    const stop = el('button', {}, 'Huỷ');
+    stop.addEventListener('click', () => cancelTask(t.id));
     tb.append(el('tr', {},
-      el('td', { class: 'mono' }, m.slug),
-      el('td', { class: 'mono' }, m.model),
-      el('td', {}, String(m.context || '—')),
-      el('td', {}, m.vision ? 'có' : 'không')));
+      el('td', { class: 'mono' }, t.id),
+      el('td', {}, t.state),
+      el('td', { class: 'mono' }, t.owner || '—'),
+      el('td', {}, t.prompt_excerpt || ''),
+      el('td', {}, claim, ' ', stop)));
   }
-  const sel = $('#pv-default');
-  const cur = sel.value;
-  sel.replaceChildren(el('option', { value: '' }, '— model đầu tiên —'));
-  for (const m of p.catalog.entries || []) sel.append(el('option', { value: m.model }, m.model));
-  if (cur) sel.value = cur;
+  if (!tasks.length) tb.append(el('tr', {}, el('td', { colspan: '5' }, 'không có task nào đang chờ')));
+}
+
+async function claimTask(id) {
+  try {
+    const r = await api('/api/provider/task/claim?id=' + encodeURIComponent(id), {});
+    const box = $('#pv-claim');
+    box.textContent = r.prompt || '';
+    box.classList.remove('hidden');
+    $('#pv-test-out').textContent = `dán prompt trên vào cuộc trò chuyện ChatGPT Web của bạn (task ${id}), rồi trả lời bằng `
+      + `cwl web push ${id} --file answer.txt`;
+  } catch (e) { providerErr(e); }
+}
+
+async function cancelTask(id) {
+  if (!confirm('Huỷ task ' + id + '? Codex sẽ nhận một lỗi và không có câu trả lời.')) return;
+  try { await api('/api/provider/task/cancel', { id }); $('#pv-claim').classList.add('hidden'); await loadProvider(); }
+  catch (e) { providerErr(e); }
 }
 
 $('#pv-start').addEventListener('click', async () => {
@@ -523,27 +544,9 @@ $('#pv-start').addEventListener('click', async () => {
 $('#pv-stop').addEventListener('click', async () => {
   try { await api('/api/provider/stop', {}); await loadProvider(); } catch (e) { providerErr(e); }
 });
-$('#pv-refresh').addEventListener('click', async () => {
-  try { await api('/api/provider/catalog', {}); await loadProvider(); providerErr(null); } catch (e) { providerErr(e); }
-});
 $('#pv-rotate').addEventListener('click', async () => {
   if (!confirm('Đổi bearer sẽ làm mọi phiên Codex đang chạy mất quyền; khởi động lại Codex sau khi đổi. Tiếp tục?')) return;
   try { await api('/api/provider/token', {}); await loadProvider(); } catch (e) { providerErr(e); }
-});
-$('#pv-login').addEventListener('click', async ev => {
-  ev.target.disabled = true;
-  $('#pv-test-out').textContent = 'đang mở trang đăng nhập ChatGPT… duyệt quyền trong trình duyệt';
-  try {
-    const r = await api('/api/provider/login', {});
-    $('#pv-test-out').textContent = `đã đăng nhập ${r.account.email || ''} · gói ${r.account.plan || 'không rõ'} · ${(r.catalog.entries || []).length} model`
-      + (r.warning ? ` · cảnh báo: ${r.warning}` : '');
-    await loadProvider();
-  } catch (e) { $('#pv-test-out').textContent = errText(e); providerErr(e); }
-  finally { ev.target.disabled = false; }
-});
-$('#pv-logout').addEventListener('click', async () => {
-  if (!confirm('Đăng xuất sẽ xoá token khỏi keystore và làm rỗng danh sách model; Codex không còn model nào để chọn. Tiếp tục?')) return;
-  try { await api('/api/provider/logout', {}); await loadProvider(); providerErr(null); } catch (e) { providerErr(e); }
 });
 $('#pv-test').addEventListener('click', async ev => {
   ev.target.disabled = true;
@@ -559,8 +562,10 @@ $('#f-provider').addEventListener('submit', async ev => {
   try {
     await api('/api/provider/save', {
       addr: String(f.get('addr') || '').trim(),
-      default: f.get('default') || '',
-      timeout_s: Number(f.get('timeout_s') || 300),
+      timeout_s: Number(f.get('timeout_s') || 900),
+      harness: f.get('harness') === 'on',
+      harness_write: f.get('harness_write') === 'on',
+      harness_exec: f.get('harness_exec') === 'on',
     });
     await loadProvider();
     providerErr(null);

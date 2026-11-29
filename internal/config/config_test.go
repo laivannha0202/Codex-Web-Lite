@@ -154,7 +154,7 @@ func TestOlderSettingsIsMigrated(t *testing.T) {
 	if !strings.Contains(string(b), `"version": 3`) {
 		t.Fatalf("migration not persisted: %s", b)
 	}
-	if st.Provider.ProviderAddr() != "127.0.0.1:8766" || st.Provider.TimeoutS != 300 {
+	if st.Provider.ProviderAddr() != config.DefaultProvider || st.Provider.TimeoutS != 900 {
 		t.Fatalf("provider defaults not applied: %+v", st.Provider)
 	}
 }

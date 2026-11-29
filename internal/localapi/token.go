@@ -81,7 +81,7 @@ func ProviderTOML(baseURL, catalog string) string {
 	return strings.Join([]string{
 		`# Written by cwl (Codex Web Lite). Remove with: cwl codex remove`,
 		`model_provider = "cwl"`,
-		`model = "cwl-auto"`,
+		`model = ` + tomlString(SlugWeb),
 		`model_catalog_json = ` + tomlString(catalog),
 		`approval_policy = "on-request"`,
 		`sandbox_mode = "workspace-write"`,

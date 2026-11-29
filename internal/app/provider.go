@@ -11,17 +11,19 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/harness"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // providerRun is the live model-provider listener.
 type providerRun struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	addr   string
-	token  string
-	err    error
+	cancel  context.CancelFunc
+	done    chan struct{}
+	addr    string
+	token   string
+	harness *harness.Broker
+	err     error
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -36,41 +38,75 @@ func (m *Manager) SettingsQuiet() config.Settings {
 	return st
 }
 
-// ProviderState is what the dashboard's provider page shows.
-type ProviderState struct {
-	Running     bool              `json:"running"`
-	Addr        string            `json:"addr"`
-	BaseURL     string            `json:"base_url"`
-	TokenSet    bool              `json:"token_set"`
-	State       State             `json:"state"`
-	Error       string            `json:"error,omitempty"`
-	Catalog     localapi.Catalog  `json:"catalog"`
-	Account     *localapi.Account `json:"account,omitempty"`
-	Codex       integration.Info  `json:"codex"`
-	CatalogFile string            `json:"catalog_file"`
+// ProviderTool is one native tool the broker can reach, for the dashboard.
+type ProviderTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReadOnly    bool   `json:"read_only"`
 }
 
-// Provider reports the provider's live state and discovers the catalog now.
+// ProviderState is what the dashboard's provider page shows.
+type ProviderState struct {
+	Running     bool             `json:"running"`
+	Addr        string           `json:"addr"`
+	BaseURL     string           `json:"base_url"`
+	TokenSet    bool             `json:"token_set"`
+	State       State            `json:"state"`
+	Error       string           `json:"error,omitempty"`
+	Catalog     localapi.Catalog `json:"catalog"`
+	Codex       integration.Info `json:"codex"`
+	CatalogFile string           `json:"catalog_file"`
+	Tasks       []localapi.Task  `json:"tasks"`
+	Harness     bool             `json:"harness"`
+	HarnessUp   bool             `json:"harness_running"`
+	Workspace   string           `json:"workspace,omitempty"`
+}
+
+// Provider reports the provider's live state.
 func (m *Manager) Provider(ctx context.Context) ProviderState {
 	cfg := m.SettingsQuiet().Provider
-	st := ProviderState{Addr: cfg.ProviderAddr(), State: Stopped, Codex: integration.Discover(integration.Home()), CatalogFile: localapi.CatalogPath(m.paths)}
+	st := ProviderState{
+		Addr: cfg.ProviderAddr(), State: Stopped, Codex: integration.Discover(integration.Home()),
+		CatalogFile: localapi.CatalogPath(m.paths), Harness: cfg.Harness,
+	}
 	st.BaseURL = "http://" + st.Addr + "/v1"
 	st.TokenSet = m.secrets.Has("provider-token")
-	p, _ := m.ProviderToken()
 	m.mu.Lock()
 	r := m.provider
+	prov := m.prov
 	m.mu.Unlock()
+	if r == nil && probeProvider(ctx, st.Addr) {
+		// Another cwl process owns this endpoint (the CLI asking about a
+		// dashboard-run provider). Say so instead of claiming it is stopped.
+		st.Running, st.State = true, Running
+	}
 	if r != nil {
 		st.Running, st.State, st.Error = true, Running, r.errString()
-		st.BaseURL = "http://" + r.addr + "/v1"
+		st.HarnessUp = r.harness != nil
+		st.Workspace = m.harnessRoot()
 	}
-	st.Catalog = m.Catalog(ctx)
-	if st.Catalog.Err != "" && st.Running {
-		st.State = Failed
-		st.Error = st.Catalog.Err
+	st.Catalog = prov.Catalog(ctx)
+	if prov != nil {
+		st.Tasks = prov.Board().Tasks()
 	}
-	_ = p
 	return st
+}
+
+// probeProvider reports whether some process answers the provider port with a
+// 401, which is what a live but bearer-gated listener does.
+func probeProvider(ctx context.Context, addr string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	res, err := (&http.Client{Timeout: 500 * time.Millisecond}).Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusOK
 }
 
 func (r *providerRun) errString() string {
@@ -94,35 +130,30 @@ func (m *Manager) RotateProviderToken() (string, error) {
 	return tok, nil
 }
 
-// Catalog discovers the local backend's models and refreshes the Codex catalog
-// file when one is installed.
+// Catalog is the fixed Web catalog; nothing is discovered over the network.
 func (m *Manager) Catalog(ctx context.Context) localapi.Catalog {
-	if m.prov != nil {
-		return m.prov.Catalog(ctx)
+	m.mu.Lock()
+	prov := m.prov
+	m.mu.Unlock()
+	if prov != nil {
+		return prov.Catalog(ctx)
 	}
-	return localapi.Discover(ctx, m.secrets)
+	return localapi.WebCatalog()
 }
 
-// RefreshCatalog invalidates the provider cache and rewrites the catalog file.
+// RefreshCatalog rewrites the Codex catalog file when one is installed.
 func (m *Manager) RefreshCatalog(ctx context.Context) (localapi.Catalog, error) {
-	if m.prov != nil {
-		m.prov.Invalidate()
-	}
 	cat := m.Catalog(ctx)
-	if len(cat.Entries) == 0 {
-		return cat, errors.New(cat.Err)
-	}
-	tpl := m.instructionsTemplate()
-	if err := localapi.WriteCatalog(m.paths, tpl, cat); err != nil {
+	if err := localapi.WriteCatalog(m.paths, m.instructionsTemplate(), cat); err != nil {
 		return cat, err
 	}
-	m.logf("provider: catalog refreshed: %d model(s) from %s", len(cat.Entries), cat.Backend)
+	m.logf("provider: catalog written: %d model(s)", len(cat.Entries))
 	return cat, nil
 }
 
 // instructionsTemplate is Codex's own harness prompt, read from the installed
 // binary so the model sees what Codex intends. Absence is reported, not hidden:
-// the provider falls back to its own short template.
+// the catalog then carries cwl's short truthful fallback.
 func (m *Manager) instructionsTemplate() string {
 	info := integration.Discover(integration.Home())
 	if info.Bin == "" {
@@ -150,6 +181,16 @@ func (m *Manager) instructionsTemplate() string {
 	return cat.Models[0].ModelMessages.Template
 }
 
+// harnessRoot is the workspace the broker is bound to: the first saved
+// workspace, which is what the operator picked for Codex.
+func (m *Manager) harnessRoot() string {
+	st := m.SettingsQuiet()
+	if len(st.Workspaces) > 0 {
+		return st.Workspaces[0].Path
+	}
+	return ""
+}
+
 // StartProvider launches the loopback provider with its own bearer.
 func (m *Manager) StartProvider(ctx context.Context) error {
 	m.mu.Lock()
@@ -158,28 +199,43 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		return errors.New("app: the model provider is already running")
 	}
 	m.mu.Unlock()
-	cfg := m.SettingsQuiet()
+	cfg := m.SettingsQuiet().Provider
 	tok, err := m.ProviderToken()
 	if err != nil {
 		return err
 	}
-	addr := cfg.Provider.ProviderAddr()
+	addr := cfg.ProviderAddr()
 	ln, err := localapi.Listen(addr)
 	if err != nil {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	r := &providerRun{cancel: cancel, done: make(chan struct{}), addr: addr, token: tok}
-	m.mu.Lock()
-	m.provider = r
-	if m.prov == nil {
-		m.prov = &localapi.Provider{
-			Token: tok, Secrets: m.secrets, Settings: func() config.Provider { return m.SettingsQuiet().Provider },
-			Log: func(s string) { m.logf("provider: %s", localapi.Redact(s)) },
+	if cfg.Harness {
+		root := m.harnessRoot()
+		if root == "" {
+			m.logf("harness: no workspace is saved; the broker stays off")
+		} else if broker, err := harness.New(harness.Options{
+			Root: root, AllowWrite: cfg.HarnessWrite, AllowExec: cfg.HarnessExec,
+			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) },
+		}); err != nil {
+			cancel()
+			return err
+		} else {
+			r.harness = broker
 		}
 	}
-	m.prov.Token = tok
-	prov := m.prov
+	m.mu.Lock()
+	m.provider = r
+	prov := &localapi.Provider{Token: tok}
+	prov.Log = func(s string) { m.logf("provider: %s", localapi.Redact(s)) }
+	prov.Settings = func() localapi.Settings {
+		return localapi.Settings{Timeout: time.Duration(m.SettingsQuiet().Provider.TimeoutS) * time.Second}
+	}
+	if r.harness != nil {
+		prov.Harness = r.harness
+	}
+	m.prov = prov
 	m.mu.Unlock()
 
 	srv := &http.Server{Handler: prov.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -194,6 +250,9 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
 		}
+		if r.harness != nil {
+			r.harness.Close()
+		}
 		m.mu.Lock()
 		if m.provider == r {
 			m.provider = nil
@@ -203,11 +262,11 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		close(r.done)
 		m.logf("provider stopped on %s", addr)
 	}()
-	m.logf("provider listening on http://%s/v1 (loopback, bearer required)", addr)
+	m.logf("provider listening on http://%s/v1 (loopback, bearer required; harness %v)", addr, r.harness != nil)
 	return nil
 }
 
-// StopProvider ends the provider listener and waits for its port.
+// StopProvider ends the provider listener, its broker and its task board.
 func (m *Manager) StopProvider() error {
 	m.mu.Lock()
 	r := m.provider
@@ -224,10 +283,24 @@ func (m *Manager) StopProvider() error {
 	return nil
 }
 
+// CancelTask ends one Web handoff turn from the dashboard (emergency stop).
+func (m *Manager) CancelTask(id, reason string) bool {
+	m.mu.Lock()
+	prov := m.prov
+	m.mu.Unlock()
+	if prov == nil {
+		return false
+	}
+	if !prov.Board().Cancel(id, reason) {
+		return false
+	}
+	m.logf("task %s cancelled from the dashboard: %s", id, reason)
+	return true
+}
+
 // InstallCodex writes the profile and catalog, then verifies the result.
 func (m *Manager) InstallCodex(ctx context.Context) (integration.Info, error) {
-	cat, err := m.RefreshCatalog(ctx)
-	if err != nil && len(cat.Entries) == 0 {
+	if _, err := m.RefreshCatalog(ctx); err != nil {
 		return integration.Info{}, err
 	}
 	cfg := m.SettingsQuiet()
@@ -248,15 +321,14 @@ func (m *Manager) RemoveCodex() (integration.Info, error) {
 }
 
 // LaunchCodex starts an interactive Codex session against this provider in the
-// given workspace. The token is passed in the child's environment, never in
-// argv.
+// given workspace. The bearer travels in the child's environment, never argv.
 func (m *Manager) LaunchCodex(dir string) (string, error) {
 	info := integration.Discover(integration.Home())
 	if info.Bin == "" || info.Err != "" {
-		return "", fmt.Errorf("codex: %s", info.Err)
+		return "", errors.New("codex: " + info.Err)
 	}
 	if !info.Installed {
-		return "", errors.New("codex: the cwl profile is not installed; use Install Codex Integration first")
+		return "", errors.New("codex: the cwl profile is not installed; install the Codex integration first")
 	}
 	if dir == "" {
 		dir = "."
@@ -280,21 +352,21 @@ func (m *Manager) LaunchCodex(dir string) (string, error) {
 	return strings.TrimSpace(info.Bin + " -p cwl"), nil
 }
 
-// ProfileText is the exact file cwl writes, for the dashboard to show.
+// ProfileText is the profile file Codex layers as `-p cwl`.
 func (m *Manager) ProfileText() string {
 	cfg := m.SettingsQuiet()
 	return localapi.ProviderTOML("http://"+cfg.Provider.ProviderAddr()+"/v1", localapi.CatalogPath(m.paths))
 }
 
 // SaveProvider stores provider settings and restarts the listener when the
-// address changed, so the dashboard edit takes effect immediately.
+// address or the harness switch changed, so the dashboard edit takes effect.
 func (m *Manager) SaveProvider(p config.Provider) error {
+	if strings.TrimSpace(p.Addr) != "" && !config.ValidLoopbackAddr(p.Addr) {
+		return errors.New("app: the provider address must be loopback, e.g. 127.0.0.1:8766")
+	}
 	st, err := config.LoadSettings(m.paths)
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(p.Addr) != "" && !config.ValidLoopbackAddr(p.Addr) {
-		return errors.New("app: the provider address must be loopback, e.g. 127.0.0.1:8766")
 	}
 	st.Provider = p
 	if err := config.SaveSettings(m.paths, st); err != nil {
@@ -303,7 +375,7 @@ func (m *Manager) SaveProvider(p config.Provider) error {
 	m.mu.Lock()
 	running := m.provider
 	m.mu.Unlock()
-	if running != nil && running.addr != st.Provider.ProviderAddr() {
+	if running != nil {
 		if err := m.StopProvider(); err != nil {
 			return err
 		}

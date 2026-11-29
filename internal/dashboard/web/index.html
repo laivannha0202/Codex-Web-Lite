@@ -64,35 +64,38 @@
 </section>
 
 <section id="page-provider" class="page">
-  <h2>Model Provider</h2>
-  <p class="hint">Codex gọi endpoint này như một Responses API. Suy luận đi tới tài khoản ChatGPT của bạn qua luồng "Sign in with ChatGPT · plan usage" do OpenAI công bố (<code>api.openai.com/v1/responses</code> với token của tài khoản). Không đọc session trình duyệt, không dùng API key trả tiền riêng, không có model nào khác trả lời thay.</p>
+  <h2>Model Provider — ChatGPT Web handoff</h2>
+  <p class="hint">Codex gọi endpoint này như một Responses API, nhưng <b>không có suy luận nào ở đây</b>. Mỗi lượt của Codex thành một <i>task</i>: bạn dán prompt vào chính cuộc trò chuyện ChatGPT Web của mình, rồi trả câu trả lời về. cwl không đọc cookie, không điều khiển trình duyệt, không dùng API key hay model nào khác.</p>
   <div class="cards">
     <div class="card wide"><div class="k">Endpoint</div><div class="v mono" id="pv-url">—</div></div>
     <div class="card"><div class="k">Trạng thái</div><div class="v" id="pv-state">—</div></div>
-    <div class="card"><div class="k">Tài khoản ChatGPT</div><div class="v" id="pv-account">chưa đăng nhập</div></div>
-    <div class="card"><div class="k">Gói</div><div class="v" id="pv-plan">—</div></div>
-    <div class="card"><div class="k">Model khả dụng</div><div class="v" id="pv-count">0</div></div>
+    <div class="card"><div class="k">Model</div><div class="v" id="pv-count">0</div></div>
+    <div class="card"><div class="k">Full Harness (tool native)</div><div class="v" id="pv-harness">—</div></div>
+    <div class="card"><div class="k">Workspace của broker</div><div class="v mono" id="pv-ws">—</div></div>
     <div class="card"><div class="k">Bearer riêng của cwl</div><div class="v" id="pv-token">—</div></div>
   </div>
   <p id="pv-error" class="err hidden" role="alert"></p>
   <div class="row">
-    <button id="pv-login" class="primary">Đăng nhập ChatGPT</button>
-    <button id="pv-logout">Đăng xuất</button>
-    <button id="pv-start">Start</button>
+    <button id="pv-start" class="primary">Start</button>
     <button id="pv-stop">Stop</button>
     <button id="pv-test">Test Provider</button>
-    <button id="pv-refresh">Làm mới model</button>
     <button id="pv-rotate">Đổi bearer</button>
   </div>
   <form id="f-provider" class="grid" autocomplete="off">
     <label>Địa chỉ loopback <input name="addr" placeholder="127.0.0.1:8766" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
-    <label>Model mặc định (cwl-auto) <select name="default" id="pv-default"><option value="">— model đầu tiên —</option></select></label>
-    <label>Timeout (giây) <input name="timeout_s" type="number" min="5" max="3600" value="300"></label>
+    <label>Chờ mỗi lượt (giây) <input name="timeout_s" type="number" min="30" max="3600" value="900"></label>
+    <label class="chk"><input type="checkbox" name="harness"> Bật Full Harness (ChatGPT Web được gọi tool native)</label>
+    <label class="chk"><input type="checkbox" name="harness_write"> Cho Harness ghi tệp</label>
+    <label class="chk"><input type="checkbox" name="harness_exec"> Cho Harness chạy lệnh</label>
     <div class="row"><button class="primary">Lưu</button></div>
   </form>
-  <h3>Model của tài khoản</h3>
-  <table id="t-models"><thead><tr><th>Alias</th><th>Model</th><th>Context</th><th>Ảnh</th></tr></thead><tbody></tbody></table>
+  <h3>Task đang chờ</h3>
+  <p class="hint">Mỗi dòng là một lượt Codex đang đứng chờ. <b>Claim</b> hiện prompt để dán; <b>Huỷ</b> là emergency stop. Trong terminal: <code>cwl web tasks</code>, <code>cwl web claim &lt;id&gt;</code>, <code>cwl web push &lt;id&gt; --file answer.txt</code>.</p>
+  <table id="t-tasks"><thead><tr><th>Task</th><th>Trạng thái</th><th>Owner</th><th>Prompt</th><th></th></tr></thead><tbody></tbody></table>
+  <pre id="pv-claim" class="logs hidden"></pre>
   <p id="pv-test-out" class="hint mono"></p>
+  <h3>Suy luận tự động — BLOCKED</h3>
+  <p class="hint">Tự động gửi prompt vào chatgpt.com rồi đọc câu trả lời không thể làm hợp pháp trong bản Go-only này (không DOM automation, không cookie). Trạng thái: <code>AUTOMATIC_WEB_BACKEND_BLOCKED</code>. Đường hợp lệ duy nhất là handoff thủ công ở trên.</p>
 </section>
 
 <section id="page-codex" class="page">
@@ -192,7 +195,7 @@
   <h2>Giới thiệu</h2>
   <p><strong>cwl</strong> là MCP tool server chạy trên máy này. ChatGPT Web là bộ não; tiến trình này chỉ đọc/ghi tệp và chạy lệnh trong workspace đã chọn.</p>
   <ul>
-    <li>Không suy luận tại máy: không Codex, không SIWC, không Responses API.</li>
+    <li>Không suy luận tại máy: không credential Codex, không token tài khoản, không API key.</li>
     <li>Không điều khiển trình duyệt, không VPS, không vượt hạn mức tài khoản.</li>
     <li>Mọi thao tác ghi/chạy lệnh đều cần người duyệt: dashboard này hoặc console.</li>
     <li>Dashboard chỉ nghe loopback và không nằm trong tunnel MCP.</li>

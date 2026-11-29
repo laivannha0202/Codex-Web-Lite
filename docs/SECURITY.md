@@ -2,14 +2,16 @@
 
 `cwl` has two halves. The **tool server** holds no model credential, calls no
 inference endpoint and never opens an inbound public port. The optional
-**provider** serves a loopback Responses endpoint for Codex and forwards only to
-the operator's own ChatGPT account through the documented plan-usage endpoint
-(`api.openai.com/v1/responses`). It holds its own loopback bearer; the account
-tokens live in DPAPI and leave the process only as a Bearer header to
-`auth.openai.com`/`api.openai.com`. Browser sessions, cookies and Codex
-credentials are never read. Untrusted inputs are
-the model's tool arguments and the repository content it reads; the trusted
-boundary is the operator's launch flags plus the per-call confirmation.
+**provider** serves a loopback Responses endpoint for Codex and performs **no
+inference and no outbound model call**: each turn becomes a task whose prompt the
+operator pastes into their own ChatGPT Web conversation, and whose answer they
+push back. It holds its own loopback bearer, stored in DPAPI; it holds no OpenAI,
+ChatGPT or Codex credential, and reads no browser session, cookie or token. The
+opt-in **Full Harness** broker gives that conversation the native tools inside
+one workspace under the operator's write/exec policy, with every write and
+command answered by the operator. Untrusted inputs are the model's tool arguments
+and the repository content it reads; the trusted boundary is the operator's
+launch flags plus the per-call confirmation.
 
 ## Assets
 
@@ -21,7 +23,8 @@ boundary is the operator's launch flags plus the per-call confirmation.
 | Tunnel API key | `CONTROL_PLANE_API_KEY` in the environment | passed to the child by `env:` name, never argv; scrubbed from logs, `RedactEnv` |
 | Workspace content | the `--root` tree | handle-relative `os.Root` opens; escape, hard link and credential names refused |
 | Operator's machine | whatever `--allow-exec` permits | opt-in, per-call confirmation, bounded time/output, tree kill |
-| Provider bearer | `$CWL_HOME/secrets/provider-token`, DPAPI-encrypted | `crypto/rand`, 32 bytes, constant-time compare, required on `/v1/*`; reaches Codex only as `CWL_LOCAL_TOKEN` in its environment |
+| Provider bearer | `$CWL_HOME/secrets/provider-token`, DPAPI-encrypted | `crypto/rand`, 32 bytes, constant-time compare, required on `/v1/*`, `/control/*` and `/harness/*`; reaches Codex only as `CWL_LOCAL_TOKEN` in its environment |
+| Harness capability | memory only, minted per task | 16 random bytes, 15-minute expiry, release or broker shutdown ends it; replay of an identical mutation is refused |
 | Codex configuration | `$CODEX_HOME/cwl.config.toml`, `<CWL_HOME>/codex-catalog.json` | only these two files are written; `config.toml`, `auth.json` and every other profile are never opened for writing; removal refuses files without the `Written by cwl` marker |
 | MCP bearer token for the tunnel client | child environment only (`CWL_MCP_AUTH`), referenced by `--mcp.extra-headers=Authorization: env:CWL_MCP_AUTH` | never written to disk, never in argv (`TestBuildKeepsSecretsOutOfArgv`, live stub capture) |
 

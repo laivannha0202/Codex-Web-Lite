@@ -80,41 +80,36 @@ unproven and is reported as `starting`, never as `ready`.
 | Install nothing but our files | `cwl codex install` wrote only `$CODEX_HOME/cwl.config.toml` + `<CWL_HOME>/codex-catalog.json`; `config.toml`/`auth.json` byte-identical before/after | PASS |
 | Remove is reversible and guarded | `cwl codex remove` deletes only a file carrying `Written by cwl`; a foreign profile is refused (`TestRemoveRefusesForeignProfile`) | PASS |
 | Catalog parses in Codex | 21 required fields + `model_messages.instructions_template` (25 933 bytes) copied from `codex debug models --bundled`; the `cwl-auto` warning disappeared after adding the alias entry | PASS |
-| Codex text turn end-to-end | `codex -p cwl exec 'say hi'` → provider → backend → `response.completed`, Codex prints `tokens used 220` | PASS on the earlier local-backend build; not re-run on the plan-usage build (no signed-in account) |
-| Codex tool round trip | Codex emitted `exec_command`, the provider returned it as `function_call`, Codex ran PowerShell | same |
-| 401 without/with wrong bearer | `TestNoAccountIsAnHonestRefusal` plus the dashboard Test button, observed: `không bearer → 401 · có bearer → 200` | PASS |
-| Statelessness | `store:true` → 400 (`TestStoreTrueRefused`) | PASS |
+| Codex text turn through the handoff | `TestTextHandoffRoundTrip` over the real HTTP handler: turn → task → claim → push → `completed` with one `message` item; `codex -p cwl exec` not run on this host | PASS (protocol) / BLOCKED (live Codex) |
+| Codex tool round trip | `TestToolCallBecomesAFunctionCall`: a `tool_call` becomes a native `function_call` item, and the next turn's prompt carries `[tool result from my machine]` | PASS (protocol) |
+| 401 without/with wrong bearer | `TestEveryRouteNeedsTheProviderBearer`; dashboard Test button: `không bearer → 401 · có bearer → 200` | PASS |
+| Token accounting honesty | `usage.input_tokens == 0` in every response (`TestTextHandoffRoundTrip`): cwl never measured any | PASS |
 | Streaming over the real Codex WebSocket transport | Codex fell back to HTTPS automatically (`warning: Falling back from WebSockets to HTTPS`) because it was not offered, and the turn still worked | NOT SUPPORTED (HTTPS only, by design) |
 
-## B3. ChatGPT plan-usage provider (PROVIDER-2, this session)
+## B3. ChatGPT Web handoff provider (PROVIDER-3, this session)
 
 | Capability | Evidence | Status |
 |---|---|---|
-| OAuth authorization request | `TestLoginCompletesTheDocumentedFlow`: `client_id=dynamic_agent_client`, `agent_name_hint`, `ext_agent_host_id` (stable UUID, minted once into the keystore), `redirect_uri=http://127.0.0.1:<port>/auth/callback`, scope `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`, `resource`, `state`, `nonce`, PKCE `S256` | PASS (against the fixture) |
-| State check | `TestLoginRejectsAForeignState`: mismatched `state` refuses, nothing stored | PASS |
-| Code exchange + ID-token verification | `TestLoginCompletesTheDocumentedFlow`: form grant, RS256 signature checked against the JWKS endpoint, issuer, audience, expiry and nonce | PASS |
-| Issued client ID | `client_id=dynamic_agent_client` is only the registration entrypoint: the callback must carry an issued ID, which is stored and never `dynamic_agent_client`; a callback naming a different client is refused (`TestCallbackNamingAnotherClientIsRefused`) | PASS |
-| Returning sign-in | `TestReturningSignInReusesTheRegistration`: the stored issued ID is sent with `id_token_hint`/`login_hint` and no `agent_name_hint`; a callback that omits the client ID keeps the stored one | PASS |
-| Activation scope gate | `TestLoginRequiresTheActivationScope`: a grant without `chatgpt.tokens.use.direct` is refused and nothing is stored | PASS |
-| Model list | `TestModelsListIsTheAccountsOwn`: `GET /v1/models` with the account token, only `visibility: list`, server order kept, hidden models dropped | PASS |
-| Responses relay | `TestResponsesAreForwardedVerbatim`: the account's SSE reaches Codex with its event names, ids, order and usage; unknown request fields are forwarded, not dropped | PASS |
-| Model identity | explicit slug forwarded verbatim (`TestBufferedPathPassesTheAnswerThrough`); unknown slug ⇒ 400, nothing sent (`TestUnknownModelIsRefusedNotSubstituted`) | PASS |
-| Upstream status fidelity | `TestUpstreamRefusalKeepsItsStatus`: 429 stays 429 | PASS |
-| Logged-out honesty | `TestNoAccountIsAnHonestRefusal`: `/v1/models` 200 with an empty list plus the reason; `/v1/responses` 400; nothing reaches the account | PASS |
-| Refresh | `TestRefreshReplacesTheRecord`: an expired credential is refreshed and the rotating record persists | PASS |
-| Catalog file | `TestCatalogJSONHasEveryFieldCodexRequires`, `TestNoInventedContextWindow` | PASS |
-| `cwl-auto` in `/v1/models` | listed beside the real slugs so Codex does not warn about the pinned default | PASS |
-| Dashboard login/logout | real browser: Provider tab shows the account and plan, login opens the browser and reports progress, logout guarded by a confirm; 390 px layout has no horizontal overflow | PASS (offline state) |
-| Live sign-in against `auth.openai.com` | `GET /api/accounts/authorize` with the documented parameters returns `400 invalid_authorize_client` — "Check that client_id and redirect_uri match your app's registration" — for `http://127.0.0.1:{1455,54321}/{auth/,}callback` | BLOCKED — needs an eligible/pre-registered client; the code follows the documented flow |
-| Live plan inference | requires the sign-in above | BLOCKED |
-| Account turn end to end in Codex | requires the sign-in above | BLOCKED |
+| Fixed catalog | `TestCatalogIsTheTwoWebRows`: `cwl-web`, `cwl-web-thinks`, backend `chatgpt-web` | PASS |
+| Unknown model | `TestUnknownModelIsRefusedWithTheList`: 400 naming a usable slug | PASS |
+| One turn = one task | `TestTextHandoffRoundTrip`: claim carries the rendered prompt; push + finish completes the response | PASS |
+| Tool round trip | `TestToolCallBecomesAFunctionCall` | PASS |
+| Empty answer | `TestEmptyAnswerFailsLoudly`: 503 whose message Codex reports | PASS |
+| Cancel | `TestCancelEndsTheTurn`: `/v1/responses/{id}/cancel` ends the wait | PASS |
+| Stale answer | `TestPushAfterFinishIsRefused`: 409 | PASS |
+| Answer contract | `TestParsePieceRejectsEmptyAndMultiCall` | PASS |
+| No inference | `/healthz` reports `inference:"none"` (`TestHealthzReportsNoInference`) | PASS |
+| Full Harness | `internal/harness/broker_test.go`: 19 tools under a capability, unknown/released capability refused, unadvertised tool refused, write refused until the operator answers, identical mutation refused | PASS (protocol) |
+| Automatic Web backend | prompt submission and answer scraping would need DOM automation and session reuse | `AUTOMATIC_WEB_BACKEND_BLOCKED` |
+| Live Codex turn through the handoff | needs the Codex binary on PATH plus the operator's own chat | BLOCKED |
+| Dashboard task queue | Provider page lists tasks, Claim shows the prompt, Huỷ is the emergency stop; no sign-in button remains | PASS (offline state) |
 
 ## C. Deliberately absent
 
 | Not implemented | Why |
 |---|---|
 | Local inference inside the MCP binary | ChatGPT is the model there; the provider is a separate endpoint package (`internal/localapi`) that `cmd/cwl`'s tool packages cannot import (`TestToolServerCannotReachTheModelProvider`) |
-| Hosted inference fallback | The provider calls one documented endpoint with the account's own token; no second model, no account rotation, no fallback when the account's list lacks a slug |
+| Hosted inference of any kind | cwl calls no model endpoint; the reasoning happens in the operator's own ChatGPT Web conversation, and nothing is substituted when that conversation is absent |
 | Codex binary patching / `auth.json` editing | The integration is one profile file plus a catalog; Codex does its own auth for its own providers |
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |

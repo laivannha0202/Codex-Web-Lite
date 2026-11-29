@@ -33,20 +33,30 @@ type Settings struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-// Provider is the loopback model provider Codex selects. Its upstream is the
-// signed-in ChatGPT account; its own bearer is in the OS keystore.
+// Provider is the loopback model provider Codex selects. Its reasoning source
+// is the operator's ChatGPT Web conversation; its own bearer is in the OS
+// keystore. It holds no credential of its own.
 type Provider struct {
 	Addr     string `json:"addr,omitempty"`      // loopback, default 127.0.0.1:8766
-	Default  string `json:"default,omitempty"`   // account model slug that cwl-auto serves
-	TimeoutS int    `json:"timeout_s,omitempty"` // per-request deadline, default 300
+	TimeoutS int    `json:"timeout_s,omitempty"` // wait per turn, default 900 s
+	// Harness serves the Full Harness broker (native tools for the Web
+	// conversation) on the same loopback listener.
+	Harness bool `json:"harness,omitempty"`
+	// HarnessWrite and HarnessExec are the operator's standing consent for the
+	// tools the broker spawns; each is still reported, never inferred.
+	HarnessWrite bool `json:"harness_write,omitempty"`
+	HarnessExec  bool `json:"harness_exec,omitempty"`
 }
+
+// DefaultProvider is the shipped provider configuration.
+const DefaultProvider = "127.0.0.1:8766"
 
 // ProviderAddr is the loopback listener the provider uses.
 func (p Provider) ProviderAddr() string {
 	if ValidLoopbackAddr(p.Addr) {
 		return p.Addr
 	}
-	return "127.0.0.1:8766"
+	return DefaultProvider
 }
 
 // Connection is one saved tunnel saved by name, so the operator never retypes
@@ -174,8 +184,8 @@ func upgrade(st Settings) Settings {
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
 	st.Provider.Addr = st.Provider.ProviderAddr()
-	if st.Provider.TimeoutS < 5 || st.Provider.TimeoutS > 3600 {
-		st.Provider.TimeoutS = 300
+	if st.Provider.TimeoutS < 30 || st.Provider.TimeoutS > 3600 {
+		st.Provider.TimeoutS = 900
 	}
 	if !ValidLoopbackAddr(st.Dashboard.Addr) {
 		st.Dashboard.Addr = DefaultDashboardAddr

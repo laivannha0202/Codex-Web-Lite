@@ -325,7 +325,7 @@ func status(b *bindings) map[string]any {
 		"uptime_s":          int64(time.Since(b.started).Seconds()),
 		"confinement":       "os.Root handle: no escape by symlink, junction or rename; approved commands inherit the operator's rights and are not OS-sandboxed",
 		"inference":         "none — reasoning happens in the ChatGPT conversation",
-		"credentials":       "none — no Codex, SIWC or API key is read",
+		"credentials":       "none — no Codex credential, account token or API key is read",
 	}
 }
 
