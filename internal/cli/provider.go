@@ -6,15 +6,27 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
+	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // runProvider serves the local Responses endpoint Codex selects. It is the
 // terminal equivalent of the dashboard's Model Provider page.
 func runProvider(ctx context.Context, env Env, args []string) int {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		mgr, err := app.New(app.Options{Version: Version})
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl provider: %s\n", oneLine(err))
+			return 1
+		}
+		defer mgr.Close()
+		return providerAccount(ctx, env, args, mgr)
+	}
 	fs := flag.NewFlagSet("provider", flag.ContinueOnError)
 	addr := fs.String("addr", "", "loopback listen address (default: saved, 127.0.0.1:8766)")
 	if ok, code := parse(fs, env, args); !ok {
@@ -105,6 +117,61 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 		return 2
 	}
 }
+
+// providerAccount handles `cwl provider login|logout|status|models`.
+func providerAccount(ctx context.Context, env Env, args []string, mgr *app.Manager) int {
+	switch args[0] {
+	case "login":
+		fmt.Fprintf(env.Stderr, "opening the ChatGPT sign-in page; approve %q in the browser\n", localapi.ActivationScope)
+		a, err := mgr.LoginChatGPT(ctx)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl provider login: %s\n", oneLine(err))
+			return 1
+		}
+		fmt.Fprintf(env.Stdout, "signed in as %s (plan %s, expires %s)\n", valueOr(a.Email, "unknown"), valueOr(a.Plan, "unspecified"), a.Expiry.Format(time.RFC3339))
+		return 0
+	case "logout":
+		if err := mgr.LogoutChatGPT(); err != nil {
+			fmt.Fprintf(env.Stderr, "cwl provider logout: %s\n", oneLine(err))
+			return 1
+		}
+		return 0
+	case "models":
+		cat := mgr.Catalog(ctx)
+		if cat.Err != "" {
+			fmt.Fprintf(env.Stderr, "cwl provider models: %s\n", cat.Err)
+			return 1
+		}
+		for _, e := range cat.Entries {
+			fmt.Fprintf(env.Stdout, "%-32s %s\n", e.Slug, e.Display)
+		}
+		return 0
+	case "status":
+		a, err := mgr.Account()
+		if err != nil {
+			fmt.Fprintln(env.Stdout, "chatgpt  not signed in (run `cwl provider login`)")
+			return 1
+		}
+		fmt.Fprintf(env.Stdout, "chatgpt  %s plan=%s expires=%s\n", valueOr(a.Email, "unknown"), valueOr(a.Plan, "unspecified"), a.Expiry.Format(time.RFC3339))
+		fmt.Fprintf(env.Stdout, "provider %s\n", mgr.ProviderAddr())
+		return 0
+	default:
+		fmt.Fprintf(env.Stderr, "cwl provider: unknown subcommand %q\n\n"+usageProvider, args[0])
+		return 2
+	}
+}
+
+const usageProvider = `cwl provider — the ChatGPT-backed model endpoint Codex selects
+
+cwl provider login     sign in to ChatGPT in the browser (plan usage)
+cwl provider logout    forget the account and its model catalog
+cwl provider status    show the signed-in account and the endpoint
+cwl provider models    list the account's model catalog
+cwl provider           serve 127.0.0.1:8766/v1 until Ctrl-C
+
+Inference goes to the documented plan-usage endpoint with the account's own
+token. No browser session is read, no key is invented, no other model answers.
+`
 
 // printCodex reports detection facts, never a secret.
 func printCodex(env Env, info integration.Info) {

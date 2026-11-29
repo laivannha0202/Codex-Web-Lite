@@ -8,7 +8,7 @@
 - Optional: official `tunnel-client` for the tunnel, or any HTTPS endpoint you
   control.
 - Optional for the Codex provider: Codex CLI/Desktop installed, plus a local
-  inference server (LM Studio or Ollama) with a model loaded. No OpenAI API key
+  signed-in ChatGPT account whose plan grants inference. No OpenAI API key
   is used on that path.
 
 ## Build
@@ -59,12 +59,14 @@ cannot be reached through ChatGPT. Stop `cwl.exe` and the connection, the tunnel
 client and the listener stop together. If the port is taken,
 `cwl ui --addr 127.0.0.1:9788` picks another, and *Cài đặt* saves it.
 
-## Codex with a local model
+## Codex with your ChatGPT account
 
 Two extra steps, both reversible, both inside the same dashboard.
 
-1. Start a local backend and load a model: LM Studio (server on
-   `127.0.0.1:1234`) or `ollama serve` (`127.0.0.1:11434`).
+1. **Provider** tab → **Đăng nhập ChatGPT**. The system browser opens the
+   documented consent page; approve plan usage. Nothing is stored unless the
+   grant includes `chatgpt.tokens.use.direct`. The same step headless:
+   `cwl provider login`.
 2. **Provider** tab → check *Endpoint* (`http://127.0.0.1:8766/v1`), press
    **Start**, then **Test Provider**. The test proves the gate: the same URL
    without the bearer answers `401`, with it `200`. The model table lists exactly

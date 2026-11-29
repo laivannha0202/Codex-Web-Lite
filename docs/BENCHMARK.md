@@ -15,9 +15,8 @@ except for the race gate.
 | Stop latency | `/api/stop` wall clock until the port is released | timestamped POST |
 | Per-call path cost | `BenchmarkResolve` | `go test -run=NONE -bench=BenchmarkResolve -benchmem ./internal/workspace/` |
 | Parser robustness | `FuzzPatchPaths`, `FuzzReadFileWindow` | `go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=10s ./internal/workspace/` |
-| Provider passthrough cost | 5 sequential `POST /v1/responses` (SSE drained) against a stub backend on the same machine; minimum and mean | Python `urllib` against `127.0.0.1:8766` with the bearer |
-| Provider catalog cost | 10 sequential `GET /v1/models` (cached discovery) | same loop |
-| Provider converter robustness | `FuzzBuildChat` | `go test -run=NONE -fuzz=FuzzBuildChat -fuzztime=20s ./internal/localapi/` |
+| Provider relay cost | 5 sequential `POST /v1/responses` (SSE drained) against a loopback stub standing in for the account; minimum and mean | Python `urllib` against `127.0.0.1:8766` with the bearer |
+| Provider catalog cost | 10 sequential `GET /v1/models` (account list cached) | same loop |
 | CLI startup | `cwl version`, `cwl codex profile` — 5 runs, minimum | `time.perf_counter` around `subprocess.run` |
 
 ## Results (2026-11-29, audit cycle)
@@ -41,7 +40,6 @@ except for the race gate.
 | Provider text turn (stub backend, 2 chunks) | 2.5 ms min / 6.3 ms mean, whole SSE read |
 | Provider tool-call turn | 2.2 ms min / 2.7 ms mean |
 | Provider `GET /v1/models` (cache hit) | 0.5 ms min / 0.6 ms mean |
-| `FuzzBuildChat` | 1 030 823 execs / 21 s, no crasher |
 | `cwl version` / `cwl codex profile` | 12 ms / 16 ms |
 | `cwl mcp-probe --invoke` | 19 ms |
 | Codex turn overhead (real Codex, stub backend) | Codex reported `tokens used 220`; the tool round trip completed in 2.05 s wall, of which the provider contributed ~2 ms |
@@ -49,9 +47,10 @@ except for the race gate.
 ## Notes
 
 - The provider numbers measure **passthrough overhead only**: the stub backend
-  answers instantly, so the figures exclude real model latency. With a real LM
-  Studio or Ollama model the provider's share stays in the same low-millisecond
-  range; no measurement of real inference was possible on this host.
+  answers instantly, so the figures exclude real model latency. These numbers
+  date from the local-backend build; the current provider streams the account's
+  own event stream, so its share is the same relay cost. No measurement of real
+  plan inference was possible on this host (no consent-approved account).
 
 - Every MCP call is a fresh HTTP POST with no session id: stateless Streamable
   HTTP costs no handshake per call beyond `initialize` being repeated by hosts

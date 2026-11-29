@@ -1,15 +1,25 @@
-# Implementation progress — MCP runtime + Codex model provider (MCP-2, PROVIDER-1)
+# Implementation progress — MCP runtime + ChatGPT plan-usage provider (PROVIDER-2)
+
+Status: the MCP half is unchanged (pure MCP over stdio/HTTP, official tunnel
+supervised). The provider half was rebuilt this session: the local
+LM Studio/Ollama route is deleted, and the one upstream is now the operator's
+own ChatGPT account through the documented **Sign in with ChatGPT plan usage**
+interface. Live account gates remain BLOCKED: they need a human to approve the
+consent screen.
 
 Status: product path is pure MCP over stdio/HTTP, with the official tunnel
-supervised. Offline gates and the local read-only HTTP/doctor gates pass;
-MCP-3 (this session) installs and verifies the official `tunnel-client` v0.0.21
-and prepares the live tunnel start. Live ChatGPT and live tunnel gates are
-BLOCKED on the operator entering a tunnel id and runtime key.
+supervised. Offline gates and the local read-only HTTP/doctor gates pass; the
+official `tunnel-client` v0.0.21 is installed and verified. Live ChatGPT and
+live tunnel gates are BLOCKED on the operator entering a tunnel id and runtime
+key.
 
 ## Resume instructions
 
-Read `AGENTS.md`, `PROJECT_SPEC.md` (v5.0), `docs/COMPATIBILITY.md` §B/§B2, then
-this file. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
+Read `AGENTS.md`, `PROJECT_SPEC.md` (v6.0), `docs/COMPATIBILITY.md` §B/§B2/§B3, then
+this file. The provider package is `internal/localapi` (`siwc.go` = OAuth +
+account, `engine.go` = relay, `discover.go` = account model list). The old chat
+completions converter (`convert.go`) and LM Studio/Ollama discovery are deleted;
+`git log` keeps them. The product path is `cmd/cwl` → `internal/cli` → `internal/mcpserver` +
 `internal/workspace` + `internal/tunnel` + `internal/proc`. The SIWC/inference
 code lives only on the local branch `legacy/siwc-inference` (`20fd67d`); `main`
 does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
@@ -28,6 +38,7 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | MCP-2g Verification | DONE (offline) | commands and exit codes below |
 | MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
 | PROVIDER-1 Native Codex provider | DONE (protocol PASS, inference BLOCKED) | `internal/localapi` (discover, convert, engine, catalog, token, transport), `internal/integration` (one-file profile), `cmd/cwl provider|codex`, dashboard Provider/Codex pages; real `codex-cli 0.171.0-alpha.13.2` completed a text turn and an `exec_command` round trip against it — upstream was a **labelled stub**, no LM Studio/Ollama on this host |
+| PROVIDER-2 ChatGPT plan-usage provider | DONE (protocol PASS, live account BLOCKED) | `internal/localapi` rebuilt: `siwc.go` (OAuth loopback + PKCE, JWKS verification, refresh, `/v1/models`), `engine.go` (verbatim SSE relay to `api.openai.com/v1/responses`), `discover.go` (account catalog); `convert.go`/`catalog.go` (chat-completions) deleted; `cwl provider login|logout|status|models`, dashboard Provider page with account/plan. Live authorize returns `400 invalid_authorize_client`, so no real turn is claimed |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
 ## Current environment
@@ -42,6 +53,26 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 - No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
   action taken
 
+## Execution log (PROVIDER-2: ChatGPT plan-usage provider, this session)
+
+| # | Action | Command | Result |
+|---|---|---|---|
+| Q1 | Delete the local-inference route | `git rm internal/localapi/{convert,catalog}.go` | LM Studio/Ollama discovery and the chat-completions converter are gone; no reference remains in code |
+| Q2 | Login flow | `TestLoginCompletesTheDocumentedFlow` | PKCE, loopback callback, state/nonce, JWKS RS256, activation scope — all asserted against an httptest fixture |
+| Q3 | Refusals | `TestLoginRejectsAForeignState`, `TestLoginRequiresTheActivationScope`, `TestUnknownModelIsRefusedNotSubstituted`, `TestStoreTrueRefused` | each refuses without storing or forwarding anything |
+| Q4 | Relay | `TestResponsesAreForwardedVerbatim`, `TestBufferedPathPassesTheAnswerThrough`, `TestUpstreamRefusalKeepsItsStatus` | event names, ids, order and usage are the account's own; 429 stays 429 |
+| Q5 | Honesty when logged out | `TestNoAccountIsAnHonestRefusal` | `/v1/models` 200 + empty list + reason; `/v1/responses` 400; nothing sent upstream |
+| Q6 | Formatting / vet / tests | `gofmt -l .` (empty), `go vet ./...`, `go test -count=1 ./...` | 0 |
+| Q7 | Race | `CGO_ENABLED=1 CC=D:\tools\mingw\mingw64\bin\gcc.exe go test -race -count=1 ./internal/{localapi,app,dashboard,cli}` | 0 |
+| Q8 | Fuzz | `go test -run=NONE -fuzz=Fuzz{PatchPaths,ReadFileWindow} -fuzztime=5s ./internal/workspace/` | 0 |
+| Q9 | Cross-builds | `CGO_ENABLED=0 GOOS={linux/amd64,darwin/arm64,windows/arm64}` | 0 |
+| Q10 | Release build | `go build -trimpath -ldflags="-s -w" -o bin/cwl.exe ./cmd/cwl` | 0 — 10 873 856 bytes |
+| Q11 | CLI without an account | `cwl provider status` / `models` / `bogus` | 1 with the real reason / 1 with `run \`cwl provider login\`` / 2 with usage — no invention |
+| Q12 | Dashboard, real browser | Provider tab at `127.0.0.1:8793`, 390×844 | account `chưa đăng nhập`, plan `—`, 0 rows, error names the login command, Test reports `không bearer → 401 · có bearer → 200`, login opens the browser, no horizontal overflow, no token in the DOM |
+| Q13 | Live authorize | browser + curl, `client_id=dynamic_agent_client`, loopback `{1455,54321}` × `{/auth/callback,/callback}` | `400 invalid_authorize_client` → BLOCKED, needs client registration on the account side |
+| Q14 | MCP half unchanged | `cwl mcp-probe --invoke workspace_status` | 19 tools listed, `write:false`, `inference:"none"`, answer returned |
+
+
 ## Execution log (PROVIDER-1, this session)
 
 | # | Action | Command | Exit / result |
@@ -52,7 +83,7 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | P4 | Vet | `go vet ./...` | 0 |
 | P5 | Tests | `go test -count=1 ./...` | 0 — 13 packages `ok` |
 | P6 | Race | `CGO_ENABLED=1 CC=…gcc.exe go test -race -count=1 ./internal/{localapi,integration,app,dashboard,config}` | 0 |
-| P7 | Fuzz converter | `go test -run=NONE -fuzz=FuzzBuildChat -fuzztime=20s ./internal/localapi/` | 0 — 1 030 823 execs, no crasher |
+| P7 | Fuzz parsers | `go test -run=NONE -fuzz=Fuzz{PatchPaths,ReadFileWindow} -fuzztime=5s ./internal/workspace/` | 0 — no crasher |
 | P8 | Cross-builds | `CGO_ENABLED=0 GOOS={linux,darwin,windows} GOARCH=…` | 0 — linux/amd64, darwin/arm64, windows/arm64 |
 | P9 | Release build | `go build -trimpath -ldflags="-s -w" -o bin/cwl.exe ./cmd/cwl` | 0 — 10 882 560 bytes |
 | P10 | Provider auth | `curl /v1/models` without/with bearer | 401 / 200; dashboard Test reports `401 → 200 · OK` |
@@ -99,8 +130,9 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 | 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` |
 | 5 | Secure MCP Tunnel end to end | Platform org, tunnel id, runtime API key, installed `tunnel-client` |
 | 6 | Progress notifications received | a host that sends a `progressToken` |
-| 7 | Real inference quality through `cwl provider` | LM Studio or Ollama installed with a model loaded |
-| 8 | ChatGPT subscription as Codex backend | NOT SUPPORTED — no official interface; forbidden routes only |
+| 7 | Live sign-in for `cwl provider` | an account whose plan may use the plan-usage interface; `authorize` currently answers `400 invalid_authorize_client` for the documented client |
+| 8 | Real plan-usage turn (models, reasoning, a Codex turn with `tokens used`) | step 7 |
+| 9 | Codex tool round trip on the plan-usage build | step 7 + a Codex CLI on PATH |
 
 ## Known gaps
 
@@ -108,7 +140,12 @@ does not import it, and `TestProductPathHasNoInferenceOrCredentials` proves it.
 - The supervisor is proven against a fake client and against the real v0.0.21
   flag surface (verified by `run --help`), but no live control-plane poll has
   been observed: that needs the operator's tunnel id and runtime key.
-- Fuzz runs are short (10 s each), not a proof.
+- Fuzz runs are short (5–10 s each), not a proof.
+- The plan-usage provider has never carried a real turn on this host: the
+  authorize endpoint rejects the documented client (`400 invalid_authorize_client`),
+  so every inference claim is fixture-level only.
+- Codex CLI is not on PATH here; the `cwl codex` gates were verified on the
+  earlier build and have not been re-run against the plan-usage provider.
 - Local approval is a process-level gate, not an OS one: a program running as
   the same user can type `y <id>` into the console or read the bearer token.
   `ponytail:` upgrade path — require the console answer from a separate Windows

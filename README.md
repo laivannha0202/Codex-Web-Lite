@@ -7,11 +7,11 @@
    model client, không API key.
 2. **Model provider cho Codex** (tuỳ chọn) — `cwl` phục vụ endpoint **Responses**
    trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model, và chuyển tiếp
-   sang **model chạy trên máy** (LM Studio hoặc Ollama). Codex giữ nguyên harness
-   của nó: tools, sandbox, approval.
+   lên `api.openai.com/v1/responses` bằng token **Sign in with ChatGPT (plan usage)**
+   của chính tài khoản bạn. Codex giữ nguyên harness: tools, sandbox, approval.
 
-Không có suy luận đám mây, không đọc/không sửa thông tin đăng nhập ChatGPT/Codex,
-không scrape trình duyệt, không vá binary.
+Không đọc session trình duyệt, không trích cookie, không dùng API key trả tiền
+riêng, không chạy model thay thế, không vá binary.
 
 Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 `github.com/modelcontextprotocol/go-sdk` v1.8.0.
@@ -32,7 +32,8 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Không rò bí mật: key canary không có trong `CWL_HOME`, log, DOM, `localStorage`, argv; token MCP không ghi ra đĩa | PASS |
 | Không mồ côi tiến trình: tắt `cwl.exe` ⇒ `tunnel-client` chết theo, cổng 8765/8790 được trả | PASS |
 | Nhận diện Codex CLI thật `0.171.0-alpha.13.2`, cài/gỡ profile `cwl` | PASS (máy này) |
-| Codex thật → `cwl provider` → backend: lượt văn bản + vòng tool (`exec_command` chạy, `echo CWL_E2E_OK`) | PASS (backend là **stub** gắn nhãn; không có LM Studio/Ollama trên máy) |
+| Codex thật → `cwl provider` → backend: lượt văn bản + vòng tool (`exec_command` chạy, `echo CWL_E2E_OK`) | PASS (backend là **stub** gắn nhãn, chạy trên bản trước khi chuyển sang route ChatGPT) |
+| Route plan usage (`api.openai.com/v1/responses`) | Test giao thức PASS với fixture httptest (SSE nguyên văn, 429 giữ 429); lượt thật **BLOCKED** — cần tài khoản duyệt consent |
 | Chất lượng suy luận với model thật | **BLOCKED** (không có backend cục bộ nào được cài) |
 | Provider: 401 thiếu/sai bearer, 400 model lạ, từ chối `store:true` | PASS |
 | Dashboard tab Provider/Codex trên Chromium thật (start, test 401→200, install/remove) | PASS |
@@ -75,10 +76,11 @@ cwl codex launch D:\path\project    # = codex -p cwl --cd <dir>
 cwl codex remove                   # gỡ đúng file cwl đã ghi
 ```
 
-Điều kiện: một backend cục bộ đang chạy và đã nạp model — LM Studio
-(`127.0.0.1:1234`) hoặc `ollama serve` (`127.0.0.1:11434`). Trong Codex chọn
-model `cwl-auto` (model đầu tiên/được chọn) hoặc alias `cwl-<tên-model>`.
-Bearer đi vào Codex bằng biến môi trường `CWL_LOCAL_TOKEN`, khoá lưu bằng DPAPI.
+Điều kiện: đã đăng nhập ChatGPT (`cwl provider login`) và tài khoản có grant
+`chatgpt.tokens.use.direct`. Trong Codex chọn `cwl-auto` (model mặc định) hoặc
+slug model do tài khoản liệt kê (ví dụ `gpt-6.2-sol`). Bearer riêng của provider
+đi vào Codex bằng biến môi trường `CWL_LOCAL_TOKEN`; token tài khoản nằm trong
+DPAPI và chỉ thoát ra dưới dạng header Bearer tới endpoint đã công bố.
 
 ```bash
 cwl                                                # = cwl ui: mở dashboard

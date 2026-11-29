@@ -65,17 +65,20 @@
 
 <section id="page-provider" class="page">
   <h2>Model Provider</h2>
-  <p class="hint">Codex gọi endpoint này như một Responses API. Nó chỉ phục vụ backend suy luận chạy trên máy (LM Studio hoặc Ollama); không gọi dịch vụ đám mây và không đọc thông tin đăng nhập ChatGPT/Codex.</p>
+  <p class="hint">Codex gọi endpoint này như một Responses API. Suy luận đi tới tài khoản ChatGPT của bạn qua luồng "Sign in with ChatGPT · plan usage" do OpenAI công bố (<code>api.openai.com/v1/responses</code> với token của tài khoản). Không đọc session trình duyệt, không dùng API key trả tiền riêng, không có model nào khác trả lời thay.</p>
   <div class="cards">
     <div class="card wide"><div class="k">Endpoint</div><div class="v mono" id="pv-url">—</div></div>
     <div class="card"><div class="k">Trạng thái</div><div class="v" id="pv-state">—</div></div>
-    <div class="card"><div class="k">Backend</div><div class="v" id="pv-backend">—</div></div>
+    <div class="card"><div class="k">Tài khoản ChatGPT</div><div class="v" id="pv-account">chưa đăng nhập</div></div>
+    <div class="card"><div class="k">Gói</div><div class="v" id="pv-plan">—</div></div>
     <div class="card"><div class="k">Model khả dụng</div><div class="v" id="pv-count">0</div></div>
-    <div class="card"><div class="k">Bearer riêng</div><div class="v" id="pv-token">—</div></div>
+    <div class="card"><div class="k">Bearer riêng của cwl</div><div class="v" id="pv-token">—</div></div>
   </div>
   <p id="pv-error" class="err hidden" role="alert"></p>
   <div class="row">
-    <button id="pv-start" class="primary">Start</button>
+    <button id="pv-login" class="primary">Đăng nhập ChatGPT</button>
+    <button id="pv-logout">Đăng xuất</button>
+    <button id="pv-start">Start</button>
     <button id="pv-stop">Stop</button>
     <button id="pv-test">Test Provider</button>
     <button id="pv-refresh">Làm mới model</button>
@@ -83,13 +86,12 @@
   </div>
   <form id="f-provider" class="grid" autocomplete="off">
     <label>Địa chỉ loopback <input name="addr" placeholder="127.0.0.1:8766" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
-    <label>Backend <select name="backend"><option value="">tự dò</option><option value="lmstudio">LM Studio</option><option value="ollama">Ollama</option></select></label>
     <label>Model mặc định (cwl-auto) <select name="default" id="pv-default"><option value="">— model đầu tiên —</option></select></label>
     <label>Timeout (giây) <input name="timeout_s" type="number" min="5" max="3600" value="300"></label>
     <div class="row"><button class="primary">Lưu</button></div>
   </form>
-  <h3>Model</h3>
-  <table id="t-models"><thead><tr><th>Alias</th><th>Model backend</th><th>Backend</th><th>Context</th><th>Ảnh</th></tr></thead><tbody></tbody></table>
+  <h3>Model của tài khoản</h3>
+  <table id="t-models"><thead><tr><th>Alias</th><th>Model</th><th>Context</th><th>Ảnh</th></tr></thead><tbody></tbody></table>
   <p id="pv-test-out" class="hint mono"></p>
 </section>
 

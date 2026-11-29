@@ -301,11 +301,11 @@ func TestProviderEndpointsNeverLeakTheBearer(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("public addr accepted: %d %s", rec.Code, rec.Body)
 	}
-	rec = mutate(s, c, "/api/provider/save", `{"addr":"127.0.0.1:8766","backend":"ollama","default":"m","timeout_s":60}`)
+	rec = mutate(s, c, "/api/provider/save", `{"addr":"127.0.0.1:8766","default":"gpt-6.2-sol","timeout_s":60}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save = %d %s", rec.Code, rec.Body)
 	}
-	if got := m.SettingsQuiet().Provider; got.Backend != "ollama" || got.Default != "m" || got.TimeoutS != 60 {
+	if got := m.SettingsQuiet().Provider; got.Default != "gpt-6.2-sol" || got.TimeoutS != 60 {
 		t.Errorf("saved provider = %+v", got)
 	}
 }

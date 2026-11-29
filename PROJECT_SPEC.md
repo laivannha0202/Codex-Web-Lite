@@ -1,7 +1,9 @@
 # Codex Web Lite — implementation specification
 
-Version: 5.0 MCP tool server + local model provider | 2026-11-29 | Supersedes
-4.0: adds the native Codex model-provider mode (§1b). 4.0's zero-inference MCP
+Version: 6.0 MCP tool server + ChatGPT plan-usage model provider | 2026-11-29 |
+Supersedes 5.0: the provider's upstream is no longer a local inference server
+(LM Studio/Ollama, removed) but the operator's own ChatGPT account through the
+documented Sign-in with ChatGPT plan-usage interface. The zero-inference MCP
 runtime is unchanged and still enforced by the boundary test.
 
 ## 1. Objective (authoritative)
@@ -10,17 +12,20 @@ Two halves, deliberately separate:
 
 1. **Tool server (4.0, unchanged).** ChatGPT is the reasoning side; `cwl` only
    exposes tools over MCP. This path contains no model client and no API key.
-2. **Model provider (new, opt-in).** `cwl` can also serve Codex CLI/Desktop as an
-   OpenAI-compatible **Responses** endpoint whose upstream is a **local**
-   inference server (LM Studio or Ollama) already running on this machine. Codex
-   keeps its own harness (tools, sandbox, approvals); `cwl` only translates the
-   protocol and routes to the model the operator loaded.
+2. **Model provider (opt-in).** `cwl` serves Codex CLI/Desktop as a Responses
+   endpoint on loopback. Its one upstream is `api.openai.com/v1/responses`
+   called with the operator's own ChatGPT account token, obtained through the
+   documented **Sign in with ChatGPT** OAuth flow (`dynamic_agent_client`,
+   PKCE, loopback callback, JWKS-verified ID token, scope
+   `chatgpt.tokens.use.direct`). Codex keeps its own harness (tools, sandbox,
+   approvals); the provider only authenticates and relays.
 
 - MCP is the exclusive AI-to-tool protocol; the MCP binary contains no model
   client, no inference request, no API key, no provider fallback.
-- The provider never calls a hosted API: no OpenAI/Anthropic/Google endpoint, no
-  ChatGPT Web session, no credential extraction, no quota evasion. If no local
-  backend answers, the provider says so and refuses, rather than substituting.
+- The provider calls exactly one hosted API, the one OpenAI documents for this
+  flow. It never automates the ChatGPT web app, never reads a browser session or
+  cookie, never extracts Codex credentials, never rotates accounts and never
+  substitutes another model when the account's list lacks the requested one.
 - `cwl` serves MCP over stdio (local clients, offline checks) and Streamable HTTP
   for ChatGPT web, reached through the operator's public HTTPS endpoint or the
   official OpenAI Secure MCP Tunnel. `cwl` never opens a public interface.
@@ -31,9 +36,14 @@ Two halves, deliberately separate:
   from the same tree.
 
 If a task would require a model call in the MCP path it is out of scope, not
-reimplemented. Using a ChatGPT subscription as a *model* backend for Codex is
-**NOT SUPPORTED**: there is no official interface for it, and the two routes
-that exist (consumer-web automation, token extraction) are forbidden by §9.
+reimplemented. Using a ChatGPT subscription as a model backend is supported
+**only** through the documented plan-usage interface above; consumer-web
+automation and token extraction remain forbidden by §9.
+
+The reference project (`miuuyy/codex-chatgpt-web`, MIT, 6.2.0) reaches ChatGPT
+Web through an Electron browser worker that types into the web UI. That
+mechanism is deliberately not ported; see `docs/UPSTREAM.md` for the parity
+ledger.
 
 ## 2. Commands
 
@@ -43,7 +53,7 @@ that exist (consumer-web automation, token extraction) are forbidden by §9.
 | `cwl mcp-probe` | Offline conformance check: real in-memory MCP session, lists tools with `readOnlyHint`, optionally invokes one. No network, no account. |
 | `cwl tunnel` | Serves the loopback endpoint and supervises the official `tunnel-client` (discovery, `doctor`, health/ready, restart backoff, graceful shutdown, secret-free argv). |
 | `cwl doctor` | Offline prerequisite report: build, workspace, token file, tunnel client, tunnel identity, running listener. |
-| `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects; upstream is LM Studio/Ollama discovery. |
+| `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects; upstream is the signed-in ChatGPT account. `login`/`logout`/`status`/`models` manage that account. |
 | `cwl codex install/remove/status/launch/profile` | Writes/removes one `cwl.config.toml` plus a generated catalog in `CODEX_HOME`; launches `codex -p cwl`. Never edits `config.toml`, never reads `auth.json`, never patches a binary. |
 | `cwl version`, `cwl help` | Build identity and the full surface. |
 
@@ -73,27 +83,31 @@ and the DPAPI keystore, and `cmd/cwl` may not import the provider package.
 Codex CLI/Desktop (own harness: tools, sandbox, approvals)
         │  Responses API · loopback only · own bearer (CWL_LOCAL_TOKEN)
         ▼
-  cwl provider ── internal/localapi ──► LM Studio :1234 or Ollama :11434
-        │                                  (chat/completions, streamed)
-        ├── discover  /api/v0/models (LM Studio), /api/tags + /api/show (Ollama)
-        ├── convert   Responses ⇄ chat-completions: messages, tool defs, tool calls
+  cwl provider ── internal/localapi ──► api.openai.com/v1/responses
+        │                                  (SSE relayed verbatim)
+        ├── siwc      OAuth loopback + PKCE, issued client ID retained, ID token verified against JWKS
+        ├── models    GET /v1/models with the account token; only `visibility: list`
         ├── catalog   codex-catalog.json: model_catalog_json Codex must parse
-        └── token     DPAPI keystore, constant-time compare, 401 without it
+        └── token     provider bearer in DPAPI, constant-time compare, 401 without it
 ```
 
-- **What is advertised is what was discovered.** Aliases are `cwl-<slug>`; the
-  profile pins `cwl-auto`, which resolves to the operator's default (else the
-  first) discovered model. An unknown model is `400`, never a quiet redirect.
-- **Flat tools only.** The catalog sets `tool_mode: "default"`, so Codex declares
-  flat `function` tools; namespaced (code-mode) bundles are flattened to their
-  leaf functions and `web_search` is dropped rather than faked.
-- **Custom (freeform) tools** such as `apply_patch` are carried as one-string
-  functions and unwrapped back to raw text.
-- `store: true` is refused: the provider is stateless.
+- **What is advertised is what the account lists.** Slugs are the account's own;
+  `cwl-auto` resolves to the operator's default (else the first) listed model,
+  and an unknown model is `400`, never a quiet redirect.
+- **The request is relayed as sent.** Every field Codex writes — tools
+  (function, custom/freeform, namespace bundles), reasoning effort, images,
+  instructions — reaches the upstream unchanged; only `model` is resolved.
+- **The stream is relayed as received.** Event names, ids, order, output items
+  and usage are the account's own; nothing is synthesised. A non-200 is mapped
+  to a truthful status (429 stays 429, 401 stays 401) with the upstream message.
+- `store: true` is refused: plan usage requires `store=false`.
 - The instructions Codex uses are its own, taken from `codex debug models
   --bundled`; a short truthful fallback is used when that command is missing.
-- Failure is honest: with no backend the catalog reports the reason and requests
-  fail; nothing is answered by a stub.
+- A context window is written into the catalog only when the account reports one
+  or Codex's bundled catalog supplies it; no budget is invented.
+- Failure is honest: with no signed-in account (or a grant without
+  `chatgpt.tokens.use.direct`) the catalog is empty, carries the reason, and
+  every request is refused. Nothing is answered by a stub.
 
 Rules: the only secret `cwl` owns is the MCP bearer token (`$CWL_HOME/mcp-token`,
 private dir, or `CWL_MCP_TOKEN`). Tunnel identity (`CWL_TUNNEL_ID`,
@@ -179,15 +193,16 @@ patch and read-window parsers; `CGO_ENABLED=0` cross-builds for linux/amd64 and
 darwin/arm64; `cwl mcp-probe --invoke`; HTTP smoke (401, `/healthz`, real
 `initialize`); dependency proof on `cmd/cwl`.
 
-Plus the provider gates: converter fuzz (`FuzzBuildChat`), and a real Codex turn
+Plus the provider gates: the `internal/localapi` fixture tests, and a real Codex turn
 against the real provider (text turn, tool round trip, `codex -p cwl exec`,
-`tokens used` reported). That turn used a **stub local backend**: no LM Studio or
-Ollama installation exists on this host, so *inference quality* is BLOCKED, while
-the protocol is PASS.
+`tokens used` reported). That turn used a **stub backend** on the earlier
+local-inference build. The current provider's protocol gates run against an
+httptest fixture of the documented endpoints; a real plan-usage turn is BLOCKED
+because it needs the operator to approve the consent screen.
 
 Live gates need the operator's account and are reported `BLOCKED`, never `PASS`:
 ChatGPT adding the server, plan entitlement, real tunnel, write confirmation in
-the host UI, a real local model,
+the host UI, a real account turn,
 
 ## 9. Non-goals
 
@@ -196,6 +211,6 @@ provider fallback, unauthenticated public MCP, inbound firewall ports, an
 unsandboxed arbitrary shell, RAG/vector DB, Docker/Redis as requirements, a
 second agent engine, reimplementation of the tunnel protocol.
 
-The provider is **not** a hosted-API proxy: it forwards only to a loopback
-backend, never to `api.openai.com` or any subscription endpoint, and it holds no
+The provider is **not** a general hosted-API proxy: it forwards only to the one
+documented plan-usage endpoint with the operator's own account token, and it holds no
 OpenAI credential. Making ChatGPT Web reason for Codex is NOT SUPPORTED (§1).

@@ -491,7 +491,8 @@ function renderProvider(r) {
   const label = { stopped: 'đã dừng', running: 'sẵn sàng', failed: 'lỗi' }[p.state] || p.state;
   $('#pv-url').textContent = p.base_url || '—';
   $('#pv-state').textContent = label;
-  $('#pv-backend').textContent = p.catalog.backend || 'chưa có';
+  $('#pv-account').textContent = p.account && p.account.email ? p.account.email : 'chưa đăng nhập';
+  $('#pv-plan').textContent = (p.account && p.account.plan) || '—';
   $('#pv-count').textContent = String((p.catalog.entries || []).length);
   $('#pv-token').textContent = p.token_set ? 'đã lưu (keystore)' : 'chưa có';
   $('#cx-bin').textContent = p.codex.bin || 'không tìm thấy';
@@ -506,12 +507,11 @@ function renderProvider(r) {
     tb.append(el('tr', {},
       el('td', { class: 'mono' }, m.slug),
       el('td', { class: 'mono' }, m.model),
-      el('td', {}, m.backend),
       el('td', {}, String(m.context || '—')),
       el('td', {}, m.vision ? 'có' : 'không')));
   }
   const sel = $('#pv-default');
-  const cur = (providerState && providerState.catalog && providerState.catalog.backend) ? sel.value : '';
+  const cur = sel.value;
   sel.replaceChildren(el('option', { value: '' }, '— model đầu tiên —'));
   for (const m of p.catalog.entries || []) sel.append(el('option', { value: m.model }, m.model));
   if (cur) sel.value = cur;
@@ -530,6 +530,21 @@ $('#pv-rotate').addEventListener('click', async () => {
   if (!confirm('Đổi bearer sẽ làm mọi phiên Codex đang chạy mất quyền; khởi động lại Codex sau khi đổi. Tiếp tục?')) return;
   try { await api('/api/provider/token', {}); await loadProvider(); } catch (e) { providerErr(e); }
 });
+$('#pv-login').addEventListener('click', async ev => {
+  ev.target.disabled = true;
+  $('#pv-test-out').textContent = 'đang mở trang đăng nhập ChatGPT… duyệt quyền trong trình duyệt';
+  try {
+    const r = await api('/api/provider/login', {});
+    $('#pv-test-out').textContent = `đã đăng nhập ${r.account.email || ''} · gói ${r.account.plan || 'không rõ'} · ${(r.catalog.entries || []).length} model`
+      + (r.warning ? ` · cảnh báo: ${r.warning}` : '');
+    await loadProvider();
+  } catch (e) { $('#pv-test-out').textContent = errText(e); providerErr(e); }
+  finally { ev.target.disabled = false; }
+});
+$('#pv-logout').addEventListener('click', async () => {
+  if (!confirm('Đăng xuất sẽ xoá token khỏi keystore và làm rỗng danh sách model; Codex không còn model nào để chọn. Tiếp tục?')) return;
+  try { await api('/api/provider/logout', {}); await loadProvider(); providerErr(null); } catch (e) { providerErr(e); }
+});
 $('#pv-test').addEventListener('click', async ev => {
   ev.target.disabled = true;
   try {
@@ -544,7 +559,6 @@ $('#f-provider').addEventListener('submit', async ev => {
   try {
     await api('/api/provider/save', {
       addr: String(f.get('addr') || '').trim(),
-      backend: f.get('backend') || '',
       default: f.get('default') || '',
       timeout_s: Number(f.get('timeout_s') || 300),
     });

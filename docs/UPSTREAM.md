@@ -84,16 +84,42 @@ Use OMP in current project root. Root `AGENTS.md` and an explicit prompt to read
 
 | Source | Exact pin | License | Paths examined | Decision / evidence |
 |---|---|---|---|---|
-| openai/codex | `afe555b9d3e95b4f58b247212565070f1555bc5d` | Apache-2.0 | app-server protocol, SIWC app-server page | The SIWC/inference client stays retired (archived at `legacy/siwc-inference`, `20fd67d`). The **binary's own** model catalog and Responses expectations were observed empirically from the installed `codex-cli 0.171.0-alpha.13.2` (`codex debug models --bundled`), not imported as code. |
-| openai/codex Responses contract | observed from the installed binary, 2026-11-29 | Apache-2.0 (reference only) | request body (`model, stream, input[], tool_choice, parallel_tool_calls, reasoning, store, include, prompt_cache_key, client_metadata, tools`), SSE event names, catalog schema (21 required entry fields + `model_messages.instructions_template`), profile keys (`model_provider`, `model_catalog_json`, `[model_providers.*]` with `wire_api`/`env_key`/`requires_openai_auth`) | Implemented independently in `internal/localapi`: a Responses endpoint that translates to chat-completions for a loopback backend. Verified by a real turn. Namespaced (code-mode) tools are flattened because the binary rejects them as custom calls; `tool_mode: "default"` in the catalog makes it declare flat functions. |
-| LM Studio REST + OpenAI-compatible server | `127.0.0.1:1234` docs read 2026-11-29 (`/api/v0/models`, `/v1/chat/completions`) | Proprietary app, public API docs | model list fields (`id`, `type`, `max_context_length`), chat dialect | Discovery + transport target. `type: "vlm"` maps to image input support. |
-| Ollama API | `127.0.0.1:11434` docs read 2026-11-29 (`/api/tags`, `/api/show`, `/v1/chat/completions`) | MIT | tag list, `capabilities`, context length | Second discovery target; same chat dialect, so one converter serves both. |
+| openai/codex | `afe555b9d3e95b4f58b247212565070f1555bc5d` | Apache-2.0 | app-server protocol, SIWC app-server page | The earlier SIWC client (`legacy/siwc-inference`, `20fd67d`) was rewritten from scratch this session against the documented flow; the archive is history only. The **binary's own** model catalog and Responses expectations were observed empirically from the installed `codex-cli 0.171.0-alpha.13.2` (`codex debug models --bundled`), not imported as code. |
+| openai/codex Responses contract | observed from the installed binary, 2026-11-29 | Apache-2.0 (reference only) | request body (`model, stream, input[], tool_choice, parallel_tool_calls, reasoning, store, include, prompt_cache_key, client_metadata, tools`), SSE event names, catalog schema (21 required entry fields + `model_messages.instructions_template`), profile keys (`model_provider`, `model_catalog_json`, `[model_providers.*]` with `wire_api`/`env_key`/`requires_openai_auth`) | Implemented independently in `internal/localapi`: a Responses endpoint that relays to the account's own `/v1/responses`. Verified by a real turn on the earlier local-backend build and by fixture tests on the current one. Namespaced (code-mode) tools are relayed unchanged; `tool_mode: "default"` in the catalog makes it declare flat functions. |
+| OpenAI Sign in with ChatGPT (plan usage) | `auth.openai.com` and `api.openai.com` observed 2026-11-29: authorize page HTML/JSON, JWKS 200, `GET /v1/models` 401 without a token | OpenAI terms; public endpoints | authorize parameters (`client_id=dynamic_agent_client`, PKCE S256, loopback redirect, scopes `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`), `/api/accounts/oauth/token`, `/.well-known/jwks.json`, `GET /v1/models` (`visibility`), `POST /v1/responses` (`store:false`) | Implemented in `internal/localapi/siwc.go` + `engine.go`. Live authorize returns `400 invalid_authorize_client` on this host (client registration is account-side); recorded as BLOCKED, not worked around. |
 | openai/tunnel-client | `393bbd74ff0d4b7eff8b6a6e07eff7177a259d7d` (master) | Apache-2.0 | `cmd/tunnel-client` flag definitions, `pkg/runtimeconfig/config.go` (`resolveHeaderValue` for `file:`, `buildExtraHeaders`/`parseHeader` for `Key: Value`), `doctor` flags, `/healthz` + `/readyz` handlers | The protocol is **not** reimplemented: `internal/tunnel` builds the documented argv, references the key as `env:CONTROL_PLANE_API_KEY` and the bearer token as `Authorization: file:<tmp>`, disables OAuth discovery, and reads readiness from the client's own endpoints. |
-| miuuyy/codex-chatgpt-web | `065a478e380c75080d2d304db5db46915a160a92` | MIT | architecture/security/release-validation docs, turn + lifecycle tests | Ideas only (truthful terminal status, bounded state, fail-closed approvals). No code copied, no browser automation. |
-| SIWC OIDC discovery | fetched 2026-11-27 | OpenAI terms | discovery document + eight SIWC pages | Archived with the legacy path; **nothing** in `main` performs SIWC or holds a plan credential. |
+| miuuyy/codex-chatgpt-web | `065a478e380c75080d2d304db5db46915a160a92` | MIT | `src/server.ts`, `src/bridge.ts`, `src/responses/*`, `src/adapters/chatgpt-web/*`, `src/model-catalog.ts`, `docs/architecture.md` | Studied for the product shape only. Its mechanism (Electron browser worker typing into chatgpt.com) is **not** ported — see §E parity ledger. No code copied. |
 | MCP go-sdk | `v1.8.0` | MIT | `mcp/server.go`, `mcp/tool.go`, `mcp/streamable.go`, examples, `go.mod` | **Primary dependency.** Server, tools (`AddTool` typed handlers), resources/templates, prompts, progress, cancellation and Streamable HTTP handler all used as documented. `go get` raised the module directive to `go 1.25.0`; transitive modules are the SDK's own pinned set. |
 | ChatGPT custom MCP docs | read 2026-11-27: `developers.openai.com/plugins/deploy/connect-chatgpt`, `…/api/docs/guides/custom-mcp-server`, `…/api/docs/guides/secure-mcp-tunnels`, `help.openai.com/en/articles/12584461` | OpenAI docs | endpoint requirements, transports ("SSE and streaming HTTP"), auth modes, `readOnlyHint` semantics, plan entitlement, tunnel limits (120 s request deadline, 600 req/min) | Product contract. Notable: tunnel request deadline is 120 s, which is why `run_command` defaults to 120 s and caps at 600 s only for local clients. |
 
 Unknown or unverified is not a pass. Live account validation is still unproven:
 see `docs/COMPATIBILITY.md` for per-feature status and `docs/PROGRESS.md` for
 commands and exit codes.
+
+## E. Parity ledger — reference 6.2.0 vs cwl provider (2026-11-29)
+
+Upstream commit inspected: `065a478e380c75080d2d304db5db46915a160a92` (MIT, 6.2.0),
+package `codex-chatgpt-web`. Source read: `src/server.ts`, `src/bridge.ts`,
+`src/responses/*`, `src/adapters/chatgpt-web/{turn-broker,turn-execution,mcp-server,
+browser-worker,model-selection,compaction-handoff}.ts`, `src/model-catalog.ts`,
+`src/chatgpt-web-models.ts`, `docs/architecture.md`.
+
+| Capability | Upstream mechanism | cwl | Status |
+|---|---|---|---|
+| Codex picks a model normally | Responses endpoint + `model_catalog_json` | same | PASS |
+| Reasoning source | Electron browser worker types into ChatGPT Web and scrapes the DOM | documented plan-usage endpoint with the account's OAuth token | **different mechanism** |
+| Account/plan model list | hard-coded route table per plan family | `GET /v1/models` filtered to `visibility: list` | PASS (account-dependent) |
+| Reasoning effort | per-slug effort rows | request relayed as sent | PASS |
+| Image input | attachments uploaded through the browser | relayed as sent (`input_image`) | PASS (protocol) |
+| Tool calls / results | turn broker + capability broker + stdio MCP | native Codex harness; tools relayed as sent and executed by Codex | PASS |
+| Compaction | custom handoff + rolling checkpoint | Codex's own compaction on the account's context window | NOT PORTED |
+| Subagents | native Codex subagents | unchanged (Codex-side) | PASS (Codex-side) |
+| Local tools in full mode | MCP connector over Secure Tunnel, turn-bound capability | separate half of this repo (`cwl mcp` + tunnel) | PASS (independent) |
+| Manual "zero risk" mode | copy prompt to the web UI | not implemented; the plan-usage route is already automatic | NOT SUPPORTED |
+| Browser automation, token/cookie extraction | core of upstream | forbidden here | NOT SUPPORTED |
+
+Consequence: cwl reproduces the *user experience* (native model picker, reasoning
+effort, images, native tools, subagents) through a supported interface, not the
+upstream browser mechanism. Anything that depends on reading the Web DOM —
+Temporary Chat selection, per-plan route pinning, the web-side compaction
+checkpoint — has no counterpart and is reported as such.

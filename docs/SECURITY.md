@@ -3,9 +3,11 @@
 `cwl` has two halves. The **tool server** holds no model credential, calls no
 inference endpoint and never opens an inbound public port. The optional
 **provider** serves a loopback Responses endpoint for Codex and forwards only to
-a local inference server (LM Studio/Ollama). It holds its own bearer, never an
-OpenAI/ChatGPT credential, and cannot reach the internet unless the operator's
-own local server does. Untrusted inputs are
+the operator's own ChatGPT account through the documented plan-usage endpoint
+(`api.openai.com/v1/responses`). It holds its own loopback bearer; the account
+tokens live in DPAPI and leave the process only as a Bearer header to
+`auth.openai.com`/`api.openai.com`. Browser sessions, cookies and Codex
+credentials are never read. Untrusted inputs are
 the model's tool arguments and the repository content it reads; the trusted
 boundary is the operator's launch flags plus the per-call confirmation.
 

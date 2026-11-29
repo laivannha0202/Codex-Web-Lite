@@ -1,7 +1,7 @@
 package localapi
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -14,26 +14,28 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/secret"
 )
 
 // DefaultAddr is the loopback listener Codex is configured to reach.
 const DefaultAddr = "127.0.0.1:8766"
 
-// maxReplyBytes bounds one model reply so a runaway backend cannot exhaust the
-// process. Codex's own compaction limit is well below this.
-const maxReplyBytes = 8 << 20
+// maxReplyBytes bounds one model reply so a runaway upstream cannot exhaust the
+// process.
+const maxReplyBytes = 16 << 20
 
 // Version names the provider in /v1/models and logs.
-const Version = "0.4.0"
+const Version = "0.5.0"
 
-// Provider serves the Responses protocol for the local backend. It holds one
-// credential (its own loopback bearer, never a ChatGPT or Codex token) and
-// performs no inference itself.
+// Provider serves the Responses protocol for the signed-in ChatGPT account. It
+// holds its own loopback bearer (never the account credential) and forwards
+// each turn to the documented plan-usage endpoint unchanged.
 type Provider struct {
 	Token string
-	// Settings returns the current provider configuration (address, default
-	// model, timeout). Read on every request so the dashboard edits apply
-	// without a restart.
+	// Secrets is the keystore holding the ChatGPT account credential.
+	Secrets *secret.Store
+	// Settings returns the current provider configuration. Read on every
+	// request so dashboard edits apply without a restart.
 	Settings func() config.Provider
 	Log      func(string)
 
@@ -42,19 +44,15 @@ type Provider struct {
 	cacheAt time.Time
 }
 
-// Catalog returns the discovered model list, refreshing every 30 s.
+// Catalog returns the account's model list, refreshing every 30 s.
 func (p *Provider) Catalog(ctx context.Context) Catalog {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if time.Since(p.cacheAt) < 30*time.Second && p.cacheAt.After(time.Time{}) {
+	if !p.cacheAt.IsZero() && time.Since(p.cacheAt) < 30*time.Second {
 		return p.cached
 	}
-	cfg := p.Settings()
-	cat := Discover(ctx, cfg.Backend)
-	cat.Efforts = []string{"low", "medium", "high"}
-	// The operator's chosen default moves first, without changing the alias
-	// that resolves to it: cwl-auto is still "the available default".
-	if cfg.Default != "" {
+	cat := Discover(ctx, p.Secrets)
+	if cfg := p.Settings(); cfg.Default != "" {
 		for i, e := range cat.Entries {
 			if e.Model == cfg.Default {
 				cat.Entries[0], cat.Entries[i] = cat.Entries[i], cat.Entries[0]
@@ -66,7 +64,7 @@ func (p *Provider) Catalog(ctx context.Context) Catalog {
 	return cat
 }
 
-// Invalidate drops the discovery cache, for the dashboard's refresh button.
+// Invalidate drops the model cache, for the dashboard's refresh button.
 func (p *Provider) Invalidate() {
 	p.mu.Lock()
 	p.cacheAt = time.Time{}
@@ -74,7 +72,8 @@ func (p *Provider) Invalidate() {
 }
 
 // Handler is the whole surface: /v1/models, /v1/responses, /healthz. Every
-// route requires the provider bearer; /healthz reports state without secrets.
+// model route requires the provider bearer; /healthz reports state without
+// secrets.
 func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", p.auth(p.models))
@@ -82,8 +81,9 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		cat := p.Catalog(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": cat.Backend != "", "provider": "codex-web-lite", "version": Version,
-			"backend": cat.Backend, "models": len(cat.Entries), "error": cat.Err,
+			"ok": cat.Backend != "" && len(cat.Entries) > 0, "provider": "codex-web-lite",
+			"version": Version, "backend": cat.Backend, "models": len(cat.Entries),
+			"account": cat.Account, "error": cat.Err,
 		})
 	})
 	return mux
@@ -92,8 +92,7 @@ func (p *Provider) Handler() http.Handler {
 // auth requires the provider's own bearer on every model route.
 func (p *Provider) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		h := r.Header.Get("Authorization")
-		tok := strings.TrimPrefix(h, "Bearer ")
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(p.Token)) != 1 {
 			writeErr(w, http.StatusUnauthorized, "invalid or missing provider token: this endpoint accepts only the cwl provider key from the OS keystore")
 			return
@@ -105,72 +104,126 @@ func (p *Provider) auth(next http.HandlerFunc) http.HandlerFunc {
 // models answers the model listing Codex and the dashboard read.
 func (p *Provider) models(w http.ResponseWriter, r *http.Request) {
 	cat := p.Catalog(r.Context())
-	data := make([]map[string]any, 0, len(cat.Entries))
-	for _, e := range cat.Entries {
+	data := make([]map[string]any, 0, len(cat.Entries)+1)
+	// cwl-auto is listed beside the real slugs: Codex warns when a pinned model
+	// is missing from the provider's own list (:026).
+	if len(cat.Entries) > 0 {
 		data = append(data, map[string]any{
-			"id": e.Slug, "object": "model", "owned_by": "codex-web-lite",
-			"created": cat.FetchedAt.Unix(), "backend_model": e.Model, "context_window": e.Context,
+			"id": AutoSlug, "object": "model", "owned_by": "codex-web-lite",
+			"created": cat.FetchedAt.Unix(), "backend_model": cat.Entries[0].Model,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "backend": cat.Backend, "error": cat.Err})
+	for _, e := range cat.Entries {
+		m := map[string]any{
+			"id": e.Slug, "object": "model", "owned_by": "codex-web-lite",
+			"created": cat.FetchedAt.Unix(), "backend_model": e.Model,
+		}
+		if e.Context > 0 {
+			m["context_window"] = e.Context
+		}
+		data = append(data, m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "backend": cat.Backend, "account": cat.Account, "error": cat.Err})
 }
 
-// responsesRequest is the subset of the Responses API Codex sends that this
-// provider consumes. Unknown fields are ignored, never guessed at.
-type responsesRequest struct {
-	Model             string            `json:"model"`
-	Instructions      string            `json:"instructions"`
-	Input             json.RawMessage   `json:"input"`
-	Tools             []json.RawMessage `json:"tools"`
-	ToolChoice        json.RawMessage   `json:"tool_choice"`
-	ParallelToolCalls bool              `json:"parallel_tool_calls"`
-	Stream            bool              `json:"stream"`
-	Reasoning         struct {
-		Effort string `json:"effort"`
-	} `json:"reasoning"`
-	Store *bool `json:"store"`
-}
-
-// responses handles one turn.
+// responses forwards one turn. The body Codex sends is the documented plan
+// usage request; this provider resolves the model, adds nothing and rewrites
+// nothing else, so the account sees exactly what Codex asked for.
 func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	var in responsesRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, 32<<20))
-	if err := dec.Decode(&in); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "unreadable request body")
+		return
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "malformed request body: "+err.Error())
 		return
 	}
-	if in.Store != nil && *in.Store {
-		writeErr(w, http.StatusBadRequest, "store=true is not supported: this provider keeps no state on the backend")
-		return
+	if store, ok := body["store"]; ok {
+		var v bool
+		if json.Unmarshal(store, &v) == nil && v {
+			writeErr(w, http.StatusBadRequest, "store=true is not supported: plan usage requires store=false")
+			return
+		}
 	}
+	var want string
+	_ = json.Unmarshal(body["model"], &want)
+
 	ctx, cancel := context.WithTimeout(r.Context(), p.timeout())
 	defer cancel()
 
 	cat := p.Catalog(ctx)
-	entry, err := cat.Resolve(in.Model)
+	entry, err := cat.Resolve(want)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	chat, custom, err := buildChat(in, p.instructions(in))
+	acct, err := fresh(ctx, p.Secrets)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	rid := "resp_" + randomID()
-	itemID := func(kind string) string { return kind + "_" + randomID() }
+	body["model"] = json.RawMessage(strconvQuote(entry.Model))
+	out, err := json.Marshal(body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "unreadable request body")
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, APIBase+"/responses", bytes.NewReader(out))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+acct.Access)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() == nil {
+			writeErr(w, http.StatusBadGateway, "ChatGPT could not be reached: "+err.Error())
+		}
+		return
+	}
+	defer resp.Body.Close()
 
-	if !in.Stream {
-		out, err := p.complete(ctx, entry, chat)
+	stream := false
+	_ = json.Unmarshal(body["stream"], &stream)
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		code := http.StatusBadGateway
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			code = http.StatusBadRequest
+		case http.StatusUnauthorized, http.StatusForbidden:
+			code = http.StatusUnauthorized
+		case http.StatusTooManyRequests:
+			code = http.StatusTooManyRequests
+		}
+		writeErr(w, code, fmt.Sprintf("ChatGPT answered HTTP %d: %s", resp.StatusCode, truncate(string(msg), 600)))
+		p.logf("request %s refused upstream: HTTP %d", entry.Model, resp.StatusCode)
+		return
+	}
+
+	if !stream {
+		var buf bytes.Buffer
+		n, err := io.Copy(&buf, io.LimitReader(resp.Body, maxReplyBytes+1))
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
+			writeErr(w, http.StatusBadGateway, "the reply was cut off: "+err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, finishResponse(rid, in.Model, out, custom))
+		if n > maxReplyBytes {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("the reply exceeded %d bytes", maxReplyBytes))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		p.logf("turn served by ChatGPT model %s", entry.Model)
 		return
 	}
 
@@ -183,56 +236,40 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	sw := &sseWriter{w: w, fl: fl}
+	fl.Flush()
 
-	base := responseEnvelope(rid, in.Model, "in_progress")
-	sw.event("response.created", map[string]any{"type": "response.created", "response": base})
-	sw.event("response.in_progress", map[string]any{"type": "response.in_progress", "response": base})
-
-	out, err := p.stream(ctx, entry, chat, sw, rid, itemID, custom)
-	if err != nil {
-		if ctx.Err() != nil {
-			return // the client went away, or the deadline closed the stream
+	// The upstream stream is relayed verbatim: its ids, ordering, failures and
+	// usage are the account's own, and inventing any of them would be a lie.
+	buf := make([]byte, 32<<10)
+	var sent int64
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			sent += int64(n)
+			if sent > maxReplyBytes {
+				p.logf("turn aborted: the reply exceeded %d bytes", maxReplyBytes)
+				return
+			}
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			fl.Flush()
 		}
-		sw.event("response.failed", map[string]any{"type": "response.failed", "response": map[string]any{
-			"id": rid, "object": "response", "model": in.Model, "status": "failed",
-			"error": map[string]any{"code": "backend_error", "message": err.Error()},
-		}})
-		p.logf("request %s failed: %v", rid, err)
-		return
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) && ctx.Err() == nil {
+				p.logf("turn stream ended early: %v", rerr)
+			}
+			break
+		}
 	}
-	sw.event("response.completed", map[string]any{"type": "response.completed", "response": finishResponse(rid, in.Model, out, custom)})
-	p.logf("request %s served by %s model %s", rid, entry.Backend, entry.Model)
+	p.logf("turn served by ChatGPT model %s", entry.Model)
 }
 
 func (p *Provider) timeout() time.Duration {
-	cfg := p.Settings()
-	if cfg.TimeoutS > 0 {
+	if cfg := p.Settings(); cfg.TimeoutS > 0 {
 		return time.Duration(cfg.TimeoutS) * time.Second
 	}
 	return 300 * time.Second
-}
-
-// instructions is the system text: the harness template Codex itself generated
-// plus the truthful provider note and the requested effort.
-func (p *Provider) instructions(in responsesRequest) string {
-	text := in.Instructions
-	note := "This turn is served locally by Codex Web Lite through " + p.backendName() + "."
-	if in.Reasoning.Effort != "" {
-		note += " The client asked for reasoning effort \"" + in.Reasoning.Effort + "\"; this backend has no separate reasoning channel, so respond with that level of care."
-	}
-	if text == "" {
-		return note
-	}
-	return text + "\n\n" + note
-}
-
-func (p *Provider) backendName() string {
-	cfg := p.Settings()
-	if cfg.Backend == "" {
-		return "a local inference server"
-	}
-	return cfg.Backend
 }
 
 func (p *Provider) logf(format string, args ...any) {
@@ -241,23 +278,9 @@ func (p *Provider) logf(format string, args ...any) {
 	}
 }
 
-// sseWriter serialises one event per write and flushes each; backpressure is
-// the HTTP connection itself.
-type sseWriter struct {
-	w  http.ResponseWriter
-	fl http.Flusher
-}
-
-func (s *sseWriter) event(name string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, b); err != nil {
-		return err
-	}
-	s.fl.Flush()
-	return nil
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -268,71 +291,4 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": map[string]any{"message": msg, "type": "invalid_request_error", "code": http.StatusText(code)}})
-}
-
-func responseEnvelope(id, model, status string) map[string]any {
-	return map[string]any{
-		"id": id, "object": "response", "created_at": time.Now().Unix(),
-		"model": model, "status": status, "output": []any{},
-	}
-}
-
-// finishResponse is the terminal response object for both stream and buffered
-// paths. Usage comes from the backend when it reported one and is omitted
-// otherwise — never invented.
-func finishResponse(id, model string, out *chatResult, custom map[string]bool) map[string]any {
-	resp := responseEnvelope(id, model, "completed")
-	items := make([]any, 0, len(out.ToolCalls)+1)
-	if strings.TrimSpace(out.Text) != "" {
-		msg := map[string]any{
-			"type": "message", "id": "msg_" + randomID(), "role": "assistant", "status": "completed",
-			"content": []any{map[string]any{"type": "output_text", "text": out.Text, "annotations": []any{}}},
-		}
-		items = append(items, msg)
-	}
-	for _, tc := range out.ToolCalls {
-		if custom[tc.Function.Name] {
-			items = append(items, map[string]any{
-				"type": "custom_tool_call", "id": "ctc_" + randomID(), "call_id": tc.ID,
-				"name": tc.Function.Name, "input": tc.Function.Arguments, "status": "completed",
-			})
-			continue
-		}
-		items = append(items, map[string]any{
-			"type": "function_call", "id": "fc_" + randomID(), "call_id": tc.ID,
-			"name": tc.Function.Name, "arguments": tc.Function.Arguments, "status": "completed",
-		})
-	}
-	resp["output"] = items
-	if out.Usage != nil {
-		resp["usage"] = out.Usage
-	}
-	return resp
-}
-
-// errUpstream marks a backend failure the operator must see as such.
-var errUpstream = errors.New("local inference backend error")
-
-// readSSE consumes one event stream, invoking fn for each data payload.
-func readSSE(ctx context.Context, body io.Reader, fn func([]byte) error) error {
-	sc := bufio.NewScanner(body)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
-	for sc.Scan() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		line := sc.Text()
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
-		}
-		data = strings.TrimSpace(data)
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		if err := fn([]byte(data)); err != nil {
-			return err
-		}
-	}
-	return sc.Err()
 }

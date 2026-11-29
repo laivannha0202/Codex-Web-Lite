@@ -47,7 +47,7 @@ func CatalogPath(paths config.Paths) string { return filepath.Join(paths.Root, "
 
 // WriteCatalog renders and stores the catalog for these entries.
 func WriteCatalog(paths config.Paths, template string, cat Catalog) error {
-	b, err := CatalogJSON(template, cat.Entries, cat.Context)
+	b, err := CatalogJSON(template, cat.Entries, 0)
 	if err != nil {
 		return err
 	}

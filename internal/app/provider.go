@@ -38,15 +38,16 @@ func (m *Manager) SettingsQuiet() config.Settings {
 
 // ProviderState is what the dashboard's provider page shows.
 type ProviderState struct {
-	Running     bool             `json:"running"`
-	Addr        string           `json:"addr"`
-	BaseURL     string           `json:"base_url"`
-	TokenSet    bool             `json:"token_set"`
-	State       State            `json:"state"`
-	Error       string           `json:"error,omitempty"`
-	Catalog     localapi.Catalog `json:"catalog"`
-	Codex       integration.Info `json:"codex"`
-	CatalogFile string           `json:"catalog_file"`
+	Running     bool              `json:"running"`
+	Addr        string            `json:"addr"`
+	BaseURL     string            `json:"base_url"`
+	TokenSet    bool              `json:"token_set"`
+	State       State             `json:"state"`
+	Error       string            `json:"error,omitempty"`
+	Catalog     localapi.Catalog  `json:"catalog"`
+	Account     *localapi.Account `json:"account,omitempty"`
+	Codex       integration.Info  `json:"codex"`
+	CatalogFile string            `json:"catalog_file"`
 }
 
 // Provider reports the provider's live state and discovers the catalog now.
@@ -96,11 +97,10 @@ func (m *Manager) RotateProviderToken() (string, error) {
 // Catalog discovers the local backend's models and refreshes the Codex catalog
 // file when one is installed.
 func (m *Manager) Catalog(ctx context.Context) localapi.Catalog {
-	cfg := m.SettingsQuiet()
 	if m.prov != nil {
 		return m.prov.Catalog(ctx)
 	}
-	return localapi.Discover(ctx, cfg.Provider.Backend)
+	return localapi.Discover(ctx, m.secrets)
 }
 
 // RefreshCatalog invalidates the provider cache and rewrites the catalog file.
@@ -174,7 +174,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	m.provider = r
 	if m.prov == nil {
 		m.prov = &localapi.Provider{
-			Token: tok, Settings: func() config.Provider { return m.SettingsQuiet().Provider },
+			Token: tok, Secrets: m.secrets, Settings: func() config.Provider { return m.SettingsQuiet().Provider },
 			Log: func(s string) { m.logf("provider: %s", localapi.Redact(s)) },
 		}
 	}

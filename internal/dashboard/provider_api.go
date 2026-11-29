@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+
+	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // providerState is the Model Provider page content: endpoint, bearer presence,
@@ -17,6 +19,33 @@ func (s *Server) providerState(w http.ResponseWriter, r *http.Request) {
 		"provider": s.mgr.Provider(ctx),
 		"profile":  s.mgr.ProfileText(),
 	})
+}
+
+// providerLogin runs the documented ChatGPT sign-in. The operator approves in
+// their own browser; the answer carries the account, never a token.
+func (s *Server) providerLogin(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), localapi.LoginTimeout+30*time.Second)
+	defer cancel()
+	a, err := s.mgr.LoginChatGPT(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
+		return
+	}
+	cat, rerr := s.mgr.RefreshCatalog(ctx)
+	out := map[string]any{"account": a, "catalog": cat}
+	if rerr != nil {
+		out["warning"] = errText(rerr)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// providerLogout forgets the account and empties the model catalog.
+func (s *Server) providerLogout(w http.ResponseWriter, r *http.Request) {
+	if err := s.mgr.LogoutChatGPT(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // saveProvider stores the endpoint, backend and preferred default model.

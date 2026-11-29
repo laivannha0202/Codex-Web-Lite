@@ -33,12 +33,11 @@ type Settings struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-// Provider is the local model provider Codex selects. It serves only a local
-// inference backend the operator runs; its bearer is in the OS keystore.
+// Provider is the loopback model provider Codex selects. Its upstream is the
+// signed-in ChatGPT account; its own bearer is in the OS keystore.
 type Provider struct {
 	Addr     string `json:"addr,omitempty"`      // loopback, default 127.0.0.1:8766
-	Backend  string `json:"backend,omitempty"`   // "lmstudio", "ollama" or "" (auto-detect)
-	Default  string `json:"default,omitempty"`   // backend model id that cwl-auto serves
+	Default  string `json:"default,omitempty"`   // account model slug that cwl-auto serves
 	TimeoutS int    `json:"timeout_s,omitempty"` // per-request deadline, default 300
 }
 
@@ -175,9 +174,6 @@ func upgrade(st Settings) Settings {
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
 	st.Provider.Addr = st.Provider.ProviderAddr()
-	if st.Provider.Backend != "lmstudio" && st.Provider.Backend != "ollama" {
-		st.Provider.Backend = ""
-	}
 	if st.Provider.TimeoutS < 5 || st.Provider.TimeoutS > 3600 {
 		st.Provider.TimeoutS = 300
 	}
