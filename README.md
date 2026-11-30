@@ -119,15 +119,17 @@ Không còn hai hộp kiểm write/exec. Chính sách là nguồn duy nhất, l�
 |---|---|---|
 | `read-only` | từ chối | từ chối |
 | `manual` | hỏi **một lần cho mỗi loại tool**, sau đó cả phiên chạy theo câu trả lời đó | như trên |
-| `autonomous` | chạy ngay trong trusted root | ghi: chạy ngay; lệnh: vẫn hỏi, vì không có containment cấp OS |
+| `autonomous` | chạy ngay trong trusted root | ghi: chạy ngay; lệnh: chạy ngay **trong sandbox của Codex**; máy không có Codex dùng được thì lệnh vẫn hỏi |
 
 Thư mục tin cậy là thư mục **cha**; mọi dự án con bên trong được nhận tự động,
 kể cả dự án vừa tạo. Thư mục ngoài danh sách bị từ chối ngay ở broker.
-`autonomous` không mở sandbox: Codex vẫn `sandbox_mode = "workspace-write"`, và
-`os.Root` vẫn chặn đường dẫn ra ngoài root. Windows Job Object chỉ giới hạn
-vòng đời và thành viên của cây tiến trình — không giới hạn quyền, tầm nhìn file
-hay mạng — nên lệnh (`run_command`, `run_build`, `run_tests`) luôn cần người
-duyệt, kể cả trong trusted root.
+`autonomous` không tự tạo sandbox: nó dùng chính sandbox của Codex CLI đã cài
+(`codex sandbox -c windows.sandbox="unelevated" -c sandbox_mode="workspace-write"`).
+Đo trên máy này: ghi trong workspace được, ghi ra ngoài `Access is denied.`, mạng
+bị chặn, tiến trình con bị giữ trong cùng giới hạn, `go build`/`go test` chạy được
+khi `GOCACHE`/`GOTMPDIR` trỏ vào `<root>\.cwl-cache`. Quyền chạy unattended đi
+theo containment chứ không theo trust: trusted root + sandbox ⇒ chạy ngay; không
+có sandbox ⇒ lệnh (`run_command`, `run_build`, `run_tests`) vẫn hỏi người, fail closed.
 
 Trong phiên Full Harness, `cwl` chạy tool call thay Codex: kết quả tool quay lại
 chính task Web ở lượt sau, nên một lượt Codex đi được nhiều vòng đọc/ghi/test.
@@ -184,9 +186,11 @@ trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên t�
 
 ## Giới hạn
 
-- Không có sandbox cấp OS: `os.Root` chặn đường dẫn, nhưng lệnh đã được duyệt vẫn
-  chạy bằng quyền người dùng. Vì vậy lệnh không bao giờ chạy unattended; đường
-  nâng cấp: AppContainer hoặc restricted token + job object giới hạn UI.
+- Containment là sandbox của Codex, không phải của cwl, và nó chỉ chặn **ghi** và
+  **mạng**: backend `unelevated` nhận `deny_read` nhưng không thực thi, nên lệnh
+  trong sandbox vẫn đọc được file của người dùng (kể cả state của cwl). Cách đọc
+  bị chặn cần backend `elevated` — cần quyền admin một lần và chưa được kiểm chứng.
+  Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh unattended.
 - Chưa có phiên ChatGPT thật nào gọi vào server. Tunnel id đã có; runtime key
   chưa nằm trong vault của máy này, nên trạng thái tunnel dừng ở `starting` và
   được báo đúng như vậy, không bao giờ giả `ready`.

@@ -7,9 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/laivannha0202/codex-web-lite/internal/integration"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
@@ -102,9 +106,39 @@ func policyFlags(fs *flag.FlagSet) (root *string, write, exec *bool) {
 	return root, write, exec
 }
 
-// open builds the workspace, applying the flags and the confirmation gate.
+// open builds the workspace, applying the flags. Commands run inside the
+// operator's Codex sandbox when this host has one; without containment the tool
+// layer refuses to run a command without a human.
 func open(root string, write, exec bool) (*workspace.Workspace, error) {
-	return workspace.Open(root, workspace.Policy{Write: write, Exec: exec})
+	pol := workspace.Policy{Write: write, Exec: exec, Home: homeDir()}
+	if exec {
+		pol.Sandbox = sandbox(root)
+	}
+	return workspace.Open(root, pol)
+}
+
+// sandbox is the operator's Codex containment for this root, or nil when this
+// host has none.
+func sandbox(root string) *proc.Sandbox {
+	bin := integration.Discover(integration.Home()).Bin
+	if bin == "" {
+		return nil
+	}
+	return &proc.Sandbox{
+		Codex: bin, Workdir: root,
+		Roots:    []string{filepath.Join(root, ".cwl-cache")},
+		DenyRead: []string{integration.StateDir()},
+		Shell:    workspace.ShellCommand,
+	}
+}
+
+// homeDir is the operator's home, redirected for an uncontained command.
+func homeDir() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 // parse parses flags and reports a clean exit for -h.

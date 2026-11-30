@@ -119,7 +119,7 @@ browser-worker,model-selection,compaction-handoff}.ts`, `src/model-catalog.ts`,
 | Local tools in full mode | MCP connector over Secure Tunnel, turn-bound capability | separate half of this repo (`cwl mcp` + tunnel) | PASS (independent) |
 | Manual "zero risk" mode | copy prompt to the web UI | the provider's only route (`cwl web`) | PASS (this is the mechanism) |
 | Automatic Web backend | Electron browser worker | refused; `AUTOMATIC_WEB_BACKEND_BLOCKED` | NOT SUPPORTED |
-| Task-bound tool surface | connector bound to one task (`docs/architecture.md` §manual), answer returned into that task | same binding, implemented in Go: one `mcpserver.Capability` per turn, resolved from the caller's bearer (`Broker.MintTurn` → `Endpoint`), token written into that turn's prompt | PASS (delivery automatic; submission still manual) |
+| Task-bound tool surface | connector bound to one task (`docs/architecture.md` §manual), answer returned into that task | same binding, implemented in Go: one fixed catalog resolved from a per-turn secret `turn` argument (`Broker.MintTurn` → `mcpserver.NewConnServer(TurnSource)`), so a connector that cannot set `Authorization` from a prompt still reaches exactly one turn | PASS (delivery automatic; submission still manual) |
 | Browser automation, token/cookie extraction | core of upstream | forbidden here | NOT SUPPORTED |
 
 Consequence: cwl reproduces the *automation boundary* honestly rather than the

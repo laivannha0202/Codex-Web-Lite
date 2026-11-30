@@ -213,10 +213,12 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		return w, t, nil, func() { _ = w.Close() }
 	}
 	// gate is the operator's consent for one side effect. A trusted turn runs its
-	// writes without asking; a command always asks, because nothing on this host
-	// contains what a command may do.
+	// writes without asking. A command without OS containment always asks,
+	// because nothing bounds what it may do; a contained one follows the turn's
+	// own policy.
 	gate := func(ctx context.Context, req *mcp.CallToolRequest, t *turnCtx, w *workspace.Workspace, e sideEffect) (*mcp.CallToolResult, bool) {
-		return confirm(ctx, req, &bindings{w: w, approvals: approvals, trust: Trust{Trusted: t.trusted}}, e)
+		trust := Trust{Trusted: t.trusted, Contained: w.Contained()}
+		return confirm(ctx, req, &bindings{w: w, approvals: approvals, trust: trust}, e)
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -351,7 +353,11 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			pol = "write enabled"
 		}
 		if t.exec {
-			pol += ", command execution enabled (not OS-sandboxed: a job object bounds the process tree, not its rights)"
+			if w.Contained() {
+				pol += ", command execution enabled inside the operator's Codex sandbox"
+			} else {
+				pol += ", command execution enabled, but uncontained on this host: every command needs a human"
+			}
 		}
 		return structured(map[string]any{
 			"root": w.Root, "policy": pol, "write": t.write, "exec": t.exec,
@@ -359,7 +365,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			"command_timeout_s": int64(workspace.DefaultTimeout / time.Second),
 			"os":                runtime.GOOS + "/" + runtime.GOARCH,
 			"turn_calls":        t.n,
-			"confinement":       "os.Root handle: no escape by symlink, junction or rename; permitted commands inherit the operator's rights and are not filesystem- or network-isolated",
+			"confinement":       confinement(w),
 			"inference":         "none — reasoning happens in the ChatGPT conversation",
 			"credentials":       "none — no Codex credential, account token or API key is read",
 		})

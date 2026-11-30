@@ -351,3 +351,30 @@ func TestCancelWhilePendingWithdraws(t *testing.T) {
 		t.Fatal("cancelled call wrote the file")
 	}
 }
+
+// TestTrustedCommandNeedsContainment is the consent rule: a trusted root's
+// commands run unattended only inside real OS containment. Without it a command
+// has the operator's whole rights, so it fails closed when nobody can answer.
+func TestTrustedCommandNeedsContainment(t *testing.T) {
+	ctx := context.Background()
+	req := &mcp.CallToolRequest{}
+	cmd := sideEffect{tool: "run_command", action: "run this command", target: "echo hi"}
+
+	// No containment, no console: the call is refused, never run.
+	b := &bindings{trust: Trust{Trusted: true, Contained: false}}
+	if _, ok := confirm(ctx, req, b, cmd); ok {
+		t.Fatal("an uncontained command ran on trust alone")
+	}
+
+	// Contained: the standing consent covers it, no human needed.
+	b = &bindings{trust: Trust{Trusted: true, Contained: true}}
+	if _, ok := confirm(ctx, req, b, cmd); !ok {
+		t.Fatal("a contained command was refused on a trusted root")
+	}
+
+	// A write is not a command and keeps the plain trusted rule.
+	b = &bindings{trust: Trust{Trusted: true}}
+	if _, ok := confirm(ctx, req, b, sideEffect{tool: "write_file", action: "write this file"}); !ok {
+		t.Fatal("a trusted write was refused")
+	}
+}

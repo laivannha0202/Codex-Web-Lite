@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
@@ -181,6 +182,15 @@ func userLocalCodex() string {
 		if p := filepath.Join(base, rel); localapi.FileExists(p) {
 			return p
 		}
+	}
+	return ""
+}
+
+// StateDir is this install's private directory (settings, secrets, tokens):
+// the directory a contained command must not read.
+func StateDir() string {
+	if p, err := config.Resolve(); err == nil {
+		return p.Root
 	}
 	return ""
 }

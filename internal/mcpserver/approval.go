@@ -38,7 +38,7 @@ func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideE
 	// A trusted workspace runs its policy without asking: the operator already
 	// authorized this root and these flags. The workspace layer applies the same
 	// policy, so nothing here widens what a tool may touch.
-	if b.trust.Trusted && !commandTool(e.tool) {
+	if b.trust.Trusted && (!commandTool(e.tool) || b.trust.Contained) {
 		return nil, true
 	}
 	// "Manual approval" policy: the first call of a tool kind asks, and the

@@ -297,6 +297,8 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 			Roots: roots, AllowWrite: cfg.AllowWrite(), AllowExec: cfg.AllowExec(),
 			Trusted: cfg.Policy == config.PolicyAutonomous,
 			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) }, Turns: src,
+			CodexBin: integration.Discover(integration.Home()).Bin,
+			Home:     homeDir(),
 		}); err != nil {
 			cancel()
 			return err

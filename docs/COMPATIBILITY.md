@@ -122,7 +122,7 @@ unproven and is reported as `starting`, never as `ready`.
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |
 | OAuth for the local listener | A static bearer token is simpler and sufficient behind the tunnel; `--mcp.oauth-discovery=disabled` |
-| OS-level sandbox | Not implemented. A Windows job object bounds a command's process tree and lifetime only; it does not bound what that process may read, write or reach. No containment exists, so a command is always a human decision and never runs unattended (see `docs/SECURITY.md`) |
+| OS-level sandbox | Reused from the operator's Codex CLI: `codex sandbox -c windows.sandbox="unelevated"` (restricted token). Measured: workspace writes allowed, outside writes `Access is denied.`, network blocked, child processes contained, `go build`/`go test` pass with the cache inside the workspace. Read restriction needs the `elevated` backend (admin) and is **not** claimed. Without Codex, commands are never unattended (see `docs/SECURITY.md`) |
 
 ## D. Platform
 

@@ -40,6 +40,7 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
@@ -63,6 +64,12 @@ type Options struct {
 	// delivery of that task's final answer, and whether it still waits. Nil
 	// serves the tools without the two task tools.
 	Turns Turns
+	// CodexBin is the native Codex binary whose sandbox contains a command.
+	// Empty means every command still needs a human.
+	CodexBin string
+	// Home is the operator's home directory, redirected for a command that runs
+	// without containment.
+	Home string
 }
 
 // Grant and Tool re-export the provider-side wire types, so one definition
@@ -81,6 +88,9 @@ type (
 type Broker struct {
 	opt  Options
 	gate *approval.Engine
+	// sandbox is the containment a command runs inside, when this host has
+	// any. It is built once per run, after Codex is located.
+	sandbox *proc.Sandbox
 
 	mu     sync.Mutex
 	ws     *workspace.Workspace
@@ -315,7 +325,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	if b.sess != nil {
 		b.dropLocked()
 	}
-	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec}
+	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec, Sandbox: b.sandboxFor(root), Home: b.opt.Home}
 	if b.opt.Trusted {
 		// One policy, not three: the operator chose "autonomous inside a trusted
 		// root", so the workspace layer must not also wait for a human. A nil

@@ -41,7 +41,7 @@ func (b *Broker) MintTurn(task, dir string) (string, string, error) {
 		Handle:  tok,
 		Task:    task,
 		Root:    root,
-		Policy:  b.turnPolicy(),
+		Policy:  b.turnPolicy(root),
 		Trusted: b.opt.Trusted,
 		Until:   time.Now().Add(TTL),
 	}
@@ -110,8 +110,8 @@ func (b *Broker) Deliver(handle, text string) error {
 
 // turnPolicy is the operator's standing consent, expressed once so the endpoint,
 // the in-process session and the handle all agree.
-func (b *Broker) turnPolicy() workspace.Policy {
-	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec}
+func (b *Broker) turnPolicy(root string) workspace.Policy {
+	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec, Sandbox: b.sandboxFor(root), Home: b.opt.Home}
 	if b.opt.Trusted {
 		return pol // no approver: the trusted root and these flags were the consent
 	}

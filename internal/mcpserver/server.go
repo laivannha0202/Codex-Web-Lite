@@ -92,11 +92,19 @@ func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) str
 	if w.Policy.Write {
 		policy = "write enabled"
 	}
+	contained := w.Contained()
 	if w.Policy.Exec {
-		policy += ", command execution enabled"
+		if contained {
+			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, elsewhere read-only, no network)"
+		} else {
+			policy += ", command execution enabled, but uncontained on this host: every command needs human approval"
+		}
 	}
 	if trusted {
-		policy += "; this is the user's trusted workspace, so allowed writes and commands run without a per-call question"
+		policy += "; this is the user's trusted workspace, so allowed writes run without a per-call question"
+		if contained {
+			policy += " and allowed commands run inside the sandbox"
+		}
 	}
 	if w.Policy.Write || w.Policy.Exec {
 		if !trusted {
@@ -135,13 +143,17 @@ type Trust struct {
 	Trusted    bool
 	Remembered func(tool string) bool
 	Remember   func(tool string)
+	// Contained reports that this host runs a command inside real OS
+	// containment. A trusted turn then runs it without asking; without
+	// containment a command is unbounded in rights and reach, so it never
+	// inherits the standing consent.
+	Contained bool
 }
 
-// commandTool reports whether a tool runs a program. Those never inherit the
-// standing consent: Windows job objects bound a command's process tree and
-// lifetime, they do not bound what that process may read, write or reach. No OS
-// containment exists here, so every command is a human decision, trusted root
-// or not.
+// commandTool reports whether a tool runs a program. Without OS containment a
+// command never inherits the standing consent: a Windows job object bounds a
+// process tree's lifetime and membership, not what that process may read, write
+// or reach. With containment (Trust.Contained) the policy applies as written.
 func commandTool(tool string) bool {
 	switch tool {
 	case "run_command", "run_build", "run_tests":
@@ -374,10 +386,25 @@ func status(b *bindings) map[string]any {
 		"os":                runtime.GOOS + "/" + runtime.GOARCH,
 		"server":            "codex-web-lite " + b.version,
 		"uptime_s":          int64(time.Since(b.started).Seconds()),
-		"confinement":       "os.Root handle: no escape by symlink, junction or rename; approved commands inherit the operator's rights and are not OS-sandboxed",
+		"confinement":       confinement(b.w),
 		"inference":         "none — reasoning happens in the ChatGPT conversation",
 		"credentials":       "none — no Codex credential, account token or API key is read",
 	}
+}
+
+// confinement states the actual boundary of a command on this host: homed
+// inside the operator's Codex sandbox (a Windows restricted token: workspace
+// writable, everything else read-only, no network, job object for the tree), or
+// honestly no OS boundary at all.
+func confinement(w *workspace.Workspace) string {
+	base := "os.Root handle: no escape by symlink, junction or rename; "
+	if !w.Policy.Exec {
+		return base + "command execution is off, so nothing is executed at all"
+	}
+	if w.Contained() {
+		return base + "commands run inside the operator's Codex sandbox (Windows restricted token: workspace and build caches writable, everything else read-only, no network, unreadable credential dir), bounded by a job object"
+	}
+	return base + "a command has no OS containment on this host, so it always needs a human approval and never runs unattended"
 }
 
 // sessionLabel names the transport session this call arrived on. Streamable

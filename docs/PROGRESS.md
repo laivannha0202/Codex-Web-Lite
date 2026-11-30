@@ -52,10 +52,11 @@ client.
 | PROVIDER-2 account-signed hosted inference | REMOVED | the OAuth account client (`siwc.go`) and the API forward were deleted with their tests; no hosted inference path remains |
 | PROVIDER-3 ChatGPT Web handoff provider | DONE (protocol PASS, manual step by design) | `internal/localapi`: `jobs.go` (task board with `ClaimTTL`/`TaskTTL`, answer cap, once-only finish, replay refusal), `engine.go` (Responses surface emitting message and `function_call` items, SSE + buffered, `/control/{tasks,claim,push,finish,cancel}`, `/prompt/{id}`, `/healthz` with `inference:"none"`), `discover.go` (two fixed slugs); `internal/cli/web.go` (`tasks`, `claim`, `push`, `finish`, `cancel`, `harness …`); dashboard Provider page rewritten to the task queue with claim/cancel; tests in `internal/localapi/provider_test.go` |
 | PROVIDER-3 Full Harness broker | DONE (protocol PASS, tool execution opt-in) | `internal/harness`: one turn handle per task (`MintTurn`, 15 min, dies on delivery), an in-memory MCP session on the same 19 tools for the harness path, workspace resolved per turn against the trusted roots, mutation replay refused, every write/command answered through `/harness/approval`; tests in `internal/harness/{broker,task}_test.go` |
-| CONNECTOR-1 stable connector catalog | DONE (offline + loopback) | `internal/mcpserver/conn.go`: `NewConnServer` advertises one fixed 18-tool catalog (`ToolCatalogVersion "1"`) resolved from the secret `turn` argument; `internal/mcpserver/turn.go` (handle → task/root/policy, workspace opened per call); `internal/app/mcp.go` serves that one server behind the one saved bearer; `TestConnectorTurnHandleEndToEnd` proves a call with no handle is refused, the turn's write lands in its own root, a command still needs a human, and `task_deliver` completes the Codex turn |
+| CONNECTOR-1 stable connector catalog | DONE (offline + loopback) | `internal/mcpserver/conn.go`: `NewConnServer` advertises one fixed 18-tool catalog (`ToolCatalogVersion "1"`) resolved from the secret `turn` argument; `internal/mcpserver/turn.go` (handle → task/root/policy, workspace opened per call); `internal/app/mcp.go` serves that one server behind the one saved bearer; `TestConnectorTurnHandleEndToEnd` proves a call with no handle is refused, the turn's write lands in its own root, a command runs inside the Codex sandbox and cannot write outside its root or read the install's state, and `task_deliver` completes the Codex turn |
 | PRODUCT-1 one install, one command | DONE | `internal/integration/install.go` (`InstallSelf`, copies with SHA-256 compare), `global.go` (`InstallGlobal`, `codex.cmd`, `codex-native.cmd`, `legacyBin` cleanup), `path_reg_windows.go` (prepended entry + `WM_SETTINGCHANGE`), `internal/cli/install.go` (`install`, `--check`, `uninstall`, PASS/FAIL lines), `internal/app/runtime.go` (`EnsureProvider`, detached spawn), `codex.command` (`-p cwl` only for sessions), `Discover` skips cwl's own shim |
 | PRODUCT-2 one execution policy | DONE | `config.SettingsVersion = 5`; old write/exec checkboxes migrate into `PolicyManual` and are never written again; `Provider.AllowWrite/AllowExec`; `mcpserver.Trust` (`Trusted`, `Remembered`, `Remember`) asks once per tool under `manual`, never under `autonomous` |
 | PRODUCT-3 dashboard three pages | DONE | `web/index.html`, `app.js`, `style.css`: overview cards, sessions (Codex's own directory), task table with claim/cancel, approvals box, wizard, settings (policy, roots, provider, Codex, diagnostics, optional tunnel), logs with search/filter/export; SSE carries `status`, `provider`, `logs` events |
+| SANDBOX-1 unattended commands inside real containment | DONE (local proof) | `internal/proc/sandbox.go` (`Sandbox.Detect/Command/Env`, `codex sandbox -c windows.sandbox="unelevated"`), `workspace.Policy{Sandbox,Home}`, `mcpserver.Trust.Contained`, `harness.Options{CodexBin,Home}`. Measured on this host: write inside root allowed; write to `D:\tmp\sbxout.txt` and `%APPDATA%\cwl\pwn.txt` → `Access is denied.`; `Invoke-WebRequest` → `WebException`; child write outside → blocked; `go build` + `go test` inside the sandbox with `GOCACHE=<root>\.cwl-cache` → exit 0. Consent is `Trusted && (!command || Contained)`. Read restriction NOT claimed (`deny_read` ineffective in `unelevated`; `elevated` needs admin). Tests: `TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`, `TestTrustedCommandNeedsContainment`, `TestRunAsksWhenNothingContainsIt`, `TestConnectorTurnHandleEndToEnd` |
 | PRODUCT-4 harness round trip in the provider | DONE | when the broker is on, `engine.go` runs the Web conversation's tool call itself (`Grant` per task, `cwl_` prefix, `WorkspaceOf`) and pushes the result back into the same task; text that arrives with a `tool_call` is marked delivered so rounds never replay |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
@@ -151,7 +152,7 @@ client.
 | 1 | Add the server in `chatgpt.com/plugins` | an account whose plan permits custom MCP |
 | 2 | Confirm ChatGPT lists 19 tools | step 1 |
 | 3 | Confirm the host renders the approval dialog and it is honoured | step 1 + a write-capable plan |
-| 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` |
+| 4 | `run_tests` end to end from a chat | step 1 + `--allow-exec` + a usable Codex sandbox (local proof: `TestSandboxBuildsAndTests`) |
 | 5 | Secure MCP Tunnel end to end | Platform org, tunnel id, runtime API key, installed `tunnel-client` |
 | 6 | Progress notifications received | a host that sends a `progressToken` |
 | 7 | Automatic Web backend (send the prompt into chatgpt.com and read the answer back) | a legal non-manual mechanism; refused by design, reported `AUTOMATIC_WEB_BACKEND_BLOCKED` |
@@ -160,9 +161,13 @@ client.
 
 ## Known gaps
 
-- No OS sandbox: `os.Root` confines paths, not an approved command's rights. The
-  Windows job object bounds a process tree's lifetime and membership only, so
-  commands never inherit a standing consent (`internal/mcpserver/commandTool`).
+- Containment comes from the operator's Codex CLI (`codex sandbox -c
+  windows.sandbox="unelevated"`), not from cwl. It bounds writes (workspace and
+  `.cwl-cache` only), network (blocked) and children, and a trusted root runs a
+  contained command unattended. It does **not** bound reads: `unelevated`
+  accepts `deny_read` without enforcing it, so a contained command can still read
+  this install's state. That needs the `elevated` backend (admin, untested here).
+  No usable Codex ⇒ no containment ⇒ commands ask a human, fail closed.
 - The supervisor is proven against a fake client and against the real v0.0.21
   flag surface (verified by `run --help`), but no live control-plane poll has
   been observed: that needs the operator's tunnel id and runtime key.

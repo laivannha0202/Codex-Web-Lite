@@ -118,11 +118,24 @@ func TestConnectorTurnHandleEndToEnd(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || !strings.Contains(string(b), "one line") {
 		t.Fatalf("the turn's write did not land in its own project: %v %q", err, b)
 	}
-	// A command is never unattended, even under the trusted policy: a job object
-	// bounds a process tree's lifetime, not its rights, so a human must answer.
-	// No approver is listening here, which is exactly the refusal case.
-	if err := callErr(t, m.MCPURL(), shared, "run_command", args(map[string]any{"command": "echo hi"})); err == nil {
-		t.Error("a trusted turn ran a command with nobody to answer for it")
+	// A command runs unattended only because it is contained: the operator's own
+	// Codex sandbox bounds it. Prove the containment, not the consent path.
+	out := callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{"command": "echo inside-sandbox"}))
+	if !strings.Contains(out, "inside-sandbox") || !strings.Contains(out, `"sandboxed": true`) {
+		t.Fatalf("the command did not run inside containment: %s", out)
+	}
+	outside := filepath.Join(filepath.Dir(root), "cwl-outside-"+filepath.Base(root)+".txt")
+	callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
+		"command": `cmd /c "echo x> ` + outside + `"`}))
+	if _, err := os.Stat(outside); err == nil {
+		os.Remove(outside)
+		t.Fatalf("the sandbox wrote outside its root")
+	}
+	token := filepath.Join(home, "secrets", "provider-token.key")
+	out = callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
+		"command": `powershell -NoProfile -Command "try{(Get-Content '` + token + `' -Raw).Length}catch{'CWL_READ_BLOCKED'}"`}))
+	if !strings.Contains(out, "CWL_READ_BLOCKED") {
+		t.Fatalf("the sandbox read this install's state: %s", out)
 	}
 	callWith(t, m.MCPURL(), shared, "task_deliver", args(map[string]any{"text": "appended one line; file is two lines"}))
 
@@ -188,11 +201,42 @@ func toolsWith(t *testing.T, url, token string) string {
 	return strings.Join(names, ",")
 }
 
-func callWith(t *testing.T, url, token, name string, args map[string]any) {
+func callWith(t *testing.T, url, token, name string, args map[string]any) string {
 	t.Helper()
-	if err := callErr(t, url, token, name, args); err != nil {
+	out, err := callText(t, url, token, name, args)
+	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
+	return out
+}
+
+// callText runs one tool call and returns its text, with a tool-level error as
+// an error.
+func callText(t *testing.T, url, token, name string, args map[string]any) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil)
+	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url,
+		HTTPClient: &http.Client{Transport: bearerRT{token}}}, nil)
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			sb.WriteString(tc.Text)
+		}
+	}
+	if res.IsError {
+		return sb.String(), fmt.Errorf("%s", sb.String())
+	}
+	return sb.String(), nil
 }
 
 // callErr runs one tool call and reports a tool-level error as an error.

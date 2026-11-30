@@ -62,17 +62,37 @@ launch flags plus the per-call confirmation.
 | A caller asks for a model the machine does not have | 400 with the discovered list; no silent substitution, so a weak model is never mistaken for the requested one |
 | Prompt/response logging leaks code | the provider logs method, model and status only; request bodies are never written |
 | Model output drives tool execution | that is Codex's own sandbox and approval policy; the provider never executes anything it generates and advertises no tool of its own |
+| A command escaping its workspace | every command runs inside the operator's own Codex sandbox (`codex sandbox -c windows.sandbox="unelevated" -c sandbox_mode="workspace-write"`): a Windows restricted token whose write root is the workspace plus `<root>\.cwl-cache`, read-only elsewhere, no network, and a job object for the tree. Without that binary the command is not run unattended at all | `TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`, `TestConnectorTurnHandleEndToEnd`, `TestTrustedCommandNeedsContainment`, `TestRunAsksWhenNothingContainsIt` |
 | MCP path grows an inference dependency | `TestToolServerCannotReachTheModelProvider` fails if any tool package imports `internal/localapi` |
 
 ## Known limits
 
-- No OS sandbox, and the claim is now precise: the Windows job object used for
-  commands bounds a process tree's lifetime and membership (`KILL_ON_JOB_CLOSE`,
-  `TerminateJobObject`), not its rights, its filesystem view or its network. So a
-  command never inherits a standing consent, even in a trusted root; it is always
-  answered by a human on this machine. File writes do follow the saved policy.
-  `ponytail:` upgrade path — AppContainer (or a restricted token plus a job
-  object with UI/desktop limits) when unattended command execution is required.
+- Containment is the operator's own Codex sandbox, not cwl's. When a usable
+  native Codex binary exists, a command runs under `codex sandbox
+  -c windows.sandbox="unelevated" -c sandbox_mode="workspace-write"`, whose
+  measured properties on this host are: writes land inside the workspace (and
+  the declared cache roots) only, writes anywhere else fail with
+  `Access is denied.`, `Invoke-WebRequest` fails with a `WebException`, a child
+  process inherits the restriction, and `go build` / `go test` succeed with
+  `GOCACHE`/`GOTMPDIR` pointed into the workspace. The consent rule follows the
+  containment, not the trust: a trusted root runs a contained command
+  unattended, and an uncontained one still needs a human
+  (`Trusted && (!command || Contained)` in `mcpserver.confirm`, the same
+  predicate in `workspace.Run`). No binary, or a sandbox that does not start
+  here, means no containment and no unattended command — fail closed.
+- The `elevated` Windows sandbox backend is required for a strict
+  `[permissions.filesystem]` read profile and needs administrator rights; it
+  hangs non-interactively on this host and is untested. In `unelevated` mode the
+  `deny_read` list is accepted but **not enforced**: a contained command can
+  still read operator files, including this install's state directory. Read
+  isolation is therefore **not** claimed; the write, network and child bounds are.
+  `ponytail:` upgrade path — the elevated backend (or an AppContainer) when read
+  isolation is required, which needs a one-time administrator step.
+- Without containment the command runs with the operator's own rights but with a
+  redirected home: `HOME`/`USERPROFILE` point at `<root>\.cwl-home`, so an
+  uncontained command is not handed the real profile. The Windows job object
+  still bounds its lifetime and membership (`KILL_ON_JOB_CLOSE`,
+  `TerminateJobObject`).
 - The confirmation is enforceable, not advisory: an elicitation-capable host
   answers an MCP `inputRequests` bound to the operation's arguments, and every
   other host is answered on this machine's console by a human (`y <id>`). A host

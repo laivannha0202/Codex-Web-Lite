@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
 func newWS(t *testing.T, p Policy) *Workspace {
@@ -273,5 +275,32 @@ func TestPatchPathsParsesDiffHeaders(t *testing.T) {
 	got := strings.Join(PatchPaths(patch), ",")
 	if !strings.Contains(got, "x.go") || !strings.Contains(got, ".env") {
 		t.Fatalf("PatchPaths = %q", got)
+	}
+}
+
+// TestRunAsksWhenNothingContainsIt is the fail-closed half of the command
+// policy: without OS containment a command still needs a human, and a refusal
+// means it did not run.
+func TestRunAsksWhenNothingContainsIt(t *testing.T) {
+	asked := 0
+	w := newWS(t, Policy{Exec: true, Approve: func(context.Context, string, string) (bool, error) {
+		asked++
+		return false, nil
+	}})
+	if _, err := w.Run(context.Background(), "echo hi", 10*time.Second); !errors.Is(err, ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+	if asked != 1 {
+		t.Fatalf("asked = %d, want 1", asked)
+	}
+
+	// A sandbox this host cannot run is not containment either.
+	w = newWS(t, Policy{Exec: true, Sandbox: &proc.Sandbox{Codex: filepath.Join(t.TempDir(), "absent.exe"), Workdir: t.TempDir()},
+		Approve: func(context.Context, string, string) (bool, error) { asked++; return false, nil }})
+	if _, err := w.Run(context.Background(), "echo hi", 10*time.Second); !errors.Is(err, ErrDenied) {
+		t.Fatalf("undetected sandbox: err = %v, want ErrDenied", err)
+	}
+	if asked != 2 {
+		t.Fatalf("asked = %d, want 2", asked)
 	}
 }

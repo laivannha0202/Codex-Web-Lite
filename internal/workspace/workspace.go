@@ -56,6 +56,20 @@ type Policy struct {
 	// wants a remembered decision for the "manual approval" policy, which asks
 	// once instead of on every file of one refactor.
 	AllowApprove func(action string) bool
+	// Sandbox runs a command inside real OS containment instead of with the
+	// operator's own rights. Nil, or a host where Detect fails, means every
+	// command needs a human: nothing bounds what an uncontained command does.
+	Sandbox *proc.Sandbox
+	// Home is the operator's home directory. It is unreadable to a contained
+	// command, so a command that still needs `$HOME`, and every command on a
+	// host without containment, runs with it redirected to a scratch directory
+	// inside the workspace instead of exposing the real profile.
+	Home string
+}
+
+// Contained reports whether a command here runs inside real OS containment.
+func (w *Workspace) Contained() bool {
+	return w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect()
 }
 
 // Workspace owns one root directory, its handle and the policy that gates it.
@@ -624,12 +638,17 @@ type CommandResult struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// Sandboxed reports whether the command ran inside real OS containment.
+	Sandboxed bool `json:"sandboxed"`
 }
 
 // Run executes a command with the workspace as cwd, a hard timeout, bounded
-// output and whole-tree retirement. A permitted command is not sandboxed: it
-// inherits the operator's rights, which is why Exec is opt-in and approved per
-// call when an approver is configured.
+// output and whole-tree retirement.
+//
+// Containment decides consent. When Policy.Sandbox detects real OS containment
+// on this host, the command runs inside it and the operator's standing policy is
+// enough. Without containment a command is unbounded in rights and reach, so it
+// always asks a human, even in a trusted root.
 func (w *Workspace) Run(ctx context.Context, command string, timeout time.Duration) (CommandResult, error) {
 	if !w.Policy.Exec {
 		return CommandResult{}, fmt.Errorf("%w: command execution disabled; start the server with --allow-exec", ErrDenied)
@@ -641,14 +660,26 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 	if exe == "" {
 		return CommandResult{}, errors.New("no shell available")
 	}
-	if err := w.approve(ctx, "run command", command); err != nil {
-		return CommandResult{}, err
+	contained := w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect()
+	if !contained {
+		if err := w.approve(ctx, "run command", command); err != nil {
+			return CommandResult{}, err
+		}
 	}
-	res := CommandResult{Command: command}
+	res := CommandResult{Command: command, Sandboxed: contained}
 	started := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	p, err := proc.Start(cctx, exe, w.Root, args, proc.ChildEnv())
+	env := proc.ChildEnv()
+	if !contained && w.Policy.Home != "" {
+		env = append(env, w.scratchHome()...)
+	}
+	if contained {
+		var extra []string
+		exe, args, extra = w.Policy.Sandbox.Command(command)
+		env = append(env, extra...)
+	}
+	p, err := proc.Start(cctx, exe, w.Root, args, env)
 	if err != nil {
 		return res, err
 	}
@@ -666,6 +697,17 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 		res.ExitCode = -1
 	}
 	return res, nil
+}
+
+// scratchHome points a command's home at a writable directory inside the root.
+// A command that runs without containment must not be handed the operator's
+// profile; a contained one cannot read it anyway.
+func (w *Workspace) scratchHome() []string {
+	dir := filepath.Join(w.Root, ".cwl-home")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil
+	}
+	return []string{"HOME=" + dir, "USERPROFILE=" + dir}
 }
 
 // approve asks the configured approver. No approver means no gate, which is

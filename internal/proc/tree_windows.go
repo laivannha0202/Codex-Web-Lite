@@ -5,6 +5,7 @@ package proc
 import (
 	"os"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -25,8 +26,13 @@ const (
 	jobObjectLimitKillOnJobClose      = 0x2000
 )
 
-// treeGuard owns a job object that holds the whole native process tree.
-type treeGuard struct{ h syscall.Handle }
+// treeGuard owns a job object that holds the whole native process tree. The
+// handle is read by Kill and cleared by the waiter goroutine, so both go through
+// the mutex: a race here would either double-close or terminate the wrong job.
+type treeGuard struct {
+	mu sync.Mutex
+	h  syscall.Handle
+}
 
 // extendedLimitInfo mirrors JOBOBJECT_EXTENDED_LIMIT_INFORMATION. IO_COUNTERS
 // is six uint64s; a shorter struct makes SetInformationJobObject reject the
@@ -80,12 +86,23 @@ func attachTree(proc *os.Process) (*treeGuard, error) {
 	return job, nil
 }
 
+// handle is the live job handle, or 0 once it has been closed.
+func (j *treeGuard) handle() syscall.Handle {
+	if j == nil {
+		return 0
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.h
+}
+
 // kill ends every process in the job.
 func (j *treeGuard) kill() error {
-	if j == nil || j.h == 0 {
+	h := j.handle()
+	if h == 0 {
 		return nil
 	}
-	r, _, err := procTerminateJobObject.Call(uintptr(j.h), 1)
+	r, _, err := procTerminateJobObject.Call(uintptr(h), 1)
 	if r == 0 {
 		return err
 	}
@@ -93,7 +110,12 @@ func (j *treeGuard) kill() error {
 }
 
 func (j *treeGuard) close() {
-	if j != nil && j.h != 0 {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.h != 0 {
 		syscall.CloseHandle(j.h)
 		j.h = 0
 	}
