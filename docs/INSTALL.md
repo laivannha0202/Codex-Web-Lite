@@ -58,7 +58,16 @@ codex                          :: interactive Codex on the cwl provider
 codex exec "add a test"        :: one non-interactive turn
 ```
 
-Each turn becomes a task. In the dashboard **Overview**, or in a terminal:
+Each turn becomes a task. With the Full Harness on, the conversation itself
+finishes it: the provider serves the turn's tools on `127.0.0.1:8767` (provider
+port + 1) and adds two of its own — `task_context` (read the exact turn and every
+tool result so far) and `task_deliver` (send the final answer into the Codex task
+and end the turn). Point your MCP client / Secure MCP Tunnel at that address with
+the bearer in `<CWL_HOME>\mcp-token`; `cwl codex launch` exports them as
+`CWL_MCP_URL` and `CWL_MCP_TOKEN`.
+
+Without the harness, or to drive it by hand (dashboard **Overview**, or a
+terminal):
 
 ```bat
 cwl web tasks                  :: what is waiting

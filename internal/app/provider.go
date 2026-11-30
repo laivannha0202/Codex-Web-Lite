@@ -274,6 +274,9 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		return err
 	}
 	r := &providerRun{cancel: cancel, done: make(chan struct{}), addr: addr, token: tok}
+	// The turn bridge is the provider object the broker calls back into: one
+	// string out (the turn), one string back (the answer).
+	src := &turnSource{}
 	if cfg.Harness {
 		roots := m.harnessRoots()
 		if len(roots) == 0 {
@@ -281,7 +284,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		} else if broker, err := harness.New(harness.Options{
 			Roots: roots, AllowWrite: cfg.AllowWrite(), AllowExec: cfg.AllowExec(),
 			Trusted: cfg.Policy == config.PolicyAutonomous,
-			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) },
+			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) }, Turns: src,
 		}); err != nil {
 			cancel()
 			return err
@@ -303,10 +306,21 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		}
 	}
 	if r.harness != nil {
-		prov.Harness = r.harness
+		// Both halves exist in this process: the broker can read the turn and
+		// take its answer, and the tool endpoint the tunnel reaches serves them.
+		src.prov = prov
+		prov.Harness, prov.Turns = r.harness, r.harness
 	}
 	m.prov = prov
 	m.mu.Unlock()
+	if r.harness != nil {
+		if err := m.serveTurnTools(runCtx, r); err != nil {
+			// The endpoint is what makes the task tools reachable; without it the
+			// turn still works, only the paste path remains.
+			src.prov, prov.Turns = nil, nil
+			m.logf("harness: turn tools off: %s", localapi.Redact(err.Error()))
+		}
+	}
 
 	srv := &http.Server{Handler: prov.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -416,6 +430,12 @@ func (m *Manager) LaunchCodex(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	cmd := codexCommand(info.Bin, dir, nil, tok)
+	// Codex shows the connector address in its own MCP list, and any MCP client
+	// it starts reaches the turn tools at the same place the tunnel will.
+	cmd.Env = append(cmd.Env, "CWL_MCP_URL="+"http://"+mcpAddr(m.SettingsQuiet().Provider.ProviderAddr())+"/mcp")
+	if t, err := m.MCPToken(); err == nil {
+		cmd.Env = append(cmd.Env, "CWL_MCP_TOKEN="+t)
+	}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("codex: launch: %w", err)
 	}

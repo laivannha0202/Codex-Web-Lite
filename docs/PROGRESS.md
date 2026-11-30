@@ -6,10 +6,13 @@ with no arguments installs (or repairs) into
 catalog, creates `codex` and `codex-native` launchers, and prepends its `bin` to
 the user PATH with a `WM_SETTINGCHANGE` broadcast. In any project directory
 `codex` starts native Codex on the cwl provider; `codex-native` stays the
-untouched original. Every Codex turn is a manual ChatGPT Web handoff: cwl renders
-the turn, the operator pastes it into their own conversation, the answer goes
-back into the same task. No inference, no OpenAI or Codex credential, no browser
-automation; the automatic backend stays `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+untouched original. Every Codex turn is a ChatGPT Web handoff: cwl renders the
+turn, the operator pastes it into their own conversation, and the conversation
+finishes the turn itself — `task_context` reads the exact turn and
+`task_deliver` pushes the answer back into the same Codex task, so no
+`cwl web claim/push/finish` is required. No inference, no OpenAI or Codex
+credential, no browser automation; submitting the prompt into chatgpt.com stays
+`AUTOMATIC_WEB_BACKEND_BLOCKED`.
 
 The execution policy collapsed to one setting (`read-only`, `manual`,
 `autonomous`) shared by the provider, the harness broker and the workspace, so
@@ -542,3 +545,38 @@ ChatGPT Web conversation, answer back in the same task.
 | 2 | `cwl codex uninstall` on the operator's real `config.toml` | it was proven on a sandbox home; touching the real file is the operator's call |
 | 3 | Linux/macOS runtime | only cross-builds are proven |
 | 4 | Start-at-login / tray | field exists (`Autostart`), not wired; unchanged |
+
+## TURN-1 — the conversation finishes its own turn (2026-11-30)
+
+Goal: remove the last manual step after the answer. The operator still pastes
+the prompt into their own ChatGPT Web conversation (submission stays
+`AUTOMATIC_WEB_BACKEND_BLOCKED`: no DOM automation, no cookies), but the
+conversation now reads the exact turn and returns its answer itself — no
+`cwl web claim`, `cwl web push` or `cwl web finish`.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| Tool surface | `internal/mcpserver/bridge.go`: `TaskBridge` (`TaskContext`, `TaskDeliver`) and the two tools `task_context` / `task_deliver`, registered only when a turn is armed — a generic `cwl mcp` client still sees 19 tools and is never offered one that would fail. |
+| Turn binding | `internal/harness/task.go`: `TurnSource`, `Broker.Arm/Disarm`, `Broker.Bridge()`; the task identity comes from the broker's armed state, never from a tool argument, so a conversation can only touch its own turn. |
+| Delivery | `internal/localapi/turn.go`: `Provider.TaskPrompt` (handoff prompt + mirrored tool results) and `Provider.Deliver` (push + finish). The drain loop no longer completes a turn that has no queued call while the bridge is armed — only delivery or the operator's finish ends it. |
+| Endpoint | `internal/app/mcp.go`: `mcpserver.Handler` on `providerAddr+1` (8767 by default), bearer `mcpserver.LoadOrCreateToken()`, same `workspace` and the provider policy as trust; loopback enforced by `mcpserver.LoopbackListenAddr`. `LaunchCodex` exports `CWL_MCP_URL`/`CWL_MCP_TOKEN` for the operator's own MCP client. |
+| Transport | `internal/mcpserver/transport.go`: HTTP serving split into `Handler` + `ServeHTTP`, so the provider mounts the same guarded handler in its own listener. |
+
+### Gates (after the last edit)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `go build ./...`, `go vet ./...`, `gofmt -l internal cmd` | clean |
+| 2 | `go test -count=1 ./internal/{app,harness,localapi,mcpserver,cli,dashboard}` | PASS |
+| 3 | `TestToolServerCannotReachTheModelProvider` | PASS (no `internal/localapi` dependency in `mcpserver`/`workspace`/`tunnel`/`proc`) |
+| 4 | `TestTaskToolsAnswerTheArmedTurn` | PASS — armed: `tools/list` carries `task_context`+`task_deliver`, context returns the turn, deliver records the text, disarmed: `Bridge()` nil |
+| 5 | `TestTaskDeliverCompletesTheCodexTurn` | PASS — `Deliver` ends a live `/v1/responses`; Codex receives exactly the delivered text; task state `delivered` |
+| 6 | `TestTaskPromptCarriesTheToolResults` | PASS |
+| 7 | Live smoke on 8767: real Codex 0.172.0 turn + a simulated conversation (Go MCP client, SDK `StreamableClientTransport`) — `task_context`, `write_file` (autonomous, file created), `task_deliver` | PASS — task `delivered`, `auto.txt` = 11 bytes, `codex exec` printed the delivered answer, `exit=0`, no `cwl web push`/`finish` |
+| 8 | Submission of the prompt into chatgpt.com | `AUTOMATIC_WEB_BACKEND_BLOCKED` (unchanged, by design) |
+
+Residual: one armed turn per provider process; a late tool call answers the
+newest turn (the tunnel carries no conversation id). `cwl web` still works as
+the labelled manual fallback.

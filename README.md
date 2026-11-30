@@ -8,9 +8,11 @@
 2. **ChatGPT Web handoff provider cho Codex** (tuỳ chọn) — `cwl` phục vụ endpoint
    **Responses** trên loopback để Codex CLI/Desktop chọn làm nhà cung cấp model.
    Mỗi lượt của Codex thành một **task**: bạn dán prompt vào chính cuộc trò chuyện
-   ChatGPT Web của mình, rồi trả câu trả lời về (`cwl web push`). Không có suy luận
-   nào trong `cwl`. Với **Full Harness**, Codex nhường bộ tool cho `cwl`: cuộc trò
-   chuyện ChatGPT Web gọi chính 19 tool đó, còn sandbox của Codex vẫn giữ nguyên.
+   ChatGPT Web của mình. Không có suy luận nào trong `cwl`. Với **Full Harness**,
+   Codex nhường bộ tool cho `cwl`: cuộc trò chuyện gọi chính các tool đó, đọc lại
+   đúng lượt (`task_context`) và trả câu trả lời cuối về đúng task
+   (`task_deliver`) — không cần `cwl web push`/`finish`; sandbox của Codex vẫn
+   giữ nguyên.
 
 Không đọc session trình duyệt, không trích cookie, không dùng API key, không gọi
 endpoint model nào, không chạy model thay thế, không vá binary. Tự động gửi prompt
@@ -81,9 +83,11 @@ Sau khi cài, **lệnh duy nhất bạn cần** là `codex`, chạy trong thư m
 | `codex` / `codex exec ...` | Codex native trên provider `cwl` — ChatGPT Web là nguồn suy luận |
 | `codex-native` | đúng binary Codex gốc, không qua cwl (đường lùi) |
 | `cwl web tasks` | task đang chờ câu trả lời của bạn |
-| `cwl web claim <id>` | in prompt để dán vào hội thoại ChatGPT Web |
-| `cwl web push <id> --text "..."` | trả câu trả lời về đúng task đó |
-| `cwl web finish <id>` | kết thúc lượt khi không còn gì để gửi |
+| `task_context` (tool, tự động) | trả lại đúng lượt Codex + mọi kết quả tool cho hội thoại |
+| `task_deliver` (tool, tự động) | đưa câu trả lời cuối về đúng task Codex và kết thúc lượt |
+| `cwl web claim <id>` | đường thủ công: in prompt để dán vào hội thoại ChatGPT Web |
+| `cwl web push <id> --text "..."` | đường thủ công: trả câu trả lời về đúng task đó |
+| `cwl web finish <id>` | đường thủ công: kết thúc lượt khi không còn gì để gửi |
 
 `codex` không phải bản sao binary: nó là shim `.cmd` gọi
 `cwl codex launch %*`, giữ nguyên Codex gốc, thư mục hiện tại, biến môi trường

@@ -65,14 +65,29 @@ func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mc
 // workspace runs writes and commands allowed by its policy without asking per
 // call. The caller sets it only from saved operator consent.
 func NewTrusted(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust) *mcp.Server {
+	return NewTaskServer(w, version, approvals, trust, nil)
+}
+
+// NewTaskServer is NewTrusted plus the task bridge: task_context and
+// task_deliver become part of the surface, bound by the caller to one turn.
+func NewTaskServer(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust, bridge TaskBridge) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
-		Instructions: instructionsPolicy(w, approvals != nil, trust.Trusted),
+		Instructions: instructionsPolicy(w, approvals != nil, trust.Trusted) + bridgeNote(bridge),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trust: trust}
+	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trust: trust, bridge: bridge}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
+	registerBridgeTools(s, b)
 	return s
+}
+
+// bridgeNote tells the conversation how to read and finish the turn it answers.
+func bridgeNote(bridge TaskBridge) string {
+	if bridge == nil {
+		return ""
+	}
+	return " This conversation answers one Codex turn: read it with task_context when it is not in this chat, and finish it with task_deliver exactly once, passing the complete final answer."
 }
 
 func instructions(w *workspace.Workspace, localApproval bool) string {
@@ -120,6 +135,8 @@ type bindings struct {
 	// trusted session runs without a per-call question. It is only ever set by
 	// the operator's own policy, never by a tool argument.
 	trust Trust
+	// bridge is the turn this session answers; nil for every non-provider use.
+	bridge TaskBridge
 }
 
 // Trust is the operator's standing consent, split by policy: Trusted skips

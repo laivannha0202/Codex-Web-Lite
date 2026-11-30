@@ -30,6 +30,10 @@ type HTTPOptions struct {
 	Path      string           // URL path, default /mcp
 	Ready     *Health          // liveness, optional
 	Approvals *approval.Engine // local operator gate; nil refuses every side effect
+	// Server builds the MCP server for one request. Nil is the plain tool
+	// engine; the provider passes a factory so the same stateless endpoint also
+	// carries the task tools of the turn being answered.
+	Server func(w *workspace.Workspace) *mcp.Server
 }
 
 // Health is the liveness state /healthz reports. It carries no secret and no
@@ -142,6 +146,20 @@ func LoopbackAddr(addr string) (string, error) {
 	return host, nil
 }
 
+// LoopbackListenAddr validates a listener address the same way and returns the
+// full host:port, for a caller that binds its own socket.
+func LoopbackListenAddr(addr string) (string, error) {
+	host, err := LoopbackAddr(addr)
+	if err != nil {
+		return "", err
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
 // ServeHTTP runs the Streamable HTTP transport until ctx ends. Sessions are
 // per-connection MCP state held by the SDK; nothing of one session reaches
 // another except the read-only workspace itself.
@@ -154,34 +172,22 @@ func ServeHTTP(ctx context.Context, w *workspace.Workspace, version string, opts
 	if err != nil {
 		return err
 	}
-	if len(opts.Token) < 32 {
-		return errors.New("mcp: a bearer token of at least 32 characters is required")
+	guarded, err := Handler(w, version, opts)
+	if err != nil {
+		return err
 	}
-	path := opts.Path
-	if path == "" {
-		path = "/mcp"
-	}
-	if !strings.HasPrefix(path, "/") {
-		return fmt.Errorf("mcp: --path %q must start with /", path)
-	}
-
-	srv := New(w, version, opts.Approvals)
-	// Stateless on purpose. Every tunnel command is its own POST carrying no
-	// 2026-07-28 request with -32022 (SEP-2575) and a sessionless legacy
-	// tools/list with "invalid during session initialization". Stateless serves
-	// both shapes: initialize is honoured per request and nothing depends on a
-	// session surviving between queued commands.
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
-		&mcp.StreamableHTTPOptions{Stateless: true})
-
-	mux := http.NewServeMux()
-	guarded := bearer(opts.Token, handler)
-	mux.Handle(path, guarded)
-	mux.Handle(path+"/", guarded)
 	health := opts.Ready
 	if health == nil {
 		health = NewHealth()
 	}
+
+	path := opts.Path
+	if path == "" {
+		path = "/mcp"
+	}
+	mux := http.NewServeMux()
+	mux.Handle(path, guarded)
+	mux.Handle(path+"/", guarded)
 	mux.HandleFunc("GET /healthz", func(rw http.ResponseWriter, r *http.Request) {
 		// Health is a liveness signal only: no workspace path, no tunnel key.
 		rw.Header().Set("Content-Type", "application/json")
@@ -244,4 +250,26 @@ func bearer(token string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(rw, r)
 	})
+}
+
+// Handler is the guarded MCP endpoint alone, for a caller that mounts it in
+// its own listener (the provider serves the turn's tools beside its Responses
+// port). Stateless on purpose: every tunnel command is its own POST carrying no
+// session id, and the 2026-07-28 discovery probe sends a bare
+// `server/discover` with no session at all. Stateless serves both shapes.
+func Handler(w *workspace.Workspace, version string, opts HTTPOptions) (http.Handler, error) {
+	if len(opts.Token) < 32 {
+		return nil, errors.New("mcp: a bearer token of at least 32 characters is required")
+	}
+	if path := opts.Path; path != "" && !strings.HasPrefix(path, "/") {
+		return nil, fmt.Errorf("mcp: --path %q must start with /", path)
+	}
+	build := opts.Server
+	if build == nil {
+		srv := New(w, version, opts.Approvals)
+		build = func(*workspace.Workspace) *mcp.Server { return srv }
+	}
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return build(w) },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	return bearer(opts.Token, h), nil
 }

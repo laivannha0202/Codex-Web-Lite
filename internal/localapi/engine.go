@@ -44,6 +44,10 @@ type Provider struct {
 	Log      func(string)
 	// Harness brokers native tools for the Web conversation; nil serves none.
 	Harness Harness
+	// Turns is the same broker seen as the turn it is answering: it can be
+	// armed with a task so the conversation's own tools can read and finish
+	// that turn. Nil when the broker is off.
+	Turns Bridge
 	// Sessions maps a Codex session id to the directory its turns came from,
 	// so a capability is minted for that session's own workspace.
 	Sessions *Dirs
@@ -64,6 +68,10 @@ type Harness interface {
 	Release(capability string) bool
 	Pending(capability string) []any
 	Decide(capability, id string, allow bool) bool
+	// Arm/Disarm bind the tool server to the turn being answered, which is what
+	// makes task_context and task_deliver automatic.
+	Arm(task string)
+	Disarm()
 }
 
 // Grant is what `/harness/acquire` returns: an opaque capability plus the tool
@@ -146,6 +154,12 @@ func (p *Provider) timeout() time.Duration {
 		return s.Timeout
 	}
 	return DefaultTimeout
+}
+
+// turnBridge is the arm/disarm half of the automatic loop, or nil when the
+// tool server lives in another process (plain `cwl mcp`, plain tunnel).
+func (p *Provider) turnBridge() Bridge {
+	return p.Turns
 }
 
 // Catalog is the fixed Web catalog: one backend, nothing to discover.
@@ -310,7 +324,7 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
 
-	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness}
+	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, bridge: p.turnBridge()}
 	// The harness path (native tools for the Web conversation) or a turn that
 	// declared no tools: either way Codex must not be told it has a tool
 	// surface this backend will never dispatch.
@@ -351,6 +365,7 @@ type sink struct {
 	// turn can read, write and test through several rounds.
 	broker Harness
 	grant  string
+	bridge Bridge
 }
 
 func (s *sink) emit(event string, v any) {
@@ -554,6 +569,12 @@ func (s *sink) fail(msg string) {
 // drive mirrors the task into the Codex response until the Web conversation
 // answers, asks for a tool, or ends.
 func (s *sink) drive(ctx context.Context, b *Board, id string) error {
+	if s.bridge != nil {
+		// Arm before the conversation can reach the tool server, so the two
+		// task tools are already in tools/list on the first round.
+		s.bridge.Arm(id)
+		defer s.bridge.Disarm()
+	}
 	deadline := time.Now().Add(ClaimTTL)
 	for {
 		t, ok := b.Task(id)
