@@ -267,10 +267,7 @@ func NewSupervisor(cfg Config) (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
-	health := cfg.Health
-	if health == "" {
-		health = "http://127.0.0.1:8790"
-	}
+	health := healthURL(cfg.Health)
 	logf := cfg.Log
 	if logf == nil {
 		logf = func(string) {}
@@ -467,6 +464,21 @@ func lastLine(s string) string {
 		line = line[:300] + "…"
 	}
 	return line
+}
+
+// healthURL accepts the saved `host:port` as well as a full base URL. A bare
+// host:port used to become a URL with scheme "127.0.0.1", so every probe failed
+// and the dashboard reported `degraded` while the client answered a direct
+// check — the contradiction the operator saw. One normalization, here.
+func healthURL(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return "http://127.0.0.1:8790"
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	return raw
 }
 
 // envKeys are the credential-bearing variable names this package reads.

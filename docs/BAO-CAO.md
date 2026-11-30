@@ -111,7 +111,9 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 | 10.1 | Không gọi endpoint model | PASS | `TestProductPathHasNoInferenceOrCredentials` |
 | 10.2 | Không có khoá OpenAI/Codex | PASS | `/healthz` → `inference:"none"` |
 | 10.3 | Gói tool không chạm được provider | PASS | `TestToolServerCannotReachTheModelProvider` |
-| 10.4 | Tự động gửi prompt vào ChatGPT Web | BLOCKED | `AUTOMATIC_WEB_BACKEND_BLOCKED` — cần điều khiển DOM/phiên đăng nhập, bị cấm |
+| 10.4 | Tự động điều phối lượt qua MCP Events | PASS | `internal/events`; `capabilities.events` ở `initialize` và `server/discover`; `task.ready` có chữ ký, lọc workspace, chống trùng, outbox qua restart |
+| 10.5 | Một lượt Codex tự động đầu-cuối trên máy này | PASS | driver `.tmp/accept/driver.py`: verify → `task.ready` cho `D:\Code` → `task_context` → `task_deliver` → `codex-cli 0.172.0` in `CWL_WEB_TEST_OK`, một task, `DELIVERED` |
+| 10.6 | Tự động điều khiển trình duyệt chatgpt.com | BLOCKED | `AUTOMATIC_WEB_BACKEND_BLOCKED` — cần DOM/phiên đăng nhập, bị cấm có chủ đích |
 
 ## 11. Cổng chất lượng (chạy sau thay đổi cuối)
 
@@ -132,8 +134,8 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 
 | Kết quả | Số hạng mục |
 |---|---|
-| PASS | 42 |
-| BLOCKED | 3 (6.6 đọc-cô-lập, 9.3 poll tunnel thật, 10.4 tự động Web) |
+| PASS | 44 |
+| BLOCKED | 4 (6.6 đọc-cô-lập, 9.3 poll tunnel thật, 10.6 điều khiển trình duyệt; 10.4/10.5 PASS) |
 | NOT TESTED | 1 (4.2 Claim qua trình duyệt thật) |
 | NOT SUPPORTED | 1 (8.4 streaming WebSocket, theo thiết kế) |
 | FAIL | 0 |
@@ -141,3 +143,5 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 Không hạng mục nào được gọi là PASS khi chưa có lần chạy thật trong phiên này.
 Phần chưa đạt nằm ở quyền quản trị (sandbox `elevated`), khoá runtime
 control-plane, và phần điều khiển trình duyệt mà đề bài nghiêm cấm thực hiện.
+Đường tự động thật là **MCP Events**: hội thoại ChatGPT Work đăng ký một lần,
+mỗi lượt Codex được thông báo `task.ready` và tự trả lời qua `task_deliver`.

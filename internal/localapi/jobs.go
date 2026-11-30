@@ -119,6 +119,90 @@ type Task struct {
 	ToolRoot   string    `json:"-"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// Dispatched records whether an MCP Events subscription was actually handed
+	// this task. False with a live subscription means the delivery is still in
+	// the outbox, and the dashboard says so instead of claiming a dispatch.
+	Dispatched bool `json:"dispatched,omitempty"`
+	// DispatchNote is the one reason a dispatch did not happen, so a failure is
+	// reported inside Codex instead of waiting silently for a paste.
+	DispatchNote string `json:"dispatch_note,omitempty"`
+	// Stage is Phase() as JSON, written by view() so every client shows the
+	// same named state without re-deriving it from the storage string.
+	Stage string `json:"phase,omitempty"`
+}
+
+// Phases are the explicit states one task moves through. They are what the
+// dashboard and the CLI show; the internal strings (`new`, `running`, `done`,
+// `delivered`, `failed`) are their storage form and stay stable so a restart
+// resumes a task it never saw finish.
+//
+//	CREATED → QUEUED → EVENT_SENT → PROCESSING → DELIVERED → COMPLETED
+//
+// CANCELLED, FAILED and EXPIRED are terminal and reachable from any live phase.
+// PROCESSING is set only by a real read of the task through the connector
+// (`task_context`/`task_deliver`), never by a webhook response: a 2xx from the
+// callback says "received", not "a model is working on it".
+const (
+	PhaseCreated    = "CREATED"
+	PhaseQueued     = "QUEUED"
+	PhaseEventSent  = "EVENT_SENT"
+	PhaseProcessing = "PROCESSING"
+	PhaseDelivered  = "DELIVERED"
+	PhaseCompleted  = "COMPLETED"
+	PhaseCancelled  = "CANCELLED"
+	PhaseFailed     = "FAILED"
+	PhaseExpired    = "EXPIRED"
+)
+
+// Phase is the named state of one task.
+func (t Task) Phase() string {
+	switch t.State {
+	case "new":
+		if t.Dispatched {
+			return PhaseEventSent
+		}
+		return PhaseQueued
+	case "running":
+		return PhaseProcessing
+	case "done":
+		return PhaseCompleted
+	case "delivered":
+		return PhaseDelivered
+	case "cancelled":
+		return PhaseCancelled
+	case "expired":
+		return PhaseExpired
+	default:
+		return PhaseFailed
+	}
+}
+
+// Dispatch records the outcome of announcing a task: how many subscriptions it
+// reached, and — when none did — the reason the Codex turn must report.
+func (b *Board) Dispatch(id string, reached int) {
+	t := b.find(id)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.job.Dispatched = reached > 0
+	if reached == 0 {
+		t.job.DispatchNote = "no live MCP Events subscription"
+	} else {
+		t.job.DispatchNote = ""
+	}
+	t.mu.Unlock()
+}
+
+// NoteDispatch records a dispatch failure the caller explains.
+func (b *Board) NoteDispatch(id, note string) {
+	t := b.find(id)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.job.DispatchNote = note
+	t.mu.Unlock()
 }
 
 // call is one native tool call waiting for Codex to run it.
@@ -195,12 +279,15 @@ func (b *Board) Register(p Profile, view TurnView) (id string, created bool, err
 			if prev := b.tasks[old]; prev != nil {
 				prev.mu.Lock()
 				live := !prev.ended
-				// A retry carries the prompt it was registered with. A finished
-				// turn with an answer answers every retry of that same prompt;
-				// one that was cancelled or failed must answer its retry the same
-				// way instead of leaving Codex waiting on a stream nobody feeds.
-				// A different prompt under a reused id is a new turn.
-				replay := prev.job.Prompt == view.Prompt && (prev.job.Answer != "" || prev.job.State == "failed")
+				// A retry of a turn that ended must answer that same turn, or
+				// Codex waits on a stream nobody feeds. Two shapes:
+				//   - failed: the prompt now carries a fresh `turn` handle, so the
+				//     text differs while the Codex turn id does not;
+				//   - finished with an answer: same prompt, same answer.
+				// A different prompt under a reused id and a recorded answer is a
+				// genuinely new turn, so it gets its own task.
+				replay := prev.job.State == "failed" ||
+					(prev.job.Answer != "" && prev.job.Prompt == view.Prompt)
 				prev.mu.Unlock()
 				if live || replay {
 					b.mu.Unlock()
@@ -454,6 +541,7 @@ func (t *webTask) view(replay bool) Task {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	v := t.job
+	v.Stage = v.Phase()
 	if !replay {
 		v.Prompt = ""
 	}

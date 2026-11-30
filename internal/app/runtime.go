@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
+	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 )
 
 // EnsureProvider makes the loopback provider available before a Codex session
@@ -98,7 +98,7 @@ func waitUp(ctx context.Context, addr string, d time.Duration) error {
 
 // addrBusy reports whether something already holds the port.
 func addrBusy(addr string) bool {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := loopnet.Listen(addr)
 	if err != nil {
 		return true
 	}

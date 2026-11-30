@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 	"github.com/laivannha0202/codex-web-lite/internal/secret"
 	"github.com/laivannha0202/codex-web-lite/internal/security"
 )
@@ -95,7 +96,7 @@ func Listen(addr string) (net.Listener, error) {
 			return nil, fmt.Errorf("localapi: %q is not loopback", addr)
 		}
 	}
-	return net.Listen("tcp", addr)
+	return loopnet.Listen(addr)
 }
 
 // ProviderTOML is the profile Codex layers as `--profile cwl`, which is

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,6 +29,11 @@ func newTestManager(t *testing.T, tunnelBin string) (*Manager, string) {
 	}
 	t.Cleanup(m.Close)
 	settings := config.DefaultSettings()
+	// Never probe this machine's real provider: a live cwl on the default port
+	// would make every status assertion depend on the host. A free port that is
+	// then closed means "nothing listens here", which is what the assertions
+	// about `stopped` describe.
+	settings.Provider.Addr = freeLoopback(t)
 	settings.UpsertWorkspace(config.Workspace{Name: "ws", Path: ws})
 	settings.Upsert(config.Connection{
 		Name: "home", TunnelID: "tunnel_0000000000000000000000000000000a",
@@ -177,4 +183,17 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// freeLoopback reserves and releases a loopback port, so a test can name an
+// endpoint nothing answers.
+func freeLoopback(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
 }

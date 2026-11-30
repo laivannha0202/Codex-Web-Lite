@@ -167,7 +167,20 @@ func (m *Manager) Status() Status {
 		st.State, st.Error = Failed, last.Error()
 	}
 	if r == nil {
-		return m.foreignStatus(st)
+		st = m.foreignStatus(st)
+		// A provider running in this process supervises the tunnel itself; the
+		// connection manager knows nothing about it, so its own report is what
+		// the page must show. Without this the overview said "tunnel unused"
+		// beside a live provider.
+		if m.providerTunnel() != "" {
+			m.mu.Lock()
+			prov := m.provider
+			m.mu.Unlock()
+			if prov != nil {
+				st.Tunnel, st.Detail = prov.tunnel, prov.tunnelDetail
+			}
+		}
+		return st
 	}
 	st.Connection, st.Workspace = r.name, r.ws.Root
 	st.Write, st.Exec = r.ws.Policy.Write, r.ws.Policy.Exec

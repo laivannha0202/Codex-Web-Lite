@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
+	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 	"github.com/laivannha0202/codex-web-lite/internal/security"
 )
 
@@ -103,7 +104,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	ln, err := net.Listen("tcp", s.addr)
+	ln, err := loopnet.Listen(s.addr)
 	if err != nil {
 		return fmt.Errorf("dashboard: listen: %w", err)
 	}

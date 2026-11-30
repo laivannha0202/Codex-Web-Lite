@@ -12,14 +12,18 @@ the user PATH with a `WM_SETTINGCHANGE` broadcast. In any project directory
 untouched original. Every Codex turn is a ChatGPT Web handoff: cwl renders the
 turn, the operator pastes it into their own conversation, and the conversation
 finishes the turn itself — `task_context` reads the exact turn and
-`task_deliver` pushes the answer back into the same Codex task, so no
+`task_deliver` pushes the answer back into the same Codex task, so with an MCP Events subscription no
 `cwl web claim/push/finish` is required. The `cwl` connector is installed once:
 its tool catalog (`ToolCatalogVersion = "1"`) and its bearer are fixed for the
 whole process, and each turn is named by the secret `turn` argument printed in
 that turn's own prompt. A ChatGPT connector cannot set `Authorization` from a
 prompt, so a per-turn bearer was the defect this replaces. No inference, no OpenAI or Codex
-credential, no browser automation; submitting the prompt into chatgpt.com stays
-`AUTOMATIC_WEB_BACKEND_BLOCKED`.
+credential, no browser automation. The automatic route is **MCP Events**
+(`internal/events`, spec `mcp-events/2026-07-28`): the server advertises an
+`events` capability, a ChatGPT Work chat subscribes once with a signed webhook
+callback, and every waiting Codex task is announced as `task.ready`. Driving a
+browser into chatgpt.com is still refused
+(`AUTOMATIC_WEB_BACKEND_BLOCKED`), and a paste remains the labelled recovery.
 
 The execution policy collapsed to one setting (`read-only`, `manual`,
 `autonomous`) shared by the provider, the harness broker and the workspace, so
@@ -649,3 +653,44 @@ must be re-listed; the token is written into each turn's prompt for that reason.
   `TestManualApprovalIsAskedOncePerToolKind` (new).
 - Acceptance report: `docs/BAO-CAO.md` (Vietnamese, per-section PASS/FAIL/PARTIAL/
   BLOCKED/NOT TESTED with the command that proves each row).
+
+## EVENTS-1 — automatic dispatch through MCP Events (2026-11-30)
+
+The user's goal was `cd project → codex → prompt → answer`, with no paste in the
+middle. That is now the documented route, proven end to end on this host.
+
+| Area | Change |
+|---|---|
+| Root cause: duplicate tasks | Codex 0.172 sends `client_metadata.turn_id` flat **and** the same id inside `client_metadata["x-codex-turn-metadata"]`; `turnKey` read only the nested copy, so every retry registered a new task. Captured a real request with a throwaway server before changing it. `turnKey` now reads the flat keys first. |
+| Root cause: retry after failure | A failed turn's retry carries a **fresh `turn` handle** in the prompt, so prompt text is not identity. `Board.Register` replays a failed turn by Codex turn id whatever the prompt says, and replays a finished turn only for the same prompt. `TestOneCodexTurnIsOneTaskAcrossRetries` pins it. |
+| Root cause: "tunnel degraded" | `settings.json` stores the health listener as `127.0.0.1:8790` (no scheme); used verbatim it built an unparseable URL, so every probe failed while `curl /healthz` answered `live`. `tunnel.healthURL` normalises it in `NewSupervisor`; `TestHealthURLNormalisesSavedAddress` pins it. |
+| Root cause: empty session table | `renderOverview` printed the **task** count under "sessions" and `renderSessions` read only `p.live.sessions`. New `sessionDirs(p)` merges both shapes, a task card was added, and a provider owned by this process now reports `StatusReport.Live`. For a provider in another process the tunnel fields are folded from its own `/status`. |
+| New package | `internal/events`: `events/list`, `events/subscribe`, `events/unsubscribe`; signed challenge verification; Standard Webhooks `v1,` HMAC delivery; workspace filter; event-id dedupe; durable outbox (`events.json`, 5 attempts, backoff to 30 s) surviving restart; secrets in the OS keystore as `eventsub-<subid>`. |
+| Discovery | go-sdk v1.8.0 has no Events type, so `events.Wrap` splices `"events":{}` into `capabilities` for both `initialize` and `server/discover`, and intercepts only the three `events/*` methods. `ponytail:` delete the shim when the SDK ships Events. |
+| Task state machine | `Phase()`: `CREATED/QUEUED/EVENT_SENT/PROCESSING/DELIVERED/COMPLETED/CANCELLED/FAILED/EXPIRED`, exported as `phase`. `PROCESSING` comes from a real `task_context`, never from a 2xx webhook. |
+| Fail fast | A turn nobody announced waits `manualDispatchGrace` (60 s) and then returns 503 naming the blocker and `cwl web claim`; it no longer hangs for the full claim window. |
+| CLI | `cwl events show|list|remove` prints the endpoint, the stored subscriptions, and the one-time instruction to paste into a Work chat. |
+| Test seam | Production refuses non-public callback destinations. `CWL_EVENTS_LOCAL_CALLBACK=1` relaxes that for a labelled local self-test only; it is unset in every shipped install. |
+
+### Gates (after the last edit)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `gofmt -l .`, `go vet ./...`, `go mod tidy -diff`, `go mod verify` | clean |
+| 2 | `go test -count=1 ./...` | PASS (all packages) |
+| 3 | `CGO_ENABLED=1 go test -race -count=3 ./internal/{events,localapi,app}` | PASS |
+| 4 | `FuzzPatchPaths` / `FuzzReadFileWindow` 5 s each | PASS, no crasher |
+| 5 | `GOOS=linux CGO_ENABLED=0 go build`, `-ldflags -H windowsgui` | PASS |
+| 6 | `cwl mcp-probe --invoke workspace_status` | PASS — 19 tools, `exec: false`, `inference: none` |
+| 7 | Live discovery: `initialize` and `server/discover` both list `capabilities.events`; `events/list` returns `task.ready` with input and payload schemas | PASS |
+| 8 | Acceptance driver (plays the ChatGPT side, throwaway `.tmp/accept/driver.py`): verified subscription (`whsec_`, signed challenge) → one signed `task.ready` for `D:\Code` → `task_context` → `task_deliver` → real `codex-cli 0.172.0` printed `CWL_WEB_TEST_OK`, one task, phase `DELIVERED` | PASS |
+| 9 | Duplicate-task root cause: a real `codex exec` retried the turn (`Reconnecting…`), and the turn stayed **one** task | PASS |
+
+### Residual
+
+- The subscription itself is granted inside ChatGPT (one Work chat, pasted once).
+  cwl cannot create it: that would need the account and DOM automation, both
+  refused. `cwl events show` prints the exact instruction.
+- Delivery is an event, not API streaming: latency is the webhook hop plus the
+  chat's own turn, typically seconds.
+- Windows read isolation is unchanged: **BLOCKED** (see STABILIZE-1).

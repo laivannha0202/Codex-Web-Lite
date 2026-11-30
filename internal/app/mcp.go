@@ -11,7 +11,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
+	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
 )
@@ -25,8 +27,14 @@ func mcpAddr(providerAddr string) string {
 		return "127.0.0.1:8767"
 	}
 	var n int
-	if _, err := fmt.Sscanf(port, "%d", &n); err != nil || n <= 0 || n >= 65535 {
+	// Port 0 asks the OS for a free port; there is no +1 to derive, so the tool
+	// endpoint must not fall back to the default one either (a test, or a second
+	// install, would then probe this machine's real provider).
+	if _, err := fmt.Sscanf(port, "%d", &n); err != nil || n < 0 || n >= 65535 {
 		return "127.0.0.1:8767"
+	}
+	if n == 0 {
+		return "127.0.0.1:0"
 	}
 	return net.JoinHostPort("127.0.0.1", fmt.Sprint(n+1))
 }
@@ -68,11 +76,15 @@ func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	if err != nil {
 		return err
 	}
+	// MCP Events lives on this same authenticated endpoint: `events/list`,
+	// `events/subscribe`, `events/unsubscribe` plus `capabilities.events` in
+	// discovery. Everything else is the tool server, unchanged.
+	handler = events.Wrap(handler, r.events)
 	bind, err := mcpserver.LoopbackListenAddr(mcpAddr(cfg.ProviderAddr()))
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", bind)
+	ln, err := loopnet.Listen(bind)
 	if err != nil {
 		return fmt.Errorf("app: tool endpoint %s: %w", mcpAddr(cfg.ProviderAddr()), err)
 	}

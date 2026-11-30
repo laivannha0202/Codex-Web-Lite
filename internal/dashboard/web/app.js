@@ -100,7 +100,13 @@ function renderStatus(st) {
 function renderOverview(p) {
   const running = p.running === true;
   $('#ov-provider').textContent = running ? 'đang chạy ' + p.base_url : 'chưa chạy';
-  $('#ov-web').textContent = 'Bàn giao thủ công (hội thoại của bạn)';
+  // What answers the Web half is an event when a conversation subscribed once,
+  // and a paste only when nothing did. Printing "manual" over an active
+  // subscription is the dashboard lying about the product's main route.
+  const ev = p.events || {};
+  $('#ov-web').textContent = ev.active
+    ? 'MCP Events · ' + (ev.subscriptions || []).length + ' đăng ký tự động'
+    : 'chưa đăng ký — bàn giao thủ công (cwl events show)';
   $('#ov-codex').textContent = p.codex && p.codex.bin
     ? (p.codex.version || 'đã cài') + (p.codex.installed ? ' · profile OK' : ' · thiếu profile')
     : 'chưa tìm thấy Codex';
@@ -108,30 +114,46 @@ function renderOverview(p) {
   $('#ov-models').textContent = (p.catalog && p.catalog.entries ? p.catalog.entries.length : 0) + ' model cwl';
   $('#ov-policy').textContent = policyLabel(p.policy);
   $('#ov-provider-start').disabled = running;
-  const sessions = (p.live && p.live.sessions) ? Object.keys(p.live.sessions).length : 0;
-  $('#ov-sessions').textContent = String(p.tasks ? p.tasks.length : 0);
+  // Sessions and tasks are different numbers. The card used to print the task
+  // count under a "sessions" label, which is why the overview claimed sessions
+  // while the table below it was empty.
+  $('#ov-sessions').textContent = String(sessionDirs(p).length);
+  $('#ov-tasks').textContent = String((p.tasks || []).length);
   renderRoots(p.roots || []);
   renderSessions(p);
   renderTasks(p);
   if (firstRun) renderWizard(p);
 }
 
+// sessionDirs is the Codex session table. A provider running in this process
+// reports its own sessions in `tasks`; one running in another process reports
+// them in `live.sessions`. Reading only the second shape is why this process
+// showed "sessions" with an empty table.
+function sessionDirs(p) {
+  const live = (p.live && p.live.sessions) || {};
+  const ids = new Set(Object.keys(live));
+  const dirs = Object.assign({}, live);
+  for (const t of p.tasks || []) {
+    if (t.session) { ids.add(t.session); dirs[t.session] = dirs[t.session] || t.workspace || ''; }
+  }
+  return [...ids].map(id => ({ id, dir: dirs[id] }));
+}
+
 function renderSessions(p) {
   const tb = $('#t-sessions tbody');
   tb.replaceChildren();
-  const dirs = (p.live && p.live.sessions) || {};
+  const rows = sessionDirs(p);
   const tasks = p.tasks || [];
-  const ids = Object.keys(dirs);
-  if (!ids.length) {
+  if (!rows.length) {
     tb.append(el('tr', {}, el('td', { colspan: '3', class: 'hint' }, 'Chưa có phiên Codex nào kết nối. Mở dự án, gõ codex.')));
     return;
   }
-  for (const id of ids) {
+  for (const { id, dir } of rows) {
     const t = tasks.find(x => x.session === id);
     tb.append(el('tr', {},
       el('td', { class: 'mono' }, id.slice(0, 8) + '…'),
-      el('td', { class: 'mono' }, dirs[id]),
-      el('td', {}, t ? t.state : '—')));
+      el('td', { class: 'mono' }, dir || '—'),
+      el('td', {}, t ? (t.phase || t.state) : '—')));
   }
 }
 
@@ -146,7 +168,7 @@ function renderTasks(p) {
   for (const t of tasks) {
     tb.append(el('tr', {},
       el('td', { class: 'mono', title: t.id }, t.id.slice(0, 14) + '…'),
-      el('td', {}, String(t.step)),
+      el('td', {}, (t.phase || t.state) + ' · ' + String(t.step)),
       el('td', { class: 'mono' }, (t.session || '').slice(0, 8)),
       el('td', {},
         el('button', { onclick: () => claimTask(t.id) }, 'Nhận'),

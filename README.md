@@ -43,7 +43,9 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Provider handoff: catalog 2 slug, 401 thiếu/sai bearer, 400 model lạ, lượt văn bản, `tool_call` ⇒ `function_call`, trả lời rỗng ⇒ failed, cancel, push sau khi kết thúc ⇒ 409 | PASS (test thuần Go) |
 | Full Harness: capability là cổng duy nhất, tool lạ bị từ chối, mutation lặp lại bị từ chối, ghi cần duyệt | PASS (test thuần Go) |
 | Full Harness chạy tool trong provider (không đẩy `function_call` về Codex) | PASS — `cwl_` prefix, kết quả quay lại task, nhiều vòng trong một lượt |
-| Tự động gửi prompt vào chatgpt.com + đọc câu trả lời | **AUTOMATIC_WEB_BACKEND_BLOCKED** — không DOM automation, không cookie |
+| Tự động điều phối qua MCP Events (`task.ready` → `task_context` → `task_deliver`) | PASS — `capabilities.events` ở cả `initialize` và `server/discover`; subscribe có chữ ký `whsec_`; `task.ready` ký, lọc theo workspace, chống trùng; outbox sống qua restart |
+| Một lượt Codex tự động đầu-cuối trên máy này (driver đóng vai phía ChatGPT) | PASS — `codex-cli 0.172.0` in `CWL_WEB_TEST_OK`, đúng **một** task, pha `DELIVERED`, không dán gì; lượt bị Codex retry vẫn là một task |
+| Tự động gửi prompt vào chatgpt.com + đọc câu trả lời (DOM/cookie) | **AUTOMATIC_WEB_BACKEND_BLOCKED** — từ chối có chủ đích |
 | Cài một lần: nhấp đúp `cwl.exe` / `cwl install`; `cwl`, `codex` + `codex-native` trên PATH | PASS — chép vào `%LOCALAPPDATA%\Programs\CodexWebLite`, PATH HKCU có broadcast, gỡ trả `config.toml` byte-identical |
 | `codex --version` và `codex exec` qua shim, không đệ quy | PASS — `Discover` bỏ qua shim của chính cwl; Codex gốc `codex-cli 0.172.0` |
 | Lượt Codex thật trên máy này, Full Harness, tool do provider chạy | PASS — `codex exec` → task → `cwl web push` tool_call → `done.txt` ghi 11 byte → trả lời → `exit=0` |
@@ -88,7 +90,9 @@ Sau khi cài, **lệnh duy nhất bạn cần** là `codex`, chạy trong thư m
 | `cwl web tasks` | task đang chờ câu trả lời của bạn |
 | `task_context` (tool, tự động) | trả lại đúng lượt Codex + mọi kết quả tool cho hội thoại |
 | `task_deliver` (tool, tự động) | đưa câu trả lời cuối về đúng task Codex và kết thúc lượt |
-| `cwl web claim <id>` | đường thủ công: in prompt để dán vào hội thoại ChatGPT Web |
+| `cwl events show` | chỉ một lần: in câu lệnh để dán vào một hội thoại ChatGPT Work và bật đăng ký `task.ready` |
+| `cwl events list` / `remove <id>` | đăng ký đang lưu / thu hồi một đăng ký |
+| `cwl web claim <id>` | **đường phục hồi** khi chưa đăng ký Events: in prompt để dán |
 | `cwl web push <id> --text "..."` | đường thủ công: trả câu trả lời về đúng task đó |
 | `cwl web finish <id>` | đường thủ công: kết thúc lượt khi không còn gì để gửi |
 
@@ -192,8 +196,13 @@ trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên t�
   trong sandbox vẫn đọc được file của người dùng (kể cả state của cwl). Cách đọc
   bị chặn cần backend `elevated` — cần quyền admin một lần và chưa được kiểm chứng.
   Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh unattended.
-- Chưa có phiên ChatGPT thật nào gọi vào server. Tunnel id đã có; runtime key
-  chưa nằm trong vault của máy này, nên trạng thái tunnel dừng ở `starting` và
+- Đăng ký `task.ready` được cấp **một lần bên trong ChatGPT**: `cwl` không tạo
+  được nó (cần tài khoản + DOM automation, cả hai đều bị từ chối). `cwl events
+  show` in đúng câu lệnh để dán. Sau đó mọi lượt Codex tự chạy, không dán gì.
+- Đây là sự kiện, không phải streaming API: độ trễ là một vòng webhook + lượt của
+  chính hội thoại, thường vài giây.
+- Chưa có phiên ChatGPT thật nào gọi vào server từ máy này. Tunnel id đã có;
+  runtime key chưa nằm trong vault, nên trạng thái tunnel dừng ở `starting` và
   được báo đúng như vậy, không bao giờ giả `ready`.
 - Linux/macOS mới cross-build (`CGO_ENABLED=0`), chưa chạy runtime.
 

@@ -270,3 +270,28 @@ func main() {
 		t.Fatalf("credential in doctor output: %q", out)
 	}
 }
+
+// TestHealthURLNormalisesSavedAddress: settings store the health listener as
+// "127.0.0.1:8790" with no scheme. Used verbatim it built an unparseable URL, so
+// every probe failed and a healthy tunnel was reported degraded.
+func TestHealthURLNormalisesSavedAddress(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1:8790":        "http://127.0.0.1:8790",
+		"http://127.0.0.1:8790": "http://127.0.0.1:8790",
+		" 127.0.0.1:8790/ ":     "http://127.0.0.1:8790",
+		"":                      "http://127.0.0.1:8790",
+	}
+	for in, want := range cases {
+		if got := healthURL(in); got != want {
+			t.Errorf("healthURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	t.Setenv("CONTROL_PLANE_API_KEY", "not-a-real-key-for-tests")
+	s, err := NewSupervisor(Config{Bin: "tunnel-client", TunnelID: "tunnel_0000000000000000000000000000000a", Health: "127.0.0.1:8790", LocalURL: "http://127.0.0.1:8767/mcp", Token: "not-a-real-token-for-tests"})
+	if err != nil {
+		t.Fatalf("NewSupervisor: %v", err)
+	}
+	if s.health != "http://127.0.0.1:8790" {
+		t.Fatalf("supervisor health = %q, want a parseable URL", s.health)
+	}
+}

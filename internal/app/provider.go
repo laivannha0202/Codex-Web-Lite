@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/harness"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
@@ -33,6 +34,8 @@ type providerRun struct {
 	// tunnelState reads those two under the manager lock, for the provider's own
 	// status report.
 	tunnelState func() (state, detail string)
+	// events is the MCP Events subscription store and outbox this run owns.
+	events *events.Server
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -78,6 +81,10 @@ type ProviderState struct {
 	Tunnel       string            `json:"tunnel,omitempty"`
 	TunnelDetail string            `json:"tunnel_detail,omitempty"`
 	Launcher     integration.State `json:"launcher"`
+	// Events is the stored MCP Events subscriptions: non-empty means a ChatGPT
+	// Work chat is told `task.ready` automatically, so the page must not label
+	// this route "manual".
+	Events EventsInfo `json:"events"`
 	// Live echoes the running process's own report. When it is present the page
 	// shows that, because a local struct cannot know what another process does.
 	Live *localapi.StatusReport `json:"live,omitempty"`
@@ -95,6 +102,7 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 	st.Control = m.secrets.Has("control-token")
 	st.Policy = cfg.Policy
 	st.Roots = m.harnessRoots()
+	st.Events = m.EventsState()
 	st.Launcher = integration.Status()
 	m.mu.Lock()
 	r := m.provider
@@ -127,6 +135,12 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 	st.Catalog = prov.Catalog(ctx)
 	if prov != nil {
 		st.Tasks = prov.Board().Tasks()
+		// This process owns the provider: its session table is live here, and
+		// the page reads it from `live.sessions`. Leaving it empty made the
+		// overview count sessions while the table below stayed blank.
+		if r != nil {
+			st.Live = &localapi.StatusReport{Sessions: prov.Dirs().All(), Tasks: st.Tasks}
+		}
 	}
 	return st
 }
@@ -338,6 +352,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	}
 	m.prov = prov
 	m.mu.Unlock()
+	m.startEvents(runCtx, r, prov)
 	if r.harness != nil {
 		if err := m.serveTurnTools(runCtx, r); err != nil {
 			// The endpoint is what makes the task tools reachable; without it the

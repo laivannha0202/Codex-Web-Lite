@@ -422,6 +422,24 @@ func TestWorkspaceComesFromCodexNotTheModel(t *testing.T) {
 	}
 }
 
+// TestCodexFlatTurnIDRecognised: Codex 0.172 sends the turn id twice, flat and
+// nested. The flat field is what a retry actually carries in the captured
+// request, so a turn must never be keyed on the nested copy alone.
+func TestCodexFlatTurnIDRecognised(t *testing.T) {
+	in := request{ClientMetadata: map[string]any{"turn_id": "01a22b7d-eba1-75a0-9a2d-8c54a88d8ede"}}
+	if got := turnKey(in); got != "01a22b7d-eba1-75a0-9a2d-8c54a88d8ede" {
+		t.Fatalf("turnKey = %q, want the flat turn_id", got)
+	}
+	nested := request{ClientMetadata: map[string]any{
+		"x-codex-turn-metadata": `{"turn_id":"nested-1","root_turn_id":"root-1"}`}}
+	if got := turnKey(nested); got != "nested-1" {
+		t.Fatalf("turnKey = %q, want the nested turn_id", got)
+	}
+	if got := turnKey(request{ClientMetadata: map[string]any{}}); got != "" {
+		t.Fatalf("turnKey = %q, want empty", got)
+	}
+}
+
 // TestRetriedTurnReturnsTheRecordedAnswer: Codex retries a turn whose response it
 // lost. The retry must deliver the answer already recorded for that turn — an
 // empty completion would make Codex ask again forever — and must not queue a
@@ -452,5 +470,76 @@ func TestRetriedTurnReturnsTheRecordedAnswer(t *testing.T) {
 	}
 	if n := len(p.Board().Tasks()); n != 1 {
 		t.Fatalf("a retried turn became %d tasks", n)
+	}
+}
+
+// TestUndispatchedTurnFailsFast: with no MCP Events subscription the turn must
+// name that blocker instead of hanging for the whole claim window. The grace
+// window is one constant so this test pins the behaviour, not a sleep.
+func TestUndispatchedTurnFailsFast(t *testing.T) {
+	prev := manualDispatchGrace
+	manualDispatchGrace = 50 * time.Millisecond
+	t.Cleanup(func() { manualDispatchGrace = prev })
+	p := newProvider(t)
+	if p.Publisher != nil {
+		t.Fatal("publisher must be off for this test")
+	}
+	rec := do(t, p.Handler(), http.MethodPost, "/v1/responses", p.Token, map[string]any{
+		"model": SlugWeb, "input": "an unsubscribed turn", "stream": false,
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code = %d, want 503; body %s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "automatic Web dispatch is unavailable") || !strings.Contains(body, "cwl web claim") {
+		t.Fatalf("the blocker was not reported: %s", body)
+	}
+}
+
+// TestPublishedTaskReachesTheSubscription is the dispatch contract: a created
+// task is announced once, with its own workspace, and the board records it.
+func TestPublishedTaskReachesTheSubscription(t *testing.T) {
+	p := newProvider(t)
+	var got []string
+	p.Publisher = func(id, ws string) int { got = append(got, id+"|"+ws); return 1 }
+	go func() {
+		_ = do(t, p.Handler(), http.MethodPost, "/v1/responses", p.Token, map[string]any{
+			"model": SlugWeb, "input": "a dispatched turn", "stream": false,
+		})
+	}()
+	id := waitForTask(t, p)
+	if _, err := p.Board().Claim(id); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if len(got) != 1 || !strings.HasPrefix(got[0], id+"|") {
+		t.Fatalf("published %v, want exactly this task", got)
+	}
+	if t2, _ := p.Board().Task(id); !t2.Dispatched || t2.Phase() != PhaseEventSent {
+		t.Fatalf("task = %+v, want dispatched/EVENT_SENT", t2)
+	}
+}
+
+// TestOneCodexTurnIsOneTaskAcrossRetries: the retry of a turn carries a fresh
+// `turn` handle in its prompt, so identity must come from Codex's turn id, not
+// from prompt text. Two requests with one turn id are one task.
+func TestOneCodexTurnIsOneTaskAcrossRetries(t *testing.T) {
+	prev := manualDispatchGrace
+	manualDispatchGrace = 30 * time.Millisecond
+	t.Cleanup(func() { manualDispatchGrace = prev })
+	p := newProvider(t)
+	h := p.Handler()
+	ask := func(input string) *httptest.ResponseRecorder {
+		return do(t, h, http.MethodPost, "/v1/responses", p.Token, map[string]any{
+			"model": SlugWeb, "input": input, "stream": false,
+			"client_metadata": map[string]any{"turn_id": "01a22b8c-one-turn"},
+		})
+	}
+	first := ask("first attempt")
+	second := ask("a retried attempt with a new handle in its prompt")
+	if first.Code != http.StatusServiceUnavailable || second.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retries answered %d/%d, want the same refusal twice", first.Code, second.Code)
+	}
+	if n := len(p.Board().Tasks()); n != 1 {
+		t.Fatalf("one Codex turn became %d tasks", n)
 	}
 }

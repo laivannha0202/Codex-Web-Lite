@@ -94,6 +94,8 @@ func Run(ctx context.Context, env Env, args []string) int {
 		return runProvider(ctx, env, args[1:])
 	case "web":
 		return runWeb(ctx, env, args[1:])
+	case "events":
+		return runEvents(ctx, env, args[1:])
 	case "codex":
 		return runCodex(ctx, env, args[1:])
 	default:

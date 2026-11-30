@@ -28,6 +28,11 @@ const Version = "0.6.0"
 // DefaultTimeout bounds one turn's wait for the operator.
 const DefaultTimeout = 15 * time.Minute
 
+// manualDispatchGrace is how long a turn waits for a paste before saying that
+// nothing will arrive automatically. A variable so a test pins the behaviour
+// without sleeping a minute.
+var manualDispatchGrace = 60 * time.Second
+
 // Provider serves the Responses protocol for the ChatGPT Web handoff. It holds
 // its own loopback bearer — never a ChatGPT or Codex credential — and performs
 // no inference: every turn waits for the operator's real Web conversation.
@@ -57,9 +62,12 @@ type Provider struct {
 	// CreatedAt is when this process started, so the dashboard can tell a live
 	// provider from a stale record.
 	CreatedAt time.Time
-
-	board *Board
-	once  sync.Once
+	// Publisher announces a waiting task through an active MCP Events
+	// subscription, so the subscribed chat starts the turn with no paste. Nil
+	// publishes nothing and the labelled manual handoff stays available.
+	Publisher func(taskID, workspace string) int
+	board     *Board
+	once      sync.Once
 }
 
 // Harness is the capability broker behind /harness/*. It is an interface so the
@@ -355,7 +363,21 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
+		if p.Publisher != nil {
+			// The subscribed chat starts this turn by itself: it receives
+			// task.ready, reads the task with task_context and answers with
+			// task_deliver. A failure here is recorded, never swallowed into a
+			// silent wait.
+			reached := p.Publisher(id, view.Workspace)
+			p.Board().Dispatch(id, reached)
+			if reached > 0 {
+				p.logf("turn %s: task.ready published to %d subscription(s) (%s)", id, reached, view.Workspace)
+			} else {
+				p.logf("turn %s: no MCP Events subscription received task.ready; the labelled manual handoff is the only path for this turn", id)
+			}
+		} else {
+			p.Board().NoteDispatch(id, "MCP Events is off in this provider")
+		}
 	}
 
 	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, turn: p.Turns, toolsURL: p.toolsEndpoint()}
@@ -623,10 +645,21 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 		}
 	}
 	deadline := time.Now().Add(ClaimTTL)
+	// manualGrace bounds the wait when no subscription was ever handed this
+	// task. Waiting the full claim window in that state is the silent hang the
+	// operator reported, so the blocker is named inside Codex instead.
+	manualGrace := time.Now().Add(manualDispatchGrace)
 	for {
 		t, ok := b.Task(id)
 		if !ok {
 			return errors.New("the task disappeared before the Web conversation answered")
+		}
+		if !t.Dispatched && t.State == "new" && t.Answer == "" && time.Now().After(manualGrace) {
+			note := t.DispatchNote
+			if note == "" {
+				note = "no live MCP Events subscription"
+			}
+			return fmt.Errorf("automatic Web dispatch is unavailable for this turn: %s. Subscribe once from a ChatGPT Work chat (`cwl events show` prints the steps), or use `cwl web claim %s`", note, id)
 		}
 		if !auto && t.State == "new" && t.Answer == "" && time.Now().After(deadline) {
 			return fmt.Errorf("nothing claimed task %s in %s: in a terminal run `cwl web claim %s`, or open the dashboard", id, ClaimTTL, id)
@@ -698,6 +731,9 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 		}
 		select {
 		case <-ctx.Done():
+			if t.DispatchNote != "" && t.State == "new" {
+				return fmt.Errorf("the Codex turn timed out waiting for the Web conversation; automatic dispatch: %s", t.DispatchNote)
+			}
 			return errors.New("the Codex turn was cancelled while waiting for the Web conversation")
 		case <-time.After(100 * time.Millisecond):
 		}
@@ -751,9 +787,19 @@ func turnMeta(cm map[string]any) map[string]any {
 // turnKey is the id Codex reports for this turn, used only to recognise a
 // retried request. It is never an authorization: the task is still reachable by
 // its own unguessable id.
+//
+// Codex 0.172 sends the id twice: flat `client_metadata.turn_id` and the same
+// value inside `x-codex-turn-metadata`. Reading only the nested copy made a
+// retried request register a second task for one turn, which is the duplicate
+// pending-task defect the operator saw. The flat field is read first.
 func turnKey(in request) string {
+	for _, k := range []string{"turn_id", "client_turn_id", "request_id", "call_id"} {
+		if v, _ := in.ClientMetadata[k].(string); v != "" {
+			return v
+		}
+	}
 	if tm := turnMeta(in.ClientMetadata); tm != nil {
-		for _, k := range []string{"turn_id", "call_id", "request_id", "response_id"} {
+		for _, k := range []string{"turn_id", "root_turn_id", "call_id", "request_id", "response_id"} {
 			if v, _ := tm[k].(string); v != "" {
 				return v
 			}
