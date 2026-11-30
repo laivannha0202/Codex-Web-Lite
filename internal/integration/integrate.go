@@ -95,6 +95,16 @@ func Semver(banner string) string { return versionRe.FindString(banner) }
 // ProfilePath is the profile file Codex layers with `-p cwl`.
 func ProfilePath(home string) string { return filepath.Join(home, ProfileName+".config.toml") }
 
+// ProfileNames reports whether profile still points at catalogPath, i.e. the
+// profile was written by this install rather than an older one.
+func ProfileNames(profile, catalogPath string) bool {
+	b, err := os.ReadFile(profile)
+	if err != nil || catalogPath == "" {
+		return false
+	}
+	return strings.Contains(string(b), catalogPath) || strings.Contains(string(b), strings.ReplaceAll(catalogPath, `\`, `\\`))
+}
+
 // Install writes the profile and catalog for this provider and returns the
 // paths. base is the provider root (e.g. http://127.0.0.1:8766/v1).
 func Install(home, base, catalogPath string) (Info, error) {

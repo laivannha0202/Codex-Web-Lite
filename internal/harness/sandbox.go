@@ -28,9 +28,8 @@ func (b *Broker) sandboxAt(root string) *proc.Sandbox {
 	if v := os.Getenv("GOCACHE"); v != "" && !underRoot(v, root) {
 		cache = append(cache, v)
 	}
-	state := []string{integration.StateDir()}
 	return &proc.Sandbox{
-		Codex: bin, Workdir: root, Roots: cache, DenyRead: state,
+		Codex: bin, Workdir: root, Roots: cache,
 		Shell: workspace.ShellCommand,
 	}
 }

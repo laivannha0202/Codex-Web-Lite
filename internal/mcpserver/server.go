@@ -92,14 +92,18 @@ func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) str
 	if w.Policy.Write {
 		policy = "write enabled"
 	}
-	contained := w.Contained()
+	contained, isolated := w.Contained(), w.ReadIsolated()
 	if w.Policy.Exec {
-		if contained {
-			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, elsewhere read-only, no network)"
-		} else {
+		switch {
+		case isolated:
+			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, no network, no read outside the workspace)"
+		case contained:
+			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, no network; reads outside the workspace are NOT blocked on this host)"
+		default:
 			policy += ", command execution enabled, but uncontained on this host: every command needs human approval"
 		}
 	}
+
 	if trusted {
 		policy += "; this is the user's trusted workspace, so allowed writes run without a per-call question"
 		if contained {
@@ -392,17 +396,19 @@ func status(b *bindings) map[string]any {
 	}
 }
 
-// confinement states the actual boundary of a command on this host: homed
-// inside the operator's Codex sandbox (a Windows restricted token: workspace
-// writable, everything else read-only, no network, job object for the tree), or
-// honestly no OS boundary at all.
+// confinement states the actual boundary of a command on this host: the
+// operator's Codex sandbox with the halves the probe measured, or honestly no OS
+// boundary at all.
 func confinement(w *workspace.Workspace) string {
 	base := "os.Root handle: no escape by symlink, junction or rename; "
 	if !w.Policy.Exec {
 		return base + "command execution is off, so nothing is executed at all"
 	}
-	if w.Contained() {
-		return base + "commands run inside the operator's Codex sandbox (Windows restricted token: workspace and build caches writable, everything else read-only, no network, unreadable credential dir), bounded by a job object"
+	switch {
+	case w.ReadIsolated():
+		return base + "commands run inside the operator's Codex sandbox (Windows restricted token: workspace and build caches writable, no read outside the workspace, no network), bounded by a job object"
+	case w.Contained():
+		return base + "commands run inside the operator's Codex sandbox (Windows restricted token: workspace and build caches writable, no network, but reads outside the workspace are allowed on this host), bounded by a job object"
 	}
 	return base + "a command has no OS containment on this host, so it always needs a human approval and never runs unattended"
 }

@@ -40,6 +40,9 @@ type Options struct {
 	Console func() (*approval.Engine, error)
 	// TunnelBin overrides discovery of the official tunnel client.
 	TunnelBin string
+	// NoSeed keeps New side-effect free; tests set it so no sample workspace
+	// is ever written outside their own temp directory.
+	NoSeed bool
 }
 
 // Manager runs at most one connection at a time and one model provider.
@@ -84,7 +87,9 @@ func New(opt Options) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{opt: opt, paths: paths, secrets: store, logbuf: NewLogBuffer(2000)}
-	m.seedSampleWorkspace()
+	if !opt.NoSeed {
+		m.seedSampleWorkspace()
+	}
 	return m, nil
 }
 
@@ -146,6 +151,13 @@ type Status struct {
 }
 
 // Status reports the live state without touching anything.
+//
+// The dashboard and the runtime are usually the same process, but not always:
+// `cwl` in one console and a provider in another. When this process owns no
+// connection, Status asks the running provider for its own report instead of
+// answering "stopped" from an empty struct. That is what made the page say
+// "runtime stopped" beside "tunnel unused" while the tunnel was actually
+// polling — the one contradiction the operator saw.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	r, last := m.run, m.last
@@ -155,7 +167,7 @@ func (m *Manager) Status() Status {
 		st.State, st.Error = Failed, last.Error()
 	}
 	if r == nil {
-		return st
+		return m.foreignStatus(st)
 	}
 	st.Connection, st.Workspace = r.name, r.ws.Root
 	st.Write, st.Exec = r.ws.Policy.Write, r.ws.Policy.Exec
@@ -170,6 +182,48 @@ func (m *Manager) Status() Status {
 		st.State = Starting
 	}
 	return st
+}
+
+// foreignStatus folds a provider running in another process into the local
+// snapshot: its own report is authoritative for the provider, the tool endpoint
+// and the tunnel it supervises. Two seconds at most, and only when nothing runs
+// here, so the page never waits on a missing listener.
+func (m *Manager) foreignStatus(st Status) Status {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cfg := m.SettingsQuiet()
+	if !probeProvider(ctx, cfg.Provider.ProviderAddr()) {
+		return st
+	}
+	live := m.liveStatus(ctx, cfg.Provider.ProviderAddr())
+	if live == nil {
+		// The listener answers but will not report: name the provider as the
+		// missing piece rather than claiming the whole runtime is down.
+		st.State = Running
+		st.MCPURL = "http://" + mcpAddr(cfg.Provider.ProviderAddr()) + "/mcp"
+		st.Detail = "provider runs in another process"
+		return st
+	}
+	st.State, st.UptimeS = Running, live.UptimeS
+	st.Workspace, st.MCPURL = strings.Join(live.Roots, "; "), m.MCPURL()
+	st.Write, st.Exec = live.Write, live.Exec
+	st.Connection = cfg.Active
+	st.Detail = "provider runs in another process"
+	if live.Tunnel != "" {
+		st.Tunnel, st.Detail = live.Tunnel, live.TunnelWhy
+	}
+	return st
+}
+
+// providerTunnel is the tunnel state the running provider reported, if the
+// dashboard is reading it from the same process.
+func (m *Manager) providerTunnel() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.provider != nil {
+		return m.provider.tunnel
+	}
+	return ""
 }
 
 // Start launches a saved connection with the workspace it was saved with.

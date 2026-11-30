@@ -82,21 +82,37 @@ type InstallResult struct {
 	Bin     string `json:"bin"`
 	PATH    bool   `json:"path"`
 	Version string `json:"version,omitempty"`
+	// Hash is this build's release sha256: the identity an install and
+	// `install --check` compare, so a stale cwl.exe is visible.
+	Hash string `json:"hash,omitempty"`
 }
 
 // InstallSelf copies the running executable to the stable install root, once,
 // and leaves an identical file alone. Copying from inside the install root is a
 // no-op, so a second double-click cannot corrupt the running binary.
+//
+// The process that runs an install is the release the operator actually built,
+// so a test binary is refused before it can overwrite a working install: this
+// guard is the reason `go test ./...` cannot replace cwl.exe.
 func InstallSelf(version string) (InstallResult, error) {
-	res := InstallResult{Dir: InstallDir(), Exe: InstalledExe(), Bin: InstallBin(), Version: version}
+	return installSelfFrom(version, os.Executable)
+}
+
+// installSelfFrom is InstallSelf with the source path injected, so a test
+// proves the copy logic without ever looking at its own executable.
+func installSelfFrom(version string, executable func() (string, error)) (InstallResult, error) {
+	res := InstallResult{Dir: InstallDir(), Exe: InstalledExe(), Bin: InstallBin(), Version: version, Hash: ReleaseHash}
 	if res.Dir == "" || res.Exe == "" {
 		return res, errors.New("cwl: no per-user installation directory could be resolved")
 	}
-	src, err := os.Executable()
+	src, err := executable()
 	if err != nil {
 		return res, err
 	}
 	src, _ = filepath.Abs(src)
+	if err := notTestBinary(src); err != nil {
+		return res, err
+	}
 	if err := os.MkdirAll(res.Dir, 0o700); err != nil {
 		return res, fmt.Errorf("cwl: create %s: %w", res.Dir, err)
 	}
@@ -116,6 +132,44 @@ func InstallSelf(version string) (InstallResult, error) {
 		return res, fmt.Errorf("cwl: create %s: %w", res.Bin, err)
 	}
 	return res, nil
+}
+
+// ReleaseHash was the identity a build embedded about itself, and it cannot
+// work: -X writes the hash into the same bytes it hashes, and padding the file
+// to a fixed point changes `-trimpath` output between builds. The identity that
+// does work needs no self-reference — `install --check` hashes the installed
+// file and the running binary and compares the two. This stays for `-X` flags
+// already written into older build scripts.
+var ReleaseHash string
+
+// notTestBinary refuses to install anything that is not this product: a `go
+// test` binary or a `go test -c` cache file. It reads the name and the parent
+// directory rather than trusting a hash, so it also holds for a development
+// build that embeds no hash at all.
+func notTestBinary(src string) error {
+	base := strings.ToLower(filepath.Base(src))
+	switch {
+	case strings.HasSuffix(base, ".test.exe"), strings.HasSuffix(base, ".test"):
+		return fmt.Errorf("cwl: refusing to install the test binary %s", src)
+	case strings.Contains(strings.ToLower(src), string(os.PathSeparator)+"go-build"+string(os.PathSeparator)):
+		return fmt.Errorf("cwl: refusing to install %s: it is a `go test` build, not a release", src)
+	}
+	return nil
+}
+
+// SelfHash is the sha256 of the running executable, or "" when it cannot be
+// read. `install --check` compares it with the installed copy, which is the only
+// identity that needs no build-time self-reference.
+func SelfHash() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	h, err := hashFile(exe)
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 // sameFile reports identical content (a different path, a rebuild, or an

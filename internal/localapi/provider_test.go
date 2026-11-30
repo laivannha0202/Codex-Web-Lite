@@ -421,3 +421,36 @@ func TestWorkspaceComesFromCodexNotTheModel(t *testing.T) {
 		t.Errorf("an absolute owner must win: %q", got)
 	}
 }
+
+// TestRetriedTurnReturnsTheRecordedAnswer: Codex retries a turn whose response it
+// lost. The retry must deliver the answer already recorded for that turn — an
+// empty completion would make Codex ask again forever — and must not queue a
+// second task for the same turn id.
+func TestRetriedTurnReturnsTheRecordedAnswer(t *testing.T) {
+	p := newProvider(t)
+	h := p.Handler()
+	ask := func() *httptest.ResponseRecorder {
+		return do(t, h, http.MethodPost, "/v1/responses", p.Token, map[string]any{
+			"model": SlugWeb, "input": "the same turn twice", "stream": false,
+			"client_metadata": map[string]any{"x-codex-turn-metadata": `{"turn_id":"retry-1"}`},
+		})
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- ask() }()
+	id := waitForTask(t, p)
+	if rec := do(t, h, http.MethodGet, "/control/claim?id="+id, p.ControlToken, nil); rec.Code != http.StatusOK {
+		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
+	}
+	do(t, h, http.MethodPost, "/control/push", p.ControlToken, map[string]any{"id": id, "text": "the one answer"})
+	do(t, h, http.MethodPost, "/control/finish", p.ControlToken, map[string]any{"id": id})
+	if first := <-done; first.Code != http.StatusOK {
+		t.Fatalf("first turn: %d %s", first.Code, first.Body)
+	}
+	again := ask()
+	if again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "the one answer") {
+		t.Fatalf("retried turn = %d %s", again.Code, again.Body)
+	}
+	if n := len(p.Board().Tasks()); n != 1 {
+		t.Fatalf("a retried turn became %d tasks", n)
+	}
+}

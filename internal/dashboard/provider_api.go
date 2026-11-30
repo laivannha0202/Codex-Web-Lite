@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
@@ -22,14 +23,25 @@ func (s *Server) providerState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// providerTaskClaim shows the paste-ready prompt for one turn. The dashboard
+// providerTaskClaim shows the paste-ready prompt for one turn, through the
+// loopback control plane with the control bearer — the same gate `cwl web
+// claim` uses, so the answer path and the model path stay separate
+// credentials.
 //
-// It runs on the control bearer, so the answer path and the model path stay
-// separate credentials.
-// reads it from the loopback control plane with the provider bearer, exactly as
-// `cwl web claim` does, so both paths exercise the same gate.
+// The page posts JSON ({id}); an older build read a query parameter, which is
+// why the operator's Claim button answered "id is required". Both shapes are
+// accepted here, and the body is the one the page sends.
 func (s *Server) providerTaskClaim(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
+	var in struct {
+		ID string `json:"id"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in)
+	}
+	id := in.ID
+	if id == "" {
+		id = r.URL.Query().Get("id")
+	}
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
 		return
@@ -46,7 +58,7 @@ func (s *Server) providerTaskClaim(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errText(err)})
 		return
 	}
-	out, code, err := controlGet(ctx, st.Addr, "/control/claim?id="+id, tok)
+	out, code, err := controlGet(ctx, st.Addr, "/control/claim?id="+url.QueryEscape(id), tok)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": errText(err)})
 		return

@@ -153,6 +153,7 @@ type TurnView struct {
 	Owner     string // Codex session name or id, for the operator
 	Session   string // Codex conversation id, the harness capability's binding
 	Workspace string // absolute directory Codex reported for this turn
+	Key       string // Codex's own turn id: a retried request reuses this task
 	Prompt    string
 }
 
@@ -160,26 +161,59 @@ type TurnView struct {
 type Board struct {
 	mu    sync.Mutex
 	tasks map[string]*webTask
+	// byKey indexes live turns by the id Codex reported for them, so a request
+	// Codex retries (a dropped response, a reconnect) joins the task already
+	// waiting for that turn instead of queueing a second paste of the same text.
+	byKey map[string]string
 	order []string
 }
 
 // NewBoard starts an empty registry.
-func NewBoard() *Board { return &Board{tasks: map[string]*webTask{}} }
+func NewBoard() *Board {
+	return &Board{tasks: map[string]*webTask{}, byKey: map[string]string{}}
+}
 
-// Register records a Codex turn and returns the claimable task id.
-func (b *Board) Register(p Profile, view TurnView) (string, error) {
+// Register records a Codex turn and returns the claimable task id. A turn Codex
+// asks about twice — the response timed out, the stream dropped — returns its
+// existing id while it is still open, so one turn never becomes two pastes and
+// one answer never lands in the other. created is false in that case.
+func (b *Board) Register(p Profile, view TurnView) (id string, created bool, err error) {
 	if strings.TrimSpace(view.Prompt) == "" {
-		return "", errors.New("this turn carries no prompt text to hand over")
+		return "", false, errors.New("this turn carries no prompt text to hand over")
 	}
 	now := time.Now()
-	id := "resp_" + randomID() + randomID()
 	t := &webTask{}
+	id = "resp_" + randomID() + randomID()
 	t.job = Task{
 		ID: id, Owner: view.Owner, Session: view.Session, Workspace: view.Workspace, State: "new",
 		Prompt: view.Prompt, Excerpt: excerpt(view.Prompt),
 		CreatedAt: now, ExpiresAt: now.Add(ClaimTTL),
 	}
 	b.mu.Lock()
+	if view.Key != "" {
+		if old, ok := b.byKey[view.Key]; ok {
+			if prev := b.tasks[old]; prev != nil {
+				prev.mu.Lock()
+				live := !prev.ended
+				// A retry carries the prompt it was registered with. A finished
+				// turn with an answer answers every retry of that same prompt;
+				// one that was cancelled or failed must answer its retry the same
+				// way instead of leaving Codex waiting on a stream nobody feeds.
+				// A different prompt under a reused id is a new turn.
+				replay := prev.job.Prompt == view.Prompt && (prev.job.Answer != "" || prev.job.State == "failed")
+				prev.mu.Unlock()
+				if live || replay {
+					b.mu.Unlock()
+					if p.Log != nil {
+						p.Log(fmt.Sprintf("turn %s is already task %s: Codex retried it, so one paste answers both", view.Key, old))
+					}
+					return old, false, nil
+				}
+			}
+			delete(b.byKey, view.Key)
+		}
+		b.byKey[view.Key] = id
+	}
 	b.tasks[id] = t
 	b.order = append(b.order, id)
 	if len(b.order) > 200 {
@@ -193,12 +227,17 @@ func (b *Board) Register(p Profile, view TurnView) (string, error) {
 				delete(b.tasks, old)
 			}
 		}
+		for key, old := range b.byKey {
+			if !keep[old] {
+				delete(b.byKey, key)
+			}
+		}
 	}
 	b.mu.Unlock()
 	if p.Log != nil {
 		p.Log(fmt.Sprintf("task %s waiting for a ChatGPT Web handoff (owner %q, workspace %q)", id, view.Owner, view.Workspace))
 	}
-	return id, nil
+	return id, true, nil
 }
 
 // Tasks lists tasks, oldest first, without prompt text.

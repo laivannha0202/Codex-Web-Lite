@@ -1,8 +1,11 @@
 # Implementation progress — one install, one command, one policy
 
-Status: the everyday surface is now **one installer and one command**. `cwl.exe`
-with no arguments installs (or repairs) into
-`%LOCALAPPDATA%\Programs\CodexWebLite`, writes the `cwl` profile and model
+Status: the everyday surface is **one installer, one dashboard, one provider**.
+`cwl install` copies the release into `%LOCALAPPDATA%\Programs\CodexWebLite`;
+`cwl.exe` with no arguments opens the dashboard and never installs itself, so a
+stray test binary cannot overwrite a working install; `cwl install --check`
+compares the installed file with the binary it is running. The same install writes
+the `cwl` profile and model
 catalog, creates `cwl`, `codex` and `codex-native` launchers, and prepends its `bin` to
 the user PATH with a `WM_SETTINGCHANGE` broadcast. In any project directory
 `codex` starts native Codex on the cwl provider; `codex-native` stays the
@@ -597,3 +600,45 @@ older turn's capability, which binds nothing once that turn ended. The connector
 still caches `tools/list` per token, so a conversation that reuses a stale token
 must be re-listed; the token is written into each turn's prompt for that reason.
 `cwl web` still works as the labelled manual fallback.
+
+## STABILIZE-1 — one identity, one task per turn, honest containment (2026-11-30)
+
+| Area | Change |
+|---|---|
+| Install identity | `integration.ReleaseHash` was self-referential: `-X` writes the hash into the bytes it hashes, so the embedded value could never equal the final file. Removed; `install --check` now hashes the installed file and the running binary (`integration.SelfHash`) and compares them, which needs no build-time self-reference. `notTestBinary` keeps the name/`go-build` refusal. |
+| Test isolation | `internal/cli/isolate_test.go` points `CWL_HOME`, `CWL_INSTALL_DIR`, `CODEX_HOME`, `USERPROFILE`, `HOME` at a temp dir for every CLI test; before this, `TestHelpVersionAndUsage` wrote a temp catalog path into the operator's real `~/.codex/cwl.config.toml`, which then failed every real `codex` launch. |
+| Bare `cwl` | opens the dashboard; only `cwl install` installs. Removed the self-installing path that let `go test` overwrite `cwl.exe`. |
+| Task identity | `TurnView.Key` from Codex's `x-codex-turn-metadata` (`turn_id`/`call_id`/`request_id`/`response_id`); `Board.Register` returns `(id, created, err)` and reuses a live turn, and replays a finished turn that has an answer or failed. A retried request no longer queues a second paste and no longer loops on an empty reply. |
+| Lifecycle | `sink.drive`: `done` with no undelivered text falls back to `task.Answer`; `delivered` re-emits the recorded answer instead of nothing. |
+| Claim | `dashboard.providerTaskClaim` decodes the JSON `{id}` body the dashboard actually POSTs (query fallback), instead of reading a query parameter it never got. |
+| Tunnel | `Settings.Tunnel` feeds `StatusReport.Tunnel`/`TunnelWhy` (`tunnel`, `tunnel_detail`); `Manager.Status` probes a provider owned by another process (`/healthz`, `/status`, 2 s) instead of reporting zeros. |
+| Containment | `proc.Sandbox` measures two halves: `Detect()` (write confinement) and `ReadIsolated()` (a hermetic read probe). `ReadIsolated` is false here, so `deny_read` is no longer emitted and `mcpserver`/`workspace` report reads as unconfined. |
+| Prompt | `renderPrompt(in, harness)` describes one protocol: the MCP connector in harness mode, a labelled "no tool connector" fallback otherwise. |
+
+### Gates (after the last edit)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `gofmt -l ./cmd ./internal`, `go mod tidy -diff`, `go mod verify`, `go vet ./...` | clean |
+| 2 | `go test -count=1 ./...` | PASS (all packages) |
+| 3 | `CGO_ENABLED=1 go test -race -count=1 ./internal/{app,harness,proc,dashboard,mcpserver,integration,localapi}` | PASS |
+| 4 | `TestTextHandoffRoundTrip`, `TestRetriedTurnReturnsTheRecordedAnswer`, `TestRegister*`, `TestDeliveredAnswerSurvivesAReplay` | PASS — a retried turn returns the recorded answer and stays one task |
+| 5 | `FuzzPatchPaths` 15 s (2.54 M execs), `FuzzReadFileWindow` | PASS, no crasher |
+| 6 | `CGO_ENABLED=0` cross-builds `linux/amd64`, `darwin/arm64` | PASS |
+| 7 | `cwl mcp-probe --invoke workspace_status` | PASS — 19 tools, 14 read-only, `exec: false` |
+| 8 | `cwl install --check` after repairing the installed exe | PASS 7/7 (exe sha256 matches the running binary) |
+| 9 | Provider smoke, isolated `CWL_HOME=D:\tmp\cwlx`/`CODEX_HOME=D:\tmp\codexx`: real `codex-cli 0.172.0` turn → harness capability → native `read_file` → answer pushed+finished → `codex exec` printed `github.com/laivannha0202/codex-web-lite`, `exit=0` | PASS |
+| 10 | `TestSandboxConfinesACommand` (3.1 s), `TestSandboxBuildsAndTests` (12.0 s) under `unelevated` | PASS — write inside allowed, outside denied (`Access is denied.`), network denied |
+
+### Residual
+
+- Read isolation: **BLOCKED**. `unelevated` accepts `deny_read` and does not
+  enforce it (measured: a contained command read `%USERPROFILE%\.codex\auth.json`
+  and this install's state). `elevated` cannot be reached from `codex sandbox`
+  0.172 on this host: every `[permissions.*]` shape that `config.toml` accepts
+  yields `windows sandbox failed: elevated Windows sandbox requires effective
+  ':root' read access`, `--sandbox-state-json` rejects `--cd`, and `-P <builtin>`
+  is always "undefined profile". cwl therefore reports reads as unconfined rather
+  than claiming containment it cannot measure.
+- Dashboard Claim is covered by the handler test; the browser path (cookie +
+  CSRF) was not exercised live in this slice.

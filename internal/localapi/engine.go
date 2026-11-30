@@ -123,25 +123,30 @@ type Settings struct {
 	Write   bool
 	Exec    bool
 	Harness bool
+	// Tunnel is the live tunnel client's state in the process that supervises
+	// it, or "" when there is none. It is read per request like the rest.
+	Tunnel func() (state, detail string)
 }
 
 // StatusReport is the live state of one running provider: what every client
 // must show, so the CLI and the dashboard cannot disagree.
 type StatusReport struct {
-	OK        bool              `json:"ok"`
-	Version   string            `json:"version"`
-	Addr      string            `json:"addr"`
-	StartedAt time.Time         `json:"started_at"`
-	UptimeS   int64             `json:"uptime_s"`
-	Harness   bool              `json:"harness"`
-	Policy    string            `json:"policy"`
-	Roots     []string          `json:"roots"`
-	Write     bool              `json:"write"`
-	Exec      bool              `json:"exec"`
+	OK        bool      `json:"ok"`
+	Version   string    `json:"version"`
+	Addr      string    `json:"addr"`
+	StartedAt time.Time `json:"started_at"`
+	UptimeS   int64     `json:"uptime_s"`
+	Harness   bool      `json:"harness"`
+	Policy    string    `json:"policy"`
+	Roots     []string  `json:"roots"`
+	Write     bool      `json:"write"`
+	Exec      bool      `json:"exec"`
+	// Tunnel is the supervised tunnel client's live state, "" when none runs.
+	Tunnel    string            `json:"tunnel,omitempty"`
+	TunnelWhy string            `json:"tunnel_detail,omitempty"`
 	Tasks     []Task            `json:"tasks"`
 	Sessions  map[string]string `json:"sessions"`
-	// Inference is never automatic here; the field says so in one place.
-	Inference string `json:"inference"`
+	Inference string            `json:"inference"`
 }
 
 // Dirs returns the session table, creating it on first use.
@@ -262,10 +267,15 @@ func (p *Provider) status(w http.ResponseWriter, r *http.Request) {
 	if p.Settings != nil {
 		s = p.Settings()
 	}
+	tunnel, why := "", ""
+	if s.Tunnel != nil {
+		tunnel, why = s.Tunnel()
+	}
 	writeJSON(w, http.StatusOK, StatusReport{
 		OK: true, Version: Version, Addr: r.Host, StartedAt: p.CreatedAt,
 		UptimeS: int64(time.Since(p.CreatedAt).Seconds()),
 		Harness: p.Harness != nil, Policy: s.Policy, Roots: s.Roots, Write: s.Write, Exec: s.Exec,
+		Tunnel: tunnel, TunnelWhy: why,
 		Tasks: p.Board().Tasks(), Sessions: p.Dirs().All(), Inference: "none",
 	})
 }
@@ -321,7 +331,11 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error()+"; run `cwl codex install` then restart Codex")
 		return
 	}
-	view, err := turnView(in)
+	// One protocol per turn. With the harness there is a real MCP surface for
+	// the conversation, so the legacy text `tool_call` line is not advertised at
+	// all: a prompt that describes two protocols makes the Web model alternate
+	// between them and the Codex side sees calls it cannot dispatch.
+	view, err := turnViewWith(in, p.Harness != nil)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -335,12 +349,14 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	p.Dirs().Set(view.Session, view.Workspace)
-	id, err := p.Board().Register(Profile{Log: p.Log, Tools: in.Tools}, view)
+	id, created, err := p.Board().Register(Profile{Log: p.Log, Tools: in.Tools}, view)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
+	if created {
+		p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
+	}
 
 	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, turn: p.Turns, toolsURL: p.toolsEndpoint()}
 	// The harness path (native tools for the Web conversation) or a turn that
@@ -659,13 +675,25 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 				}
 			}
 			if len(s.items) == 0 {
-				return fmt.Errorf("the ChatGPT Web turn ended without an answer, so nothing was sent to Codex%s", notesSuffix(s.notes))
+				if task.Answer == "" {
+					return fmt.Errorf("the ChatGPT Web turn ended without an answer, so nothing was sent to Codex%s", notesSuffix(s.notes))
+				}
+				s.textOut(task.Answer)
 			}
 			s.complete("completed")
 			b.Delivered(id)
 			return nil
 		}
 		if task.State == "delivered" {
+			// This request is a retry of a turn Codex already saw finish. The
+			// undelivered-text cursor is per task, so a second request for it finds
+			// nothing to drain: answering nothing would look like an empty model
+			// reply and Codex would retry forever. The recorded answer is the
+			// answer to every request for this turn.
+			if len(s.items) == 0 && strings.TrimSpace(task.Answer) != "" {
+				s.textOut(task.Answer)
+			}
+			s.complete("completed")
 			return nil
 		}
 		select {
@@ -676,14 +704,19 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 	}
 }
 
-// turnView builds what a conversation receives.
-func turnView(in request) (TurnView, error) {
-	full, err := renderPrompt(in)
+// turnViewWith builds what a conversation receives. harness selects which tool
+// protocol the prompt describes: the real MCP surface, or the labelled text
+// fallback for a session that has none.
+func turnViewWith(in request, harness bool) (TurnView, error) {
+	full, err := renderPrompt(in, harness)
 	if err != nil {
 		return TurnView{}, err
 	}
 	owner := ownerOf(in.Metadata)
-	return TurnView{Owner: owner, Session: sessionOf(in), Workspace: workspaceOf(owner, in), Prompt: full}, nil
+	return TurnView{
+		Owner: owner, Session: sessionOf(in), Workspace: workspaceOf(owner, in),
+		Key: turnKey(in), Prompt: full,
+	}, nil
 }
 
 // sessionOf is the Codex conversation id, the identity a harness capability is
@@ -713,6 +746,20 @@ func turnMeta(cm map[string]any) map[string]any {
 		return nil
 	}
 	return m
+}
+
+// turnKey is the id Codex reports for this turn, used only to recognise a
+// retried request. It is never an authorization: the task is still reachable by
+// its own unguessable id.
+func turnKey(in request) string {
+	if tm := turnMeta(in.ClientMetadata); tm != nil {
+		for _, k := range []string{"turn_id", "call_id", "request_id", "response_id"} {
+			if v, _ := tm[k].(string); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // workspaceOf resolves the absolute directory this turn belongs to: Codex's own
@@ -797,13 +844,24 @@ func ownerOf(m map[string]string) string {
 // renderPrompt turns the Responses input into the text a person pastes into
 // ChatGPT. It keeps instructions, the transcript and tool results; images are
 // named and their bytes are never copied.
-func renderPrompt(in request) (string, error) {
+//
+// harness says whether this session has a native MCP surface. Exactly one tool
+// protocol is described: the connector's tools, or — when there is none — the
+// text `tool_call` line as a labelled fallback.
+func renderPrompt(in request, harness bool) (string, error) {
 	var b strings.Builder
 	b.WriteString("You are my coding partner, continuing a Codex task in my own workspace.\n")
-	b.WriteString("Tool results below came from my machine. Ask for one tool call per reply by writing a line\n")
-	b.WriteString("like `tool_call <name> {\"argument\": ...}`; I run it and send the result back.\n")
-	b.WriteString("Text in a reply that also carries a tool call is not passed on, so finish with prose only.\n")
-	b.WriteString("Never claim you ran something you did not see in a tool result.\n\n")
+	if harness {
+		b.WriteString("The tool calls you make through your connected `cwl` MCP connector run on my machine;\n")
+		b.WriteString("their results come back in the next message. Never claim you ran something you did\n")
+		b.WriteString("not see in a tool result. Finish with prose only: the prose is the answer.\n\n")
+	} else {
+		b.WriteString("This session has no tool connector, so every action goes through my terminal.\n")
+		b.WriteString("Ask for one command per reply by writing a line like\n")
+		b.WriteString("`tool_call <name> {\"argument\": ...}`; I run it and send the result back.\n")
+		b.WriteString("Text in a reply that also carries a tool call is not passed on, so finish with prose only.\n")
+		b.WriteString("Never claim you ran something you did not see in a tool result.\n\n")
+	}
 	if strings.TrimSpace(in.Instructions) != "" {
 		b.WriteString("## Codex harness instructions\n")
 		b.WriteString(strings.TrimSpace(in.Instructions))

@@ -8,13 +8,19 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/laivannha0202/codex-web-lite/internal/app"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
+	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
 // runInstall performs the install (default), --repair, or reports with --check.
@@ -91,64 +97,108 @@ func runInstall(ctx context.Context, env Env, args []string) int {
 	return 0
 }
 
-// installStatus reports what is on disk without changing it.
+// installStatus reports what is on disk without changing it: no install, no
+// migration, no credential, no write. It also answers the two questions the
+// operator's incident turned on — is the installed cwl.exe this release, and
+// does the profile point at this install — because a stale binary and a foreign
+// catalog both produce "it works" followed by "nothing happens".
 func installStatus(ctx context.Context, env Env) int {
 	bad := 0
-	self := integration.InstallDir()
+	fail := func(row, msg string, args ...any) {
+		fmt.Fprintf(env.Stdout, "FAIL  %-10s %s\n", row, fmt.Sprintf(msg, args...))
+		bad++
+	}
+	pass := func(row, msg string, args ...any) {
+		fmt.Fprintf(env.Stdout, "PASS  %-10s %s\n", row, fmt.Sprintf(msg, args...))
+	}
 	exe := integration.InstalledExe()
 	if fi, err := os.Stat(exe); err != nil || fi.IsDir() {
-		fmt.Fprintf(env.Stdout, "FAIL  cwl.exe       %s (chưa cài)\n", exe)
-		bad++
+		fail("cwl.exe", "%s (chưa cài)", exe)
+	} else if got, err := fileSHA256(exe); err != nil {
+		fail("cwl.exe", "%s: %s", exe, oneLine(err))
+	} else if self := integration.SelfHash(); self != "" && !strings.EqualFold(got, self) {
+		fail("cwl.exe", "%s KHÁC binary đang chạy (sha256 %s, cần %s): chạy `cwl install` để cập nhật", exe, got[:12], self[:12])
 	} else {
-		fmt.Fprintf(env.Stdout, "PASS  cwl.exe       %s\n", exe)
+		pass("cwl.exe", "%s (sha256 %s)", exe, got[:12])
 	}
 	bin := integration.InstallBin()
 	haveCodex := false
 	for _, name := range []string{"cwl.cmd", "codex.cmd", "codex-native.cmd"} {
-		p := bin + string(os.PathSeparator) + name
+		p := filepath.Join(bin, name)
 		if _, err := os.Stat(p); err != nil {
-			fmt.Fprintf(env.Stdout, "FAIL  launcher      %s\n", p)
-			bad++
+			fail("launcher", "%s", p)
 			continue
 		}
-		fmt.Fprintf(env.Stdout, "PASS  launcher      %s\n", p)
+		pass("launcher", "%s", p)
 		if name == "codex.cmd" {
 			haveCodex = true
 		}
 	}
 	if haveCodex && !integration.OnUserPATH(bin) {
-		fmt.Fprintf(env.Stdout, "FAIL  PATH          %s chưa có trong PATH người dùng\n", bin)
-		bad++
+		fail("PATH", "%s chưa có trong PATH người dùng", bin)
 	} else if haveCodex {
-		fmt.Fprintf(env.Stdout, "PASS  PATH          %s\n", bin)
+		pass("PATH", "%s", bin)
 	}
 	info := integration.Discover(integration.Home())
 	switch {
 	case info.Bin == "":
-		fmt.Fprintf(env.Stdout, "FAIL  codex gốc     %s\n", info.Err)
-		bad++
+		fail("codex gốc", "%s", info.Err)
 	case !info.Installed:
-		fmt.Fprintf(env.Stdout, "FAIL  profile       %s (chưa cài)\n", info.Profile)
-		bad++
+		fail("profile", "%s (chưa cài)", info.Profile)
 	default:
-		fmt.Fprintf(env.Stdout, "PASS  profile       %s\n", info.Profile)
+		pass("profile", "%s", info.Profile)
 	}
-	mgr, err := app.New(app.Options{Version: Version})
-	if err == nil {
+	paths, perr := config.Resolve()
+	if perr != nil {
+		fail("cấu hình", "%s", oneLine(perr))
+	}
+	// The profile must name this release's catalog: a profile written by an
+	// older install calls a model row this build no longer serves.
+	if info.Installed && perr == nil {
+		if want := localapi.CatalogPath(paths); !integration.ProfileNames(info.Profile, want) {
+			fail("model", "%s không trỏ tới %s", info.Profile, want)
+		}
+	}
+	mgr, err := app.New(app.Options{Version: Version, NoSeed: true})
+	if err != nil {
+		fail("cấu hình", "%s", oneLine(err))
+	} else {
 		defer mgr.Close()
-		if d, derr := mgr.DiagnoseCodex(ctx); derr == nil && d.CatalogErr == "" {
-			fmt.Fprintf(env.Stdout, "PASS  model         %s\n", joinOr(d.Slugs, "-"))
-		} else if derr != nil {
-			fmt.Fprintf(env.Stdout, "FAIL  model         %s\n", oneLine(derr))
-			bad++
+		if st, serr := mgr.Settings(); serr != nil {
+			fail("cấu hình", "%s", oneLine(serr))
+		} else if st.Active != "" {
+			if _, ok := st.Connection(st.Active); !ok {
+				fail("cấu hình", "kết nối mặc định %q không còn trong cấu hình", st.Active)
+			}
+		}
+		if d, derr := mgr.DiagnoseCodex(ctx); derr != nil {
+			fail("model", "%s", oneLine(derr))
+		} else if d.CatalogErr != "" {
+			fail("model", "catalog: %s", d.CatalogErr)
+		} else {
+			pass("model", "%s", joinOr(d.Slugs, "-"))
 		}
 	}
 	if bad > 0 {
 		fmt.Fprintf(env.Stdout, "\n%d mục cần sửa: chạy `cwl install`\n", bad)
 		return 1
 	}
-	fmt.Fprintf(env.Stdout, "\nCài đặt OK — %s\n", self)
+	fmt.Fprintf(env.Stdout, "\nCài đặt OK — %s\n", integration.InstallDir())
 	return 0
+}
+
+// fileSHA256 is the identity `install --check` compares with the release hash.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // runUninstall reverses `cwl install`: both launchers, the PATH entry, the

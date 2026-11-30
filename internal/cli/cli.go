@@ -59,9 +59,13 @@ trình duyệt. Mọi thao tác ghi/chạy lệnh theo đúng một chính sách
 `
 
 // Run dispatches one command and returns the process exit status.
+//
+// Bare `cwl` is the everyday entry — the dashboard that owns the provider and
+// every tunnel — so it never writes the install. Only `cwl install` does, and
+// that is the one place a test can reach, through its own arguments.
 func Run(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 {
-		return runInstall(ctx, env, []string{"--quiet"})
+		return runUI(ctx, env, nil)
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -126,9 +130,8 @@ func sandbox(root string) *proc.Sandbox {
 	}
 	return &proc.Sandbox{
 		Codex: bin, Workdir: root,
-		Roots:    []string{filepath.Join(root, ".cwl-cache")},
-		DenyRead: []string{integration.StateDir()},
-		Shell:    workspace.ShellCommand,
+		Roots: []string{filepath.Join(root, ".cwl-cache")},
+		Shell: workspace.ShellCommand,
 	}
 }
 

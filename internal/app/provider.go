@@ -30,6 +30,9 @@ type providerRun struct {
 	// operator has one saved.
 	tunnel       string
 	tunnelDetail string
+	// tunnelState reads those two under the manager lock, for the provider's own
+	// status report.
+	tunnelState func() (state, detail string)
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -286,6 +289,13 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		return err
 	}
 	r := &providerRun{cancel: cancel, done: make(chan struct{}), addr: addr, token: tok}
+	// The tunnel is supervised by this run; the provider reports its state so a
+	// dashboard in another process shows the real tunnel and not "unused".
+	r.tunnelState = func() (string, string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return r.tunnel, r.tunnelDetail
+	}
 	// The turn bridge is the provider object the broker calls back into: one
 	// string out (the turn), one string back (the answer).
 	src := &turnSource{}
@@ -316,7 +326,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 			Timeout: time.Duration(st.TimeoutS) * time.Second,
 			Policy:  st.Policy, Roots: m.harnessRoots(),
 			Write: st.AllowWrite(), Exec: st.AllowExec(),
-			Harness: st.Harness,
+			Harness: st.Harness, Tunnel: r.tunnelState,
 		}
 	}
 	if r.harness != nil {

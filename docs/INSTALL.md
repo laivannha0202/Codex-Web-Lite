@@ -15,8 +15,12 @@
 
 ```bash
 go mod verify && go vet ./... && go test ./...
-go build -trimpath -o bin/cwl ./cmd/cwl      # Windows: -o bin/cwl.exe
+go build -trimpath -ldflags "-s -w" -o bin/cwl ./cmd/cwl   # Windows: -o bin/cwl.exe
 ```
+
+On Windows, `scripts\release.cmd` runs that same build and prints the sha256;
+`cwl install --check` compares the installed copy against the running binary,
+so a stale install shows as `FAIL cwl.exe ... KHÁC binary đang chạy`.
 
 Only module: `github.com/modelcontextprotocol/go-sdk`.
 

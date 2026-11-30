@@ -72,6 +72,13 @@ func (w *Workspace) Contained() bool {
 	return w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect()
 }
 
+// ReadIsolated reports whether that containment also refuses reads outside the
+// workspace. Consent and the instructions both say which boundary exists rather
+// than assuming the stronger one.
+func (w *Workspace) ReadIsolated() bool {
+	return w.Policy.Sandbox != nil && w.Policy.Sandbox.ReadIsolated()
+}
+
 // Workspace owns one root directory, its handle and the policy that gates it.
 type Workspace struct {
 	Root    string // canonical path, for display only

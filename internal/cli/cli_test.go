@@ -11,11 +11,19 @@ import (
 
 func run(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
+	// Every dispatch test runs against throwaway state: CWL_HOME, the install
+	// directory and CODEX_HOME all point inside one temp dir, and the user PATH
+	// writes are swapped out. Nothing here may touch the operator's install,
+	// credentials, launchers or PATH.
+	isolate(t)
 	var out, errb bytes.Buffer
 	code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb}, args)
 	return out.String(), errb.String(), code
 }
 
+// TestHelpVersionAndUsage checks the dispatch. Bare cwl is the everyday entry —
+// the dashboard — so it is run with a cancelled context: nothing is served and
+// no port is bound, but the dispatch itself is proven.
 func TestHelpVersionAndUsage(t *testing.T) {
 	out, _, code := run(t, "version")
 	if code != 0 || strings.TrimSpace(out) != Version {
@@ -29,15 +37,12 @@ func TestHelpVersionAndUsage(t *testing.T) {
 	if code != 2 || !strings.Contains(errb, "unknown command") {
 		t.Fatalf("unknown command: %q %d", errb, code)
 	}
-	// Bare cwl is the everyday entry: it starts the dashboard instead of
-	// printing usage. A cancelled context means nothing is served, so this
-	// checks the dispatch without binding a port.
-	t.Setenv("CWL_HOME", t.TempDir())
+	isolate(t)
 	ctx, stop := context.WithCancel(context.Background())
 	stop()
 	code = Run(ctx, Env{Stdout: os.Stdout, Stderr: os.Stderr}, nil)
 	if code != 0 {
-		t.Fatalf("bare cwl exit = %d (%q), want 0", code, errb)
+		t.Fatalf("bare cwl exit = %d, want 0", code)
 	}
 }
 
