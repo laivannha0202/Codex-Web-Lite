@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,5 +198,102 @@ func TestNativeLauncherNeverReentersTheShim(t *testing.T) {
 	}
 	if strings.Contains(s, "codex launch") {
 		t.Error("codex-native would call cwl; it must run the original binary")
+	}
+}
+
+// TestGlobalInstallHasACWLCommand is the defect this covers: PATH holds only
+// the bin directory, cwl.exe lives in the install root, so `cwl` needs its own
+// launcher or the command does not exist for anyone but this explorer.
+func TestGlobalInstallHasACWLCommand(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "codex-home")
+	dir := filepath.Join(root, "install")
+	for _, d := range []string{home, dir, filepath.Join(dir, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := filepath.Join(root, "catalog.json")
+	if err := os.WriteFile(catalog, []byte(`{"models":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvInstallDir, dir)
+	exe := filepath.Join(dir, "cwl.exe")
+	if err := os.WriteFile(exe, []byte("MZ"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	installPATH = func(string) (bool, error) { asked++; return true, nil }
+	uninstallPATH = func(string) error { return nil }
+	t.Cleanup(func() { installPATH, uninstallPATH = ensureUserPATH, removeUserPATH })
+
+	g, err := InstallGlobal(home, "http://127.0.0.1:8766/v1", catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 {
+		t.Fatalf("PATH install asked %d times, want 1", asked)
+	}
+	body, err := os.ReadFile(g.CWL)
+	if err != nil {
+		t.Fatalf("cwl launcher missing: %v", err)
+	}
+	if want := `"` + exe + `" %*`; !strings.Contains(string(body), want) || !strings.Contains(string(body), launcherMark) {
+		t.Fatalf("cwl launcher does not forward arguments to the installed exe:\n%s", body)
+	}
+	if !strings.Contains(string(body), "cwl.cmd") && !strings.HasSuffix(g.CWL, "cwl.cmd") {
+		t.Fatalf("launcher is not cwl.cmd: %s", g.CWL)
+	}
+	if !Status().CWL {
+		t.Fatal("status does not report the cwl launcher it just wrote")
+	}
+
+	// Repair: a broken launcher is rewritten, and the operator's own files are
+	// not what a repair touches.
+	if err := os.WriteFile(g.CWL, []byte("rem broken\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallGlobal(home, "http://127.0.0.1:8766/v1", catalog); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(g.CWL); err != nil || !strings.Contains(string(b), `"`+exe+`" %*`) {
+		t.Fatalf("repair left the cwl launcher broken: %q %v", b, err)
+	}
+
+	if _, err := UninstallGlobal(home); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if _, err := os.Stat(filepath.Join(binDir, "cwl.cmd")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("uninstall left cwl.cmd behind")
+	}
+	if Status().CWL {
+		t.Fatal("status still claims a cwl launcher after uninstall")
+	}
+}
+
+// TestUninstallKeepsAForeignCWLCmd: removal only deletes a script carrying the
+// mark, so an operator's own cwl.cmd is never destroyed.
+func TestUninstallKeepsAForeignCWLCmd(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "codex-home")
+	dir := filepath.Join(root, "install")
+	for _, d := range []string{home, filepath.Join(dir, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(EnvInstallDir, dir)
+	uninstallPATH = func(string) error { return nil }
+	t.Cleanup(func() { uninstallPATH = removeUserPATH })
+	mine := filepath.Join(dir, "bin", "cwl.cmd")
+	if err := os.WriteFile(mine, []byte("@echo off\r\nrem the operator's own\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallGlobal(home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatalf("uninstall deleted a cwl.cmd it did not write: %v", err)
 	}
 }

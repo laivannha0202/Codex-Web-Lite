@@ -44,7 +44,7 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Full Harness: capability là cổng duy nhất, tool lạ bị từ chối, mutation lặp lại bị từ chối, ghi cần duyệt | PASS (test thuần Go) |
 | Full Harness chạy tool trong provider (không đẩy `function_call` về Codex) | PASS — `cwl_` prefix, kết quả quay lại task, nhiều vòng trong một lượt |
 | Tự động gửi prompt vào chatgpt.com + đọc câu trả lời | **AUTOMATIC_WEB_BACKEND_BLOCKED** — không DOM automation, không cookie |
-| Cài một lần: nhấp đúp `cwl.exe` / `cwl install`; `codex` + `codex-native` trên PATH | PASS — chép vào `%LOCALAPPDATA%\Programs\CodexWebLite`, PATH HKCU có broadcast, gỡ trả `config.toml` byte-identical |
+| Cài một lần: nhấp đúp `cwl.exe` / `cwl install`; `cwl`, `codex` + `codex-native` trên PATH | PASS — chép vào `%LOCALAPPDATA%\Programs\CodexWebLite`, PATH HKCU có broadcast, gỡ trả `config.toml` byte-identical |
 | `codex --version` và `codex exec` qua shim, không đệ quy | PASS — `Discover` bỏ qua shim của chính cwl; Codex gốc `codex-cli 0.172.0` |
 | Lượt Codex thật trên máy này, Full Harness, tool do provider chạy | PASS — `codex exec` → task → `cwl web push` tool_call → `done.txt` ghi 11 byte → trả lời → `exit=0` |
 | Hai bearer tách biệt: model bearer ↔ `/v1/*`, control bearer ↔ `/control/*`, `/prompt/`, `/harness/*` | PASS — chéo nhau đều 401, `?token=` bị bỏ |
@@ -84,6 +84,7 @@ Sau khi cài, **lệnh duy nhất bạn cần** là `codex`, chạy trong thư m
 |---|---|
 | `codex` / `codex exec ...` | Codex native trên provider `cwl` — ChatGPT Web là nguồn suy luận |
 | `codex-native` | đúng binary Codex gốc, không qua cwl (đường lùi) |
+| `cwl` | chính chương trình này sau khi cài (`bin\cwl.cmd` → `cwl.exe` trong thư mục cài) |
 | `cwl web tasks` | task đang chờ câu trả lời của bạn |
 | `task_context` (tool, tự động) | trả lại đúng lượt Codex + mọi kết quả tool cho hội thoại |
 | `task_deliver` (tool, tự động) | đưa câu trả lời cuối về đúng task Codex và kết thúc lượt |

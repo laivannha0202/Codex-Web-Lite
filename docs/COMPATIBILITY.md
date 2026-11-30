@@ -109,7 +109,7 @@ unproven and is reported as `starting`, never as `ready`.
 | Automatic turn completion | `TestTaskDeliverCompletesTheCodexTurn`: `task_deliver` ends a live `/v1/responses` with exactly the delivered text; live smoke with Codex 0.172.0 + a simulated conversation wrote `auto.txt` and printed the answer, `exit=0`, no `cwl web push`/`finish` | PASS (submission still manual) |
 | Live Codex turn through the handoff | `codex-cli 0.172.0`: `cwl codex launch exec` in `D:\Code\cwl-e2e` → task → `cwl web claim/push/finish` → `done.txt` written through the harness → `exit=0` | PASS (this host) |
 | Dashboard three pages | Overview/settings/logs in Chromium: cards, policy radio, trusted root, launcher state, task table, logs; no console error | PASS (offline state) |
-| One install, one command | `cwl install` → `where codex`/`codex-native`, `codex --version`, `codex-native --version` all resolve after a fresh PATH | PASS (this host) |
+| One install, one command | `cwl install` → `where cwl`, `where codex`, `where codex-native` resolve in a fresh PowerShell 5.1 and a fresh `cmd.exe`; `cwl version`/`cwl help` exit `0`, an unknown subcommand exits `2`, `codex-native --version` prints `codex-cli 0.172.0`, `cwl install --check` reports all six checks PASS | PASS (this host) |
 | Start at login, tray icon | no scheduled task created by cwl, no tray process | NOT SUPPORTED |
 
 ## C. Deliberately absent

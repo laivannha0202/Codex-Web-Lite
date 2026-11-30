@@ -32,7 +32,7 @@ const usage = `cwl — Codex Web Lite, ChatGPT Web làm nguồn suy luận cho C
 
 cài đặt một lần
   cwl install     cài/ sửa: chép cwl.exe vào thư mục chuẩn, profile Codex,
-                  model catalog, lệnh "codex" + "codex-native", PATH người dùng
+                  model catalog, lệnh "cwl", "codex" + "codex-native", PATH người dùng
   cwl install --check   kiểm tra lại cài đặt, không thay đổi gì
   cwl uninstall   gỡ lệnh, profile và PATH; [--all] xoá luôn cwl.exe
   cwl setup       mở dashboard ở trang thiết lập lần đầu

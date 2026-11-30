@@ -34,7 +34,7 @@ No network, no account, no credential.
 Double-click `cwl.exe`, or run `cwl install`. It copies the executable to
 `%LOCALAPPDATA%\Programs\CodexWebLite` (`CWL_INSTALL_DIR` overrides), writes the
 `cwl` profile and the model catalog into `CODEX_HOME` (default `~/.codex`),
-creates `bin\codex.cmd` and `bin\codex-native.cmd`, records the native Codex
+creates `bin\cwl.cmd`, `bin\codex.cmd` and `bin\codex-native.cmd`, records the native Codex
 path, and prepends that `bin` to the per-user PATH with a `WM_SETTINGCHANGE`
 broadcast so a newly opened terminal sees it.
 
@@ -46,9 +46,11 @@ cwl setup             :: dashboard on the first-run wizard
 
 Exit codes: `0` installed, `1` failed step (the line names it), `2` usage.
 
-`codex` is a shim that runs `cwl codex launch %*`. It keeps the native Codex,
-the current directory, the environment and the exit code; `codex-native` runs
-the recorded original binary. `cwl` never copies or renames Codex.
+`cwl` is a shim for the installed `cwl.exe` (the executable lives in the install
+root while PATH holds only `bin`, so the command needs its own launcher).
+`codex` is a shim that runs `cwl codex launch %*`. Both keep the current
+directory, the environment and the exit code; `codex-native` runs the recorded
+original binary. `cwl` never copies or renames Codex.
 
 ## Everyday flow
 

@@ -219,6 +219,7 @@ type State struct {
 	Bin       string `json:"bin"`
 	Exe       string `json:"exe"`
 	Installed bool   `json:"installed"`
+	CWL       bool   `json:"cwl_launcher"`
 	Native    bool   `json:"native_launcher"`
 	PATH      bool   `json:"path"`
 }
@@ -230,10 +231,12 @@ func Status() State {
 		st.Installed = fi.Size() > 0
 	}
 	if st.Bin != "" {
+		_, e0 := os.Stat(filepath.Join(st.Bin, cwlLauncherName))
 		_, e1 := os.Stat(filepath.Join(st.Bin, launcherName))
 		_, e2 := os.Stat(filepath.Join(st.Bin, nativeLauncherName))
+		st.CWL = e0 == nil
 		st.Native = e2 == nil
-		st.PATH = OnUserPATH(st.Bin) && e1 == nil && st.Installed
+		st.PATH = OnUserPATH(st.Bin) && e0 == nil && e1 == nil && st.Installed
 	}
 	return st
 }

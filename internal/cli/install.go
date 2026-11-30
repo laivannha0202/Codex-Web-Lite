@@ -69,7 +69,8 @@ func runInstall(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "cwl install: launcher: %s\n", oneLine(err))
 		return 1
 	}
-	fmt.Fprintf(out, "  lệnh      %s\n", g.Launcher)
+	fmt.Fprintf(out, "  lệnh      %s\n", g.CWL)
+	fmt.Fprintf(out, "            %s\n", g.Launcher)
 	fmt.Fprintf(out, "  native    %s\n", g.Native)
 	fmt.Fprintf(out, "  PATH      %s\n", onOff(g.PATH))
 
@@ -103,7 +104,7 @@ func installStatus(ctx context.Context, env Env) int {
 	}
 	bin := integration.InstallBin()
 	haveCodex := false
-	for _, name := range []string{"codex.cmd", "codex-native.cmd"} {
+	for _, name := range []string{"cwl.cmd", "codex.cmd", "codex-native.cmd"} {
 		p := bin + string(os.PathSeparator) + name
 		if _, err := os.Stat(p); err != nil {
 			fmt.Fprintf(env.Stdout, "FAIL  launcher      %s\n", p)
@@ -170,6 +171,7 @@ func runUninstall(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "cwl uninstall: %s\n", oneLine(err))
 		return 1
 	} else {
+		fmt.Fprintf(env.Stdout, "removed  %s\n", g.CWL)
 		fmt.Fprintf(env.Stdout, "removed  %s\n", g.Launcher)
 		fmt.Fprintf(env.Stdout, "removed  %s\n", g.Native)
 	}
