@@ -124,6 +124,38 @@ func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) str
 		"Nothing here runs model inference: reasoning happens in this conversation."
 }
 
+// serverConfig is what one tool server is bound to: its workspace, and — for a
+// provider turn — the capability that names the turn it answers. The capability
+// is the only source of turn identity, so no tool argument can reach another
+// task.
+type serverConfig struct {
+	w          *workspace.Workspace
+	src        CapabilitySource
+	capability string // empty outside a provider turn
+}
+
+// NewServer builds one tool server from a config, for the caller that resolves
+// its workspace per request (the provider endpoint).
+func NewServer(c serverConfig) *mcp.Server {
+	// A turn's workspace carries the operator's policy already: no approver means
+	// "the root and these flags were the consent", which is exactly what the
+	// provider saves. The shared server keeps the old default (no standing trust).
+	trust := Trust{Trusted: c.capability != "" && c.w.Policy.Approve == nil && (c.w.Policy.Write || c.w.Policy.Exec)}
+	var bridge TaskBridge
+	if c.capability != "" && c.src != nil {
+		bridge = capabilityBridge{src: c.src, capability: c.capability}
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: Version}, &mcp.ServerOptions{
+		Instructions: instructionsPolicy(c.w, false, trust.Trusted) + bridgeNote(bridge),
+	})
+	b := &bindings{w: c.w, started: time.Now(), version: Version, trust: trust, bridge: bridge}
+	registerReadTools(s, b)
+	registerWriteTools(s, b)
+	registerMeta(s, b)
+	registerBridgeTools(s, b)
+	return s
+}
+
 // bindings carry per-process state into the handlers.
 type bindings struct {
 	w         *workspace.Workspace

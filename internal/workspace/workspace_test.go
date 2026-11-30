@@ -196,14 +196,15 @@ func TestRunBoundsOutputAndExits(t *testing.T) {
 }
 
 func TestRunKillsTreeOnTimeout(t *testing.T) {
+	// A command that really blocks on every platform this builds for: the shell
+	// must still be running when the deadline fires, or the test proves nothing.
+	blocking := "sleep 30"
 	if runtime.GOOS == "windows" {
-		if _, err := os.Stat(os.Getenv("COMSPEC")); err != nil {
-			t.Skip("no shell")
-		}
+		blocking = "ping -n 60 127.0.0.1 > nul"
 	}
 	w := newWS(t, Policy{Exec: true})
 	start := time.Now()
-	res, err := w.Run(context.Background(), "sleep 30", time.Second)
+	res, err := w.Run(context.Background(), blocking, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +213,12 @@ func TestRunKillsTreeOnTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 15*time.Second {
 		t.Fatalf("timeout took %s", d)
+	}
+	// The tree is gone: the same blocking command re-run must finish by its own
+	// deadline, not be stuck behind a survivor holding the directory.
+	res, err = w.Run(context.Background(), "echo alive", 5*time.Second)
+	if err != nil || res.TimedOut || !strings.Contains(res.Output, "alive") {
+		t.Fatalf("the workspace did not survive the kill: %v %q", err, res.Output)
 	}
 }
 

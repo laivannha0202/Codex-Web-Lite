@@ -59,10 +59,10 @@ type Options struct {
 	Trusted bool
 	Version string
 	Log     func(string)
-	// Turns binds a capability to the turn it answers: its task text on the
-	// left, and the delivery of that task's final answer on the right. Nil
+	// Turns binds a capability to the turn it answers: its task text, the
+	// delivery of that task's final answer, and whether it still waits. Nil
 	// serves the tools without the two task tools.
-	Turns TurnSource
+	Turns Turns
 }
 
 // Grant and Tool re-export the provider-side wire types, so one definition
@@ -73,7 +73,11 @@ type (
 	Result = localapi.ToolResult
 )
 
-// Broker owns the single tool session and the live grants.
+// Broker owns the in-process tool session, the live grants and the turn
+// capabilities the provider endpoint authenticates with.
+//
+// CapabilitySource satisfies the provider endpoint: it binds one capability token
+// to exactly one waiting turn, and answers for that turn alone.
 type Broker struct {
 	opt  Options
 	gate *approval.Engine
@@ -84,17 +88,14 @@ type Broker struct {
 	sess   *mcp.ClientSession
 	used   map[string]bool // replay ledger, per grant
 	closed bool
-	// srvBridge is the bridge the live tool session was built with; a turn
-	// being armed swaps the session so the two task tools appear.
-	srvBridge mcpserver.TaskBridge
 
 	remMu sync.Mutex
 	rem   map[string]bool // remembered "manual approval" answers for this run
-	// pMu guards the armed turn: the task the provider is waiting on, read by
-	// the two task tools and set only by the turn itself.
+	// pMu guards the turn capabilities: one per waiting turn, minted when that
+	// turn's workspace is resolved and gone when the turn ends.
 	pMu   sync.Mutex
-	armed string // task the provider turn waits on; "" when none is armed
-	tasks TurnSource
+	caps  map[string]mcpserver.Capability
+	tasks Turns
 }
 
 type grant struct {
@@ -116,6 +117,11 @@ func New(opt Options) (*Broker, error) {
 		opt.Version = "dev"
 	}
 	return &Broker{opt: opt, grants: map[string]*grant{}, used: map[string]bool{}, tasks: opt.Turns}, nil
+}
+
+// Bind implements the endpoint's capability source: one token, one turn.
+func (b *Broker) Bind(ctx context.Context, capability string) (mcpserver.Capability, bool) {
+	return b.bind(ctx, capability)
 }
 
 // Root reports the workspace every capability is bound to.
@@ -299,8 +305,7 @@ func (b *Broker) Close() {
 }
 
 func (b *Broker) ensureLocked(ctx context.Context, root string) error {
-	bridge := b.Bridge()
-	if b.sess != nil && b.ws != nil && b.ws.Root == root && b.srvBridge == bridge {
+	if b.sess != nil && b.ws != nil && b.ws.Root == root {
 		return nil
 	}
 	if b.sess != nil {
@@ -330,7 +335,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	// without a second question. Nothing here widens the OS sandbox.
 	srv := mcpserver.NewTaskServer(w, b.opt.Version, b.gate, mcpserver.Trust{
 		Trusted: b.opt.Trusted, Remembered: b.remembered, Remember: b.Remember,
-	}, bridge)
+	}, nil)
 
 	t1, t2 := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, t1, nil)
@@ -343,7 +348,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 		_ = ss.Close()
 		return fmt.Errorf("harness: connect to the tool server: %w", err)
 	}
-	b.sess, b.srvBridge = sess, bridge
+	b.sess = sess
 	b.opt.Root = root
 	b.logf("harness: native tool server ready for %s (write %v, exec %v)", root, b.opt.AllowWrite, b.opt.AllowExec)
 	return nil
@@ -355,16 +360,6 @@ func (b *Broker) remembered(tool string) bool {
 	b.remMu.Lock()
 	defer b.remMu.Unlock()
 	return b.rem[tool]
-}
-
-// armedGrant reports whether a provider turn is open. Its truth is this run's
-// consent: the turn exists because the operator pasted the task into their own
-// conversation, so a side effect inside the trusted root is approved by that
-// act, exactly as a request `cwl provider` dispatches itself would be.
-func (b *Broker) armedGrant() bool {
-	b.pMu.Lock()
-	defer b.pMu.Unlock()
-	return b.armed != ""
 }
 
 // Remember records the operator's standing answer for one tool.

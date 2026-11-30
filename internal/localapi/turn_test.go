@@ -9,26 +9,31 @@ import (
 	"time"
 )
 
-// bridgeArmed reports the task the provider was asked to arm, so the test can
-// prove the turn is armed before any tool call can arrive.
-type bridgeArmed struct{ armed chan string }
+// bridgeMinted reports what the provider minted, so the test can prove the
+// capability exists before any tool call can arrive and names that turn's own
+// root.
+type bridgeMinted struct{ minted chan [2]string }
 
-func (b bridgeArmed) Arm(task string) {
+func (b bridgeMinted) MintTurn(task, dir string) (string, string, error) {
+	if dir == "" {
+		dir = "unreported" // the provider decides the root; the board may not know it
+	}
+	tok := strings.Repeat("t", 40)
 	select {
-	case b.armed <- task:
+	case b.minted <- [2]string{task, dir}:
 	default:
 	}
+	return tok, dir, nil
 }
-
-func (b bridgeArmed) Disarm() {}
 
 // TestTaskDeliverCompletesTheCodexTurn: the conversation's own task_deliver is
 // the end of the turn. No push, claim or finish from a human is involved, and
 // the text Codex receives is exactly what was delivered.
 func TestTaskDeliverCompletesTheCodexTurn(t *testing.T) {
 	p := newProvider(t)
-	armed := bridgeArmed{armed: make(chan string, 1)}
-	p.Turns = armed
+	minted := bridgeMinted{minted: make(chan [2]string, 1)}
+	p.Turns = minted
+	p.ToolsURL = "http://127.0.0.1:8767/mcp"
 	h := p.Handler()
 
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -40,12 +45,29 @@ func TestTaskDeliverCompletesTheCodexTurn(t *testing.T) {
 	id := waitForTask(t, p)
 
 	select {
-	case got := <-armed.armed:
-		if got != id {
-			t.Fatalf("armed %q, want the registered task %q", got, id)
+	case got := <-minted.minted:
+		if got[0] != id {
+			t.Fatalf("minted for %q, want the registered task %q", got[0], id)
+		}
+		if got[1] == "" {
+			t.Fatal("the capability names no workspace, so its tools would act on the wrong root")
+		}
+		// The block is appended right after the mint, so poll for it instead of
+		// racing the provider's goroutine.
+		tok := strings.Repeat("t", 40)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			prompt, err := p.TaskPrompt(id)
+			if err == nil && strings.Contains(prompt, tok) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the turn's prompt does not carry its capability: %v %q", err, prompt)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("the turn was never armed, so the task tools would not exist")
+		t.Fatal("no capability was minted, so the task tools would not exist")
 	}
 
 	if err := p.Deliver(id, "wrote the line; `go test ./...` is green"); err != nil {

@@ -558,11 +558,13 @@ conversation now reads the exact turn and returns its answer itself — no
 
 | Area | Change |
 |---|---|
-| Tool surface | `internal/mcpserver/bridge.go`: `TaskBridge` (`TaskContext`, `TaskDeliver`) and the two tools `task_context` / `task_deliver`, registered only when a turn is armed — a generic `cwl mcp` client still sees 19 tools and is never offered one that would fail. |
-| Turn binding | `internal/harness/task.go`: `TurnSource`, `Broker.Arm/Disarm`, `Broker.Bridge()`; the task identity comes from the broker's armed state, never from a tool argument, so a conversation can only touch its own turn. |
-| Delivery | `internal/localapi/turn.go`: `Provider.TaskPrompt` (handoff prompt + mirrored tool results) and `Provider.Deliver` (push + finish). The drain loop no longer completes a turn that has no queued call while the bridge is armed — only delivery or the operator's finish ends it. |
-| Endpoint | `internal/app/mcp.go`: `mcpserver.Handler` on `providerAddr+1` (8767 by default), bearer `mcpserver.LoadOrCreateToken()`, same `workspace` and the provider policy as trust; loopback enforced by `mcpserver.LoopbackListenAddr`. `LaunchCodex` exports `CWL_MCP_URL`/`CWL_MCP_TOKEN` for the operator's own MCP client. |
-| Transport | `internal/mcpserver/transport.go`: HTTP serving split into `Handler` + `ServeHTTP`, so the provider mounts the same guarded handler in its own listener. |
+| Tool surface | `internal/mcpserver/bridge.go`: `TaskBridge` (`TaskContext`, `TaskDeliver`) and the two tools `task_context` / `task_deliver`, registered only in a turn's own session — a generic `cwl mcp` client still sees 19 tools and is never offered one that would fail. |
+| Turn binding | `internal/mcpserver/turn.go` + `internal/harness/task.go`: one **capability** per waiting turn — token, task, resolved root, policy, 15-minute expiry. `Broker.MintTurn(task, dir)` mints it; `Endpoint.Server(ctx, bearer)` resolves the session from the caller's own bearer. The task identity comes from that bearer alone, so no tool argument can name another turn, and a token whose task already ended binds nothing. |
+| Workspace | The capability's root, never "the first configured root": `Endpoint` opens one `workspace.Open` per live turn. Two Codex sessions in two projects get two tokens, two roots and no shared file handle (`TestTwoTurnsNeverCross`). |
+| Delivery | `internal/localapi/turn.go`: `Provider.TaskPrompt` (handoff prompt + mirrored tool results), `Provider.Deliver` (push + finish), `Provider.Ready` (the turn-liveness the capability checks), and `Board.SetCapability`, which writes the token and the endpoint paragraph into **that turn's** prompt. A round with nothing queued no longer ends an automatic turn — only `task_deliver` or the operator's finish does. |
+| Endpoint | `internal/app/mcp.go`: `mcpserver.NewEndpoint` behind `mcpserver.Handler` on `providerAddr+1` (8767 by default). The shared bearer (`mcpserver.LoadOrCreateToken()`) gets a read-only shared root; every capability bearer gets its own turn. Loopback enforced by `mcpserver.LoopbackListenAddr`. `LaunchCodex` exports `CWL_MCP_URL`. |
+| Tunnel | `Manager.serveTunnel`: the saved connection (`Active`, else the first) forwards `http://<8767>/mcp` through the official `tunnel-client`, so the ChatGPT Web connector reaches the same capabilities. Best effort and logged; provider state carries `tools_url`, `tunnel`, `tunnel_detail`. |
+| Transport | `internal/mcpserver/transport.go`: `HTTPOptions.Endpoint` wins over `Server`; `bearerE` accepts the shared token or any token that binds to a live turn, and answers the same static 401 otherwise. |
 
 ### Gates (after the last edit)
 
@@ -571,12 +573,15 @@ conversation now reads the exact turn and returns its answer itself — no
 | 1 | `go build ./...`, `go vet ./...`, `gofmt -l internal cmd` | clean |
 | 2 | `go test -count=1 ./internal/{app,harness,localapi,mcpserver,cli,dashboard}` | PASS |
 | 3 | `TestToolServerCannotReachTheModelProvider` | PASS (no `internal/localapi` dependency in `mcpserver`/`workspace`/`tunnel`/`proc`) |
-| 4 | `TestTaskToolsAnswerTheArmedTurn` | PASS — armed: `tools/list` carries `task_context`+`task_deliver`, context returns the turn, deliver records the text, disarmed: `Bridge()` nil |
+| 4 | `TestCapabilityAnswersOnlyItsOwnTurn`, `TestTwoTurnsNeverCross` | PASS — a capability's `tools/list` carries `task_context`+`task_deliver`; the token reads and delivers only its own turn; after delivery it binds nothing; two concurrent turns wrote into their own roots only, delivered only their own task, and neither ended the other |
+| 4b | `TestProviderTurnCapabilityEndToEnd` | PASS — real provider process wiring: `/v1/responses` → minted capability written into the turn's prompt → that bearer's `tools/list`, `write_file` into its own project, `task_deliver` → Codex receives the delivered text; the shared bearer carries no task tool |
 | 5 | `TestTaskDeliverCompletesTheCodexTurn` | PASS — `Deliver` ends a live `/v1/responses`; Codex receives exactly the delivered text; task state `delivered` |
 | 6 | `TestTaskPromptCarriesTheToolResults` | PASS |
 | 7 | Live smoke on 8767: real Codex 0.172.0 turn + a simulated conversation (Go MCP client, SDK `StreamableClientTransport`) — `task_context`, `write_file` (autonomous, file created), `task_deliver` | PASS — task `delivered`, `auto.txt` = 11 bytes, `codex exec` printed the delivered answer, `exit=0`, no `cwl web push`/`finish` |
 | 8 | Submission of the prompt into chatgpt.com | `AUTOMATIC_WEB_BACKEND_BLOCKED` (unchanged, by design) |
 
-Residual: one armed turn per provider process; a late tool call answers the
-newest turn (the tunnel carries no conversation id). `cwl web` still works as
-the labelled manual fallback.
+Residual: a late tool call can no longer answer a newer turn — it presents the
+older turn's capability, which binds nothing once that turn ended. The connector
+still caches `tools/list` per token, so a conversation that reuses a stale token
+must be re-listed; the token is written into each turn's prompt for that reason.
+`cwl web` still works as the labelled manual fallback.

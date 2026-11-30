@@ -102,16 +102,21 @@ func ParsePiece(raw []byte) (Piece, error) {
 // Task is one turn as the operator's terminal sees it. Prompt is filled only
 // for the operator's own claim, never in a listing.
 type Task struct {
-	ID        string    `json:"id"`
-	Owner     string    `json:"owner"`
-	Session   string    `json:"session,omitempty"` // Codex session the turn belongs to
-	Workspace string    `json:"workspace"`         // absolute path, resolved at registration
-	State     string    `json:"state"`
-	Answer    string    `json:"answer,omitempty"`
-	Excerpt   string    `json:"prompt_excerpt"`
-	Prompt    string    `json:"prompt,omitempty"`
-	Step      int       `json:"step"`
-	Tools     int       `json:"tool_calls"`
+	ID        string `json:"id"`
+	Owner     string `json:"owner"`
+	Session   string `json:"session,omitempty"` // Codex session the turn belongs to
+	Workspace string `json:"workspace"`         // absolute path, resolved at registration
+	State     string `json:"state"`
+	Answer    string `json:"answer,omitempty"`
+	Excerpt   string `json:"prompt_excerpt"`
+	Prompt    string `json:"prompt,omitempty"`
+	Step      int    `json:"step"`
+	Tools     int    `json:"tool_calls"`
+	// ToolToken and ToolRoot are this turn's own tool capability: the secret the
+	// conversation authenticates with, and the directory its tools act on. They
+	// are written once, before the prompt is rendered, and never listed.
+	ToolToken string    `json:"-"`
+	ToolRoot  string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -294,8 +299,11 @@ func (b *Board) Claimed(id string) (Task, []*call) {
 		}
 	}
 	// This round is answered by the tool calls themselves; the text that came
-	// with them belongs to it and must not reopen the next round.
-	t.base = len(t.texts)
+	// with them belongs to it and must not reopen the next round. With no call
+	// there is no round, so unseen prose stays unseen for the next drain.
+	if len(out) > 0 {
+		t.base = len(t.texts)
+	}
 	return t.job, out
 }
 

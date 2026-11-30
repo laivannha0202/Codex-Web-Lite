@@ -26,6 +26,10 @@ type providerRun struct {
 	token   string
 	harness *harness.Broker
 	err     error
+	// tunnel is the Secure MCP Tunnel forwarding the tool endpoint, when the
+	// operator has one saved.
+	tunnel       string
+	tunnelDetail string
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -49,23 +53,28 @@ type ProviderTool struct {
 
 // ProviderState is what the dashboard's provider page shows.
 type ProviderState struct {
-	Running     bool              `json:"running"`
-	Addr        string            `json:"addr"`
-	BaseURL     string            `json:"base_url"`
-	TokenSet    bool              `json:"token_set"`
-	State       State             `json:"state"`
-	Error       string            `json:"error,omitempty"`
-	Catalog     localapi.Catalog  `json:"catalog"`
-	Codex       integration.Info  `json:"codex"`
-	CatalogFile string            `json:"catalog_file"`
-	Tasks       []localapi.Task   `json:"tasks"`
-	Harness     bool              `json:"harness"`
-	HarnessUp   bool              `json:"harness_running"`
-	Workspace   string            `json:"workspace,omitempty"`
-	Policy      string            `json:"policy"`
-	Roots       []string          `json:"roots,omitempty"`
-	Control     bool              `json:"control_token_set"`
-	Launcher    integration.State `json:"launcher"`
+	Running     bool             `json:"running"`
+	Addr        string           `json:"addr"`
+	BaseURL     string           `json:"base_url"`
+	TokenSet    bool             `json:"token_set"`
+	State       State            `json:"state"`
+	Error       string           `json:"error,omitempty"`
+	Catalog     localapi.Catalog `json:"catalog"`
+	Codex       integration.Info `json:"codex"`
+	CatalogFile string           `json:"catalog_file"`
+	Tasks       []localapi.Task  `json:"tasks"`
+	Harness     bool             `json:"harness"`
+	HarnessUp   bool             `json:"harness_running"`
+	Workspace   string           `json:"workspace,omitempty"`
+	Policy      string           `json:"policy"`
+	Roots       []string         `json:"roots,omitempty"`
+	Control     bool             `json:"control_token_set"`
+	// Tools is the loopback endpoint each turn's capability is served on, and
+	// Tunnel is the Secure MCP Tunnel forwarding it (`stopped` when none runs).
+	Tools        string            `json:"tools_url,omitempty"`
+	Tunnel       string            `json:"tunnel,omitempty"`
+	TunnelDetail string            `json:"tunnel_detail,omitempty"`
+	Launcher     integration.State `json:"launcher"`
 	// Live echoes the running process's own report. When it is present the page
 	// shows that, because a local struct cannot know what another process does.
 	Live *localapi.StatusReport `json:"live,omitempty"`
@@ -108,6 +117,9 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 		st.Running, st.State, st.Error = true, Running, r.errString()
 		st.HarnessUp = r.harness != nil
 		st.Workspace = strings.Join(m.harnessRoots(), "; ")
+		if r.harness != nil {
+			st.Tools, st.Tunnel, st.TunnelDetail = m.MCPURL(), r.tunnel, r.tunnelDetail
+		}
 	}
 	st.Catalog = prov.Catalog(ctx)
 	if prov != nil {
@@ -310,6 +322,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		// take its answer, and the tool endpoint the tunnel reaches serves them.
 		src.prov = prov
 		prov.Harness, prov.Turns = r.harness, r.harness
+		prov.ToolsURL = m.MCPURL()
 	}
 	m.prov = prov
 	m.mu.Unlock()
@@ -322,6 +335,9 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		}
 	}
 
+	if r.harness != nil && prov.Turns != nil {
+		go m.serveTunnel(runCtx, r)
+	}
 	srv := &http.Server{Handler: prov.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-runCtx.Done()
@@ -430,12 +446,9 @@ func (m *Manager) LaunchCodex(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	cmd := codexCommand(info.Bin, dir, nil, tok)
-	// Codex shows the connector address in its own MCP list, and any MCP client
-	// it starts reaches the turn tools at the same place the tunnel will.
-	cmd.Env = append(cmd.Env, "CWL_MCP_URL="+"http://"+mcpAddr(m.SettingsQuiet().Provider.ProviderAddr())+"/mcp")
-	if t, err := m.MCPToken(); err == nil {
-		cmd.Env = append(cmd.Env, "CWL_MCP_TOKEN="+t)
-	}
+	// The connector address the prompt names, for an MCP client the operator
+	// already runs. The turn's own capability arrives inside the prompt.
+	cmd.Env = append(cmd.Env, "CWL_MCP_URL="+m.MCPURL())
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("codex: launch: %w", err)
 	}

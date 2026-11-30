@@ -44,10 +44,13 @@ type Provider struct {
 	Log      func(string)
 	// Harness brokers native tools for the Web conversation; nil serves none.
 	Harness Harness
-	// Turns is the same broker seen as the turn it is answering: it can be
-	// armed with a task so the conversation's own tools can read and finish
-	// that turn. Nil when the broker is off.
-	Turns Bridge
+	// Turns is the same broker seen as the turn it is answering: it can mint the
+	// capability that lets the conversation read and finish that turn. Nil when
+	// the broker is off.
+	Turns TurnBridge
+	// ToolsURL is the loopback MCP endpoint a turn's capability is served on,
+	// written into that turn's prompt. Empty serves no automatic tools.
+	ToolsURL string
 	// Sessions maps a Codex session id to the directory its turns came from,
 	// so a capability is minted for that session's own workspace.
 	Sessions *Dirs
@@ -68,10 +71,19 @@ type Harness interface {
 	Release(capability string) bool
 	Pending(capability string) []any
 	Decide(capability, id string, allow bool) bool
-	// Arm/Disarm bind the tool server to the turn being answered, which is what
-	// makes task_context and task_deliver automatic.
-	Arm(task string)
-	Disarm()
+	// MintTurn mints the capability one waiting turn carries: the token the
+	// conversation presents, and the workspace that turn's tools act on.
+	MintTurn(task, dir string) (token, root string, err error)
+}
+
+// TurnBridge mints the capability a waiting turn carries. Its token is written
+// into that turn's own prompt and nowhere else, so the caller that presents it
+// is answering that turn: no tool argument can name another task.
+//
+// The provider only ever sees the two strings it needs; the tool server owns the
+// capability itself, so no second copy of a token or a root can drift.
+type TurnBridge interface {
+	MintTurn(task, dir string) (token, root string, err error)
 }
 
 // Grant is what `/harness/acquire` returns: an opaque capability plus the tool
@@ -156,11 +168,17 @@ func (p *Provider) timeout() time.Duration {
 	return DefaultTimeout
 }
 
-// turnBridge is the arm/disarm half of the automatic loop, or nil when the
-// tool server lives in another process (plain `cwl mcp`, plain tunnel).
-func (p *Provider) turnBridge() Bridge {
-	return p.Turns
+// notesSuffix renders why an automatic turn had no tools, in the one error a
+// person reads.
+func notesSuffix(notes []string) string {
+	if len(notes) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(notes, "; ") + ")"
 }
+
+// toolsEndpoint is where this provider serves a turn's tools, or "".
+func (p *Provider) toolsEndpoint() string { return p.ToolsURL }
 
 // Catalog is the fixed Web catalog: one backend, nothing to discover.
 func (p *Provider) Catalog(context.Context) Catalog { return WebCatalog() }
@@ -324,7 +342,7 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
 
-	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, bridge: p.turnBridge()}
+	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, turn: p.Turns, toolsURL: p.toolsEndpoint()}
 	// The harness path (native tools for the Web conversation) or a turn that
 	// declared no tools: either way Codex must not be told it has a tool
 	// surface this backend will never dispatch.
@@ -365,7 +383,10 @@ type sink struct {
 	// turn can read, write and test through several rounds.
 	broker Harness
 	grant  string
-	bridge Bridge
+	turn   TurnBridge
+	notes  []string
+	// toolsURL is where this provider serves a turn's tools, or "".
+	toolsURL string
 }
 
 func (s *sink) emit(event string, v any) {
@@ -569,11 +590,19 @@ func (s *sink) fail(msg string) {
 // drive mirrors the task into the Codex response until the Web conversation
 // answers, asks for a tool, or ends.
 func (s *sink) drive(ctx context.Context, b *Board, id string) error {
-	if s.bridge != nil {
-		// Arm before the conversation can reach the tool server, so the two
-		// task tools are already in tools/list on the first round.
-		s.bridge.Arm(id)
-		defer s.bridge.Disarm()
+	// The capability exists before the prompt is rendered, so the first request
+	// the conversation makes already carries its own turn and its own workspace.
+	auto := false
+	if s.turn != nil {
+		tok, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id))
+		if err != nil {
+			// No capability means no automatic tools this turn; the labelled
+			// manual handoff still works, so this is logged, not fatal.
+			s.notes = append(s.notes, "tools: "+err.Error())
+		} else {
+			b.SetCapability(id, tok, root, toolsBlock(s.toolsURL, tok))
+			auto = s.toolsURL != ""
+		}
 	}
 	deadline := time.Now().Add(ClaimTTL)
 	for {
@@ -581,16 +610,19 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 		if !ok {
 			return errors.New("the task disappeared before the Web conversation answered")
 		}
-		if t.State == "new" && t.Answer == "" && time.Now().After(deadline) {
+		if !auto && t.State == "new" && t.Answer == "" && time.Now().After(deadline) {
 			return fmt.Errorf("nothing claimed task %s in %s: in a terminal run `cwl web claim %s`, or open the dashboard", id, ClaimTTL, id)
 		}
 		if t.State == "failed" {
 			return errors.New(t.Answer)
 		}
 		// Texts hands over only what Codex has not seen, so each round adds its
-		// own prose once, whatever number of rounds the task runs.
+		// own prose once, whatever number of rounds the task runs. A blank piece
+		// is not prose: it must not become an empty answer.
 		for _, p := range b.Texts(id) {
-			s.textOut(p)
+			if strings.TrimSpace(p) != "" {
+				s.textOut(p)
+			}
 		}
 		task, calls := b.Claimed(id)
 		if len(calls) > 0 {
@@ -610,9 +642,15 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 			}
 			continue
 		}
+		if auto && task.State != "done" && task.State != "delivered" {
+			// The conversation runs its own tools over its own capability; a round
+			// with nothing queued is not the end. Only task_deliver, or the
+			// operator's finish, completes the turn.
+			continue
+		}
 		if task.State == "done" {
 			if len(s.items) == 0 {
-				return errors.New("the ChatGPT Web turn ended without an answer, so nothing was sent to Codex")
+				return fmt.Errorf("the ChatGPT Web turn ended without an answer, so nothing was sent to Codex%s", notesSuffix(s.notes))
 			}
 			s.complete("completed")
 			b.Delivered(id)

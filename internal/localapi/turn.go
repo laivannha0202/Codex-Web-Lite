@@ -9,14 +9,19 @@ package localapi
 // routes two strings: the turn it already rendered, and the answer a human's
 // own ChatGPT Web conversation produced.
 
-// Bridge is the half the harness broker calls back into. Set by whoever owns
-// both the provider and the broker (internal/app); nil serves the manual
-// handoff unchanged.
-type Bridge interface {
-	// Arm records the task the conversation's tool calls belong to.
-	Arm(task string)
-	// Disarm forgets the armed turn once it delivered or ended.
-	Disarm()
+// Ready reports whether this turn still waits for its answer: registered and not
+// yet ended. The turn capability is only live while it does, so a delayed tool
+// call after the answer landed reads and delivers nothing.
+func (p *Provider) Ready(task string) bool {
+	t, ok := p.Board().Task(task)
+	if !ok {
+		return false
+	}
+	switch t.State {
+	case "done", "delivered", "failed":
+		return false
+	}
+	return true
 }
 
 // TaskPrompt is the exact text Codex asked this conversation to answer: the
@@ -42,4 +47,36 @@ func (p *Provider) Deliver(task, text string) error {
 	}
 	_, err := p.Board().Finish(task, "")
 	return err
+}
+
+// SetCapability records, on the turn itself, the token the conversation presents
+// and the workspace its tools act on, and appends the one paragraph that tells
+// the conversation where to use them. The token is written into that turn's
+// prompt and nowhere else, so the bearer never leaves the task it belongs to and
+// no tool argument can name another.
+func (b *Board) SetCapability(id, token, root, block string) {
+	t := b.find(id)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.job.ToolToken, t.job.ToolRoot = token, root
+	if block != "" {
+		t.job.Prompt += "\n\n" + block
+	}
+	t.mu.Unlock()
+}
+
+// toolsBlock is the paragraph a turn's prompt carries when its capability exists.
+func toolsBlock(endpoint, token string) string {
+	if endpoint == "" || token == "" {
+		return ""
+	}
+	return "## Your own tools (this turn only)\n" +
+		"MCP endpoint: " + endpoint + "\n" +
+		"Bearer: " + token + "\n" +
+		"It serves the workspace tools for this turn's project, plus `task_context`\n" +
+		"(read this turn again) and `task_deliver` (send the final answer straight\n" +
+		"into the Codex task and end it). Call `task_deliver` exactly once, with the\n" +
+		"complete answer, when the work is done and verified."
 }
