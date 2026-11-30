@@ -10,7 +10,11 @@ untouched original. Every Codex turn is a ChatGPT Web handoff: cwl renders the
 turn, the operator pastes it into their own conversation, and the conversation
 finishes the turn itself — `task_context` reads the exact turn and
 `task_deliver` pushes the answer back into the same Codex task, so no
-`cwl web claim/push/finish` is required. No inference, no OpenAI or Codex
+`cwl web claim/push/finish` is required. The `cwl` connector is installed once:
+its tool catalog (`ToolCatalogVersion = "1"`) and its bearer are fixed for the
+whole process, and each turn is named by the secret `turn` argument printed in
+that turn's own prompt. A ChatGPT connector cannot set `Authorization` from a
+prompt, so a per-turn bearer was the defect this replaces. No inference, no OpenAI or Codex
 credential, no browser automation; submitting the prompt into chatgpt.com stays
 `AUTOMATIC_WEB_BACKEND_BLOCKED`.
 
@@ -47,7 +51,8 @@ client.
 | PROVIDER-1 Native Codex provider | DONE (protocol PASS, inference BLOCKED) | `internal/localapi` (discover, convert, engine, catalog, token, transport), `internal/integration` (one-file profile), `cmd/cwl provider|codex`, dashboard Provider/Codex pages; real `codex-cli 0.171.0-alpha.13.2` completed a text turn and an `exec_command` round trip against it — upstream was a **labelled stub**, no LM Studio/Ollama on this host |
 | PROVIDER-2 account-signed hosted inference | REMOVED | the OAuth account client (`siwc.go`) and the API forward were deleted with their tests; no hosted inference path remains |
 | PROVIDER-3 ChatGPT Web handoff provider | DONE (protocol PASS, manual step by design) | `internal/localapi`: `jobs.go` (task board with `ClaimTTL`/`TaskTTL`, answer cap, once-only finish, replay refusal), `engine.go` (Responses surface emitting message and `function_call` items, SSE + buffered, `/control/{tasks,claim,push,finish,cancel}`, `/prompt/{id}`, `/healthz` with `inference:"none"`), `discover.go` (two fixed slugs); `internal/cli/web.go` (`tasks`, `claim`, `push`, `finish`, `cancel`, `harness …`); dashboard Provider page rewritten to the task queue with claim/cancel; tests in `internal/localapi/provider_test.go` |
-| PROVIDER-3 Full Harness broker | DONE (protocol PASS, tool execution opt-in) | `internal/harness`: one capability per task over an in-memory MCP session on the same 19 tools, workspace fixed at `New`, mutation replay refused, capability expiry 15 min, every write/command answered through `/harness/approval`; tests in `internal/harness/broker_test.go` |
+| PROVIDER-3 Full Harness broker | DONE (protocol PASS, tool execution opt-in) | `internal/harness`: one turn handle per task (`MintTurn`, 15 min, dies on delivery), an in-memory MCP session on the same 19 tools for the harness path, workspace resolved per turn against the trusted roots, mutation replay refused, every write/command answered through `/harness/approval`; tests in `internal/harness/{broker,task}_test.go` |
+| CONNECTOR-1 stable connector catalog | DONE (offline + loopback) | `internal/mcpserver/conn.go`: `NewConnServer` advertises one fixed 18-tool catalog (`ToolCatalogVersion "1"`) resolved from the secret `turn` argument; `internal/mcpserver/turn.go` (handle → task/root/policy, workspace opened per call); `internal/app/mcp.go` serves that one server behind the one saved bearer; `TestConnectorTurnHandleEndToEnd` proves a call with no handle is refused, the turn's write lands in its own root, a command still needs a human, and `task_deliver` completes the Codex turn |
 | PRODUCT-1 one install, one command | DONE | `internal/integration/install.go` (`InstallSelf`, copies with SHA-256 compare), `global.go` (`InstallGlobal`, `codex.cmd`, `codex-native.cmd`, `legacyBin` cleanup), `path_reg_windows.go` (prepended entry + `WM_SETTINGCHANGE`), `internal/cli/install.go` (`install`, `--check`, `uninstall`, PASS/FAIL lines), `internal/app/runtime.go` (`EnsureProvider`, detached spawn), `codex.command` (`-p cwl` only for sessions), `Discover` skips cwl's own shim |
 | PRODUCT-2 one execution policy | DONE | `config.SettingsVersion = 5`; old write/exec checkboxes migrate into `PolicyManual` and are never written again; `Provider.AllowWrite/AllowExec`; `mcpserver.Trust` (`Trusted`, `Remembered`, `Remember`) asks once per tool under `manual`, never under `autonomous` |
 | PRODUCT-3 dashboard three pages | DONE | `web/index.html`, `app.js`, `style.css`: overview cards, sessions (Codex's own directory), task table with claim/cancel, approvals box, wizard, settings (policy, roots, provider, Codex, diagnostics, optional tunnel), logs with search/filter/export; SSE carries `status`, `provider`, `logs` events |
@@ -155,7 +160,9 @@ client.
 
 ## Known gaps
 
-- No OS sandbox: `os.Root` confines paths, not an approved command's rights.
+- No OS sandbox: `os.Root` confines paths, not an approved command's rights. The
+  Windows job object bounds a process tree's lifetime and membership only, so
+  commands never inherit a standing consent (`internal/mcpserver/commandTool`).
 - The supervisor is proven against a fake client and against the real v0.0.21
   flag surface (verified by `run --help`), but no live control-plane poll has
   been observed: that needs the operator's tunnel id and runtime key.

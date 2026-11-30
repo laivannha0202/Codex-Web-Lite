@@ -14,7 +14,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
-	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
 // fakeTurns is the provider stand-in: one prompt per task, one delivery ledger,
@@ -105,10 +104,24 @@ func callTool(t *testing.T, sess *mcp.ClientSession, name string, args map[strin
 	return textOf(res)
 }
 
-// TestCapabilityAnswersOnlyItsOwnTurn is the automatic loop's contract: the
-// token minted for a turn reaches that turn and nothing else, the turn's own
-// tools are in its list, and once the answer lands the token reaches nothing.
-func TestCapabilityAnswersOnlyItsOwnTurn(t *testing.T) {
+// connHandler serves the ChatGPT connector surface for these tests: one fixed
+// bearer, one fixed catalog, turn identity carried by the `turn` argument.
+func connHandler(t *testing.T, b *Broker) *httptest.Server {
+	t.Helper()
+	srv := mcpserver.NewConnServer(b, nil, "test")
+	h, err := mcpserver.Handler(nil, "test", mcpserver.HTTPOptions{Token: testToken, Server: func() *mcp.Server { return srv }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestTurnHandleAnswersOnlyItsOwnTurn is the automatic loop's contract: the
+// handle minted for a turn reaches that turn and nothing else, the catalog is
+// the same for every turn, and once the answer lands the handle reaches nothing.
+func TestTurnHandleAnswersOnlyItsOwnTurn(t *testing.T) {
 	dir := t.TempDir()
 	turns := newFakeTurns("resp_a", "TURN A: add a line to notes.txt")
 	b, err := New(Options{Root: dir, Version: "test", Turns: turns})
@@ -116,32 +129,27 @@ func TestCapabilityAnswersOnlyItsOwnTurn(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	t.Cleanup(b.Close)
-	ep := mcpserver.NewEndpoint(func() *workspace.Workspace { return nil }, b)
-	h, err := mcpserver.Handler(nil, "test", mcpserver.HTTPOptions{Token: testToken, Endpoint: ep})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	defer srv.Close()
-	t.Cleanup(ep.Close)
+	srv := connHandler(t, b)
 
 	tok, root, err := b.MintTurn("resp_a", dir)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
 	if len(tok) < 32 || root == "" {
-		t.Fatalf("capability = %q in %q", tok, root)
+		t.Fatalf("handle = %q in %q", tok, root)
 	}
 
-	sess := connect(t, srv.URL, tok)
+	// The connector bearer is the operator's, unchanged for every turn.
+	sess := connect(t, srv.URL, testToken)
 	names := toolNames(t, sess)
 	if !strings.Contains(names, "task_context") || !strings.Contains(names, "task_deliver") {
 		t.Fatalf("tools = %s", names)
 	}
-	if got := callTool(t, sess, "task_context", nil); !strings.Contains(got, "TURN A") {
+	turn := map[string]any{"turn": tok}
+	if got := callTool(t, sess, "task_context", turn); !strings.Contains(got, "TURN A") {
 		t.Errorf("task_context = %q", got)
 	}
-	callTool(t, sess, "task_deliver", map[string]any{"text": "line added"})
+	callTool(t, sess, "task_deliver", map[string]any{"turn": tok, "text": "line added"})
 	turns.mu.Lock()
 	got := append([]string(nil), turns.delivered["resp_a"]...)
 	other := len(turns.delivered["resp_b"])
@@ -150,14 +158,14 @@ func TestCapabilityAnswersOnlyItsOwnTurn(t *testing.T) {
 		t.Fatalf("delivered = %v, other task = %d", got, other)
 	}
 
-	// The turn ended with that answer, so the token is dead: a late call cannot
+	// The turn ended with that answer, so the handle is dead: a late call cannot
 	// read it or deliver into it a second time.
 	if _, ok := b.Bind(context.Background(), tok); ok {
-		t.Error("capability still binds after delivery")
+		t.Error("handle still binds after delivery")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]any{"text": "again"}})
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]any{"turn": tok, "text": "again"}})
 	if err == nil && !res.IsError {
 		t.Error("a delivered turn accepted a second answer")
 	}
@@ -174,14 +182,7 @@ func TestTwoTurnsNeverCross(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	t.Cleanup(b.Close)
-	ep := mcpserver.NewEndpoint(func() *workspace.Workspace { return nil }, b)
-	h, err := mcpserver.Handler(nil, "test", mcpserver.HTTPOptions{Token: testToken, Endpoint: ep})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	defer srv.Close()
-	t.Cleanup(ep.Close)
+	srv := connHandler(t, b)
 
 	tokA, _, err := b.MintTurn("resp_a", rootA)
 	if err != nil {
@@ -192,18 +193,19 @@ func TestTwoTurnsNeverCross(t *testing.T) {
 		t.Fatalf("mint b: %v", err)
 	}
 	if tokA == tokB {
-		t.Fatal("two turns share one capability")
+		t.Fatal("two turns share one handle")
 	}
-	sessA, sessB := connect(t, srv.URL, tokA), connect(t, srv.URL, tokB)
+	sessA, sessB := connect(t, srv.URL, testToken), connect(t, srv.URL, testToken)
+	inA, inB := map[string]any{"turn": tokA}, map[string]any{"turn": tokB}
 
-	if got := callTool(t, sessA, "task_context", nil); got != "TURN A" {
+	if got := callTool(t, sessA, "task_context", inA); got != "TURN A" {
 		t.Errorf("A read %q", got)
 	}
-	if got := callTool(t, sessB, "task_context", nil); got != "TURN B" {
+	if got := callTool(t, sessB, "task_context", inB); got != "TURN B" {
 		t.Errorf("B read %q", got)
 	}
-	callTool(t, sessA, "write_file", map[string]any{"path": "a.txt", "content": "from A"})
-	callTool(t, sessB, "write_file", map[string]any{"path": "b.txt", "content": "from B"})
+	callTool(t, sessA, "write_file", map[string]any{"turn": tokA, "path": "a.txt", "content": "from A"})
+	callTool(t, sessB, "write_file", map[string]any{"turn": tokB, "path": "b.txt", "content": "from B"})
 
 	for _, c := range []struct{ root, want, foreign string }{
 		{rootA, "a.txt", "b.txt"},
@@ -219,7 +221,7 @@ func TestTwoTurnsNeverCross(t *testing.T) {
 		}
 	}
 
-	callTool(t, sessA, "task_deliver", map[string]any{"text": "A done"})
+	callTool(t, sessA, "task_deliver", map[string]any{"turn": tokA, "text": "A done"})
 	turns.mu.Lock()
 	aDelivered, bDelivered := len(turns.delivered["resp_a"]), len(turns.delivered["resp_b"])
 	turns.mu.Unlock()
@@ -227,7 +229,7 @@ func TestTwoTurnsNeverCross(t *testing.T) {
 		t.Fatalf("A delivered %d, B delivered %d", aDelivered, bDelivered)
 	}
 	// B still waits and can still answer: A's answer never ended it.
-	if got := callTool(t, sessB, "task_deliver", map[string]any{"text": "B done"}); got == "" && turns.Live("resp_b") {
+	if got := callTool(t, sessB, "task_deliver", map[string]any{"turn": tokB, "text": "B done"}); got == "" && turns.Live("resp_b") {
 		t.Error("B could not deliver after A finished")
 	}
 	if turns.Live("resp_b") {

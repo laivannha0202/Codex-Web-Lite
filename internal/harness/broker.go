@@ -91,10 +91,14 @@ type Broker struct {
 
 	remMu sync.Mutex
 	rem   map[string]bool // remembered "manual approval" answers for this run
-	// pMu guards the turn capabilities: one per waiting turn, minted when that
-	// turn's workspace is resolved and gone when the turn ends.
-	pMu   sync.Mutex
-	caps  map[string]mcpserver.Capability
+	// pMu guards the turn handles: one per waiting turn, minted when that turn's
+	// workspace is resolved and gone when the turn ends or its window passes.
+	pMu sync.Mutex
+	// caps maps a handle to the turn it was minted for; prev maps the handles a
+	// re-mint replaced to their successor, so a call already in flight on the
+	// older prompt still reaches its own turn and never a stale one.
+	caps  map[string]mcpserver.Turn
+	prev  map[string]string
 	tasks Turns
 }
 
@@ -119,9 +123,9 @@ func New(opt Options) (*Broker, error) {
 	return &Broker{opt: opt, grants: map[string]*grant{}, used: map[string]bool{}, tasks: opt.Turns}, nil
 }
 
-// Bind implements the endpoint's capability source: one token, one turn.
-func (b *Broker) Bind(ctx context.Context, capability string) (mcpserver.Capability, bool) {
-	return b.bind(ctx, capability)
+// Bind implements the tool server's turn source: one handle, one turn.
+func (b *Broker) Bind(ctx context.Context, handle string) (mcpserver.Turn, bool) {
+	return b.bind(ctx, handle)
 }
 
 // Root reports the workspace every capability is bound to.
@@ -335,7 +339,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	// without a second question. Nothing here widens the OS sandbox.
 	srv := mcpserver.NewTaskServer(w, b.opt.Version, b.gate, mcpserver.Trust{
 		Trusted: b.opt.Trusted, Remembered: b.remembered, Remember: b.Remember,
-	}, nil)
+	})
 
 	t1, t2 := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, t1, nil)
@@ -487,4 +491,13 @@ func randomCap() string {
 		return strings.Repeat("0", 32)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// Approvals is the operator gate every turn the broker serves asks through. It
+// is the same engine the dashboard renders, so a manual-policy turn is decided
+// in one place.
+func (b *Broker) Approvals() *approval.Engine {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gate
 }

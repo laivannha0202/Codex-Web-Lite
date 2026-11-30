@@ -62,9 +62,13 @@ Each turn becomes a task. With the Full Harness on, the conversation itself
 finishes it: the provider serves the turn's tools on `127.0.0.1:8767` (provider
 port + 1) and adds two of its own — `task_context` (read the exact turn and every
 tool result so far) and `task_deliver` (send the final answer into the Codex task
-and end the turn). Point your MCP client / Secure MCP Tunnel at that address with
-the bearer in `<CWL_HOME>\mcp-token`; `cwl codex launch` exports them as
-`CWL_MCP_URL` and `CWL_MCP_TOKEN`.
+and end the turn). Configure your ChatGPT connector / Secure MCP Tunnel **once**,
+at `http://127.0.0.1:8767/mcp`, with the bearer in `<CWL_HOME>\mcp-token`:
+the catalog (18 tools, `ToolCatalogVersion 1`) and that bearer never change
+between turns. What changes is the secret `turn` argument, which the provider
+prints inside each turn's own prompt (`Handle: …`, also exported to the Codex
+session as `CWL_MCP_URL`). A call without it is refused, and a handle stops
+resolving the moment its turn is delivered, cancelled or expires (15 min).
 
 Without the harness, or to drive it by hand (dashboard **Overview**, or a
 terminal):

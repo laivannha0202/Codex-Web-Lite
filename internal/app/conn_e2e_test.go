@@ -16,12 +16,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// TestProviderTurnCapabilityEndToEnd drives the real wiring: a Codex request on
-// the Responses endpoint, the capability the provider mints for that turn, and
-// that capability's own tools on the tool endpoint next door. Nothing here
-// reaches a model: the answer is delivered by the test, exactly as the
-// conversation would.
-func TestProviderTurnCapabilityEndToEnd(t *testing.T) {
+// TestConnectorTurnHandleEndToEnd drives the real wiring the ChatGPT connector
+// uses: one fixed bearer, one fixed catalog, and turn identity carried by the
+// `turn` argument. Nothing here reaches a model: the answer is delivered by the
+// test, exactly as the conversation would.
+func TestConnectorTurnHandleEndToEnd(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("CWL_HOME", home)
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("keep me\n"), 0o600); err != nil {
@@ -53,9 +52,11 @@ func TestProviderTurnCapabilityEndToEnd(t *testing.T) {
 		wg   sync.WaitGroup
 		body strings.Builder
 		code int
+		done = make(chan struct{})
 	)
 	wg.Add(1)
 	go func() {
+		defer close(done)
 		defer wg.Done()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+m.ProviderAddr()+"/v1/responses",
 			strings.NewReader(`{"model":"cwl-web","input":"add a line to notes.txt","stream":false}`))
@@ -71,46 +72,67 @@ func TestProviderTurnCapabilityEndToEnd(t *testing.T) {
 		_, _ = io.Copy(&body, res.Body)
 	}()
 
-	// The prompt the operator pastes carries the capability.
+	// The prompt the operator pastes carries the handle and no credential.
 	var prompt string
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if tasks := m.prov.Board().Tasks(); len(tasks) == 1 {
 			prompt, _ = m.prov.TaskPrompt(tasks[0].ID)
-			if strings.Contains(prompt, "Bearer: ") {
+			if strings.Contains(prompt, "Handle: ") {
 				break
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(prompt, "Bearer: ") {
-		t.Fatalf("the turn's prompt carries no capability:\n%s", prompt)
+	if !strings.Contains(prompt, "Handle: ") {
+		t.Fatalf("the turn's prompt carries no handle:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, m.MCPURL()) {
-		t.Fatalf("the prompt does not name the endpoint %s", m.MCPURL())
+	if strings.Contains(prompt, "Bearer: ") || strings.Contains(prompt, "Authorization: Bearer ") {
+		t.Fatalf("the prompt still carries a credential:\n%s", prompt)
 	}
-	token := strings.SplitN(prompt[strings.Index(prompt, "Bearer: ")+len("Bearer: "):], "\n", 2)[0]
-	token = strings.TrimSpace(token)
+	handle := strings.TrimSpace(strings.SplitN(prompt[strings.Index(prompt, "Handle: ")+len("Handle: "):], "\n", 2)[0])
 
-	// The shared bearer is not any turn's: it gets no task tools.
+	// The connector's bearer is the operator's saved one, not the turn's.
 	shared, err := m.MCPToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if names := toolsWith(t, m.MCPURL(), shared); strings.Contains(names, "task_deliver") {
-		t.Errorf("the shared bearer carries the task tools: %s", names)
+	args := func(extra map[string]any) map[string]any {
+		out := map[string]any{"turn": handle}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
 	}
 
-	names := toolsWith(t, m.MCPURL(), token)
-	if !strings.Contains(names, "task_context") || !strings.Contains(names, "task_deliver") {
-		t.Fatalf("the turn's own tool list = %s", names)
+	// Without the handle, the shared bearer reaches nothing: the catalog is
+	// listed, but every call is refused.
+	if names := toolsWith(t, m.MCPURL(), shared); !strings.Contains(names, "task_deliver") {
+		t.Fatalf("the connector catalog = %s", names)
 	}
-	callWith(t, m.MCPURL(), token, "write_file", map[string]any{"path": "notes.txt", "content": "keep me\none line\n"})
+	if err := callErr(t, m.MCPURL(), shared, "read_file", map[string]any{"path": "notes.txt"}); err == nil {
+		t.Error("a call with no handle was served")
+	}
+
+	callWith(t, m.MCPURL(), shared, "write_file", args(map[string]any{"path": "notes.txt", "content": "keep me\none line\n"}))
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || !strings.Contains(string(b), "one line") {
 		t.Fatalf("the turn's write did not land in its own project: %v %q", err, b)
 	}
-	callWith(t, m.MCPURL(), token, "task_deliver", map[string]any{"text": "appended one line; file is two lines"})
+	// A command is never unattended, even under the trusted policy: a job object
+	// bounds a process tree's lifetime, not its rights, so a human must answer.
+	// No approver is listening here, which is exactly the refusal case.
+	if err := callErr(t, m.MCPURL(), shared, "run_command", args(map[string]any{"command": "echo hi"})); err == nil {
+		t.Error("a trusted turn ran a command with nobody to answer for it")
+	}
+	callWith(t, m.MCPURL(), shared, "task_deliver", args(map[string]any{"text": "appended one line; file is two lines"}))
 
+	// The response must end because task_deliver completed it, not because this
+	// test's own context ran out under a loaded machine.
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the turn never completed after task_deliver")
+	}
 	wg.Wait()
 	if code != http.StatusOK {
 		t.Fatalf("responses: %d %s", code, body.String())
@@ -168,24 +190,43 @@ func toolsWith(t *testing.T, url, token string) string {
 
 func callWith(t *testing.T, url, token, name string, args map[string]any) {
 	t.Helper()
+	if err := callErr(t, url, token, name, args); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+// callErr runs one tool call and reports a tool-level error as an error.
+func callErr(t *testing.T, url, token, name string, args map[string]any) error {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil)
 	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url,
 		HTTPClient: &http.Client{Transport: bearerRT{token}}}, nil)
 	if err != nil {
-		t.Fatalf("connect: %v", err)
+		return err
 	}
 	defer sess.Close()
 	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-	if err != nil || res.IsError {
-		t.Fatalf("%s: %v %v", name, err, res)
+	if err != nil {
+		return err
 	}
+	if res.IsError {
+		var sb strings.Builder
+		for _, c := range res.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				sb.WriteString(tc.Text)
+			}
+		}
+		return fmt.Errorf("%s", sb.String())
+	}
+	return nil
 }
 
 type bearerRT struct{ token string }
 
 func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.token)
 	return http.DefaultTransport.RoundTrip(r)
 }

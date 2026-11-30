@@ -57,6 +57,8 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Add the server in ChatGPT web (`chatgpt.com/plugins`) | Needs a public HTTPS MCP endpoint or a Secure MCP Tunnel | BLOCKED — needs an eligible account |
 | Transport ChatGPT accepts | "SSE and streaming HTTP"; cwl serves Streamable HTTP at `/mcp` | BLOCKED — implementation ready, host call unverified |
 | Local/stdio MCP from ChatGPT web | Not supported by OpenAI; the tunnel is the documented path | NOT SUPPORTED (upstream limit) |
+| Connector configured once (fixed catalog + bearer) | The connector's `Authorization` header is fixed at install and a prompt cannot change it, so the server advertises one immutable catalog (`ToolCatalogVersion "1"`, 18 tools) behind one saved bearer | BLOCKED — host call unverified; implementation PASS locally (two independent stateless POSTs, same catalog, same bearer) |
+| Turn identity as a tool argument | The per-turn secret arrives in the prompt text as `Handle: …` and is passed as `turn`; a call without it is refused, a foreign path is refused, and the handle dies on delivery | BLOCKED — depends on how a host relays prompt text; implementation PASS locally (`TestConnectorTurnHandleEndToEnd`, live loopback POSTs against the running provider) |
 | Plan entitlement | Full MCP: Business/Enterprise/Edu; Pro/Plus: custom MCP with read/fetch; Free: not listed | BLOCKED — account-dependent |
 | Write/command tools on Pro/Plus | Write tools are documented for Business/Enterprise | BLOCKED |
 | Host shows the confirmation dialog | Depends on the host rendering MRTR `inputRequests` | BLOCKED — host behaviour |
@@ -100,8 +102,10 @@ unproven and is reported as `starting`, never as `ready`.
 | Answer contract | `TestParsePieceRejectsEmptyAndMultiCall` | PASS |
 | No inference | `/healthz` reports `inference:"none"` (`TestHealthzReportsNoInference`) | PASS |
 | Full Harness | `internal/harness/broker_test.go`: 19 tools under a capability, unknown/released capability refused, unadvertised tool refused, write refused until the operator answers, identical mutation refused | PASS (protocol) |
+| Connector catalog (fixed) | `TestEveryToolThroughRealSession`, `internal/mcpserver` + `internal/app/conn_e2e_test.go`: one bearer and one tool list for the whole process (`ToolCatalogVersion = "1"`), so the ChatGPT connector is installed once; no per-turn header or token | PASS (offline + loopback) |
+| Turn identity by argument | `TestTurnHandleAnswersOnlyItsOwnTurn` + `TestTwoTurnsNeverCross` (harness) and `TestConnectorTurnHandleEndToEnd` (provider wiring): the secret `turn` argument names the task, a call without it is refused, two concurrent turns never read, write or deliver across, and the handle binds nothing after delivery | PASS (offline + loopback) |
 | Automatic Web backend | prompt submission and answer scraping would need DOM automation and session reuse | `AUTOMATIC_WEB_BACKEND_BLOCKED` |
-| Turn-owned tools | `TestCapabilityAnswersOnlyItsOwnTurn` + `TestTwoTurnsNeverCross` (harness) and `TestProviderTurnCapabilityEndToEnd` (provider wiring): a capability's `tools/list` carries `task_context`/`task_deliver`, context returns that turn, deliver records the text into that task, the token binds nothing after delivery, and two concurrent turns never read, write or deliver across | PASS |
+| Turn-owned tools | `TestTurnHandleAnswersOnlyItsOwnTurn` + `TestTwoTurnsNeverCross` (harness) and `TestConnectorTurnHandleEndToEnd` (provider wiring): the fixed catalog carries `task_context`/`task_deliver`, the `turn` argument resolves to that turn, deliver records the text into that task, the handle binds nothing after delivery, and two concurrent turns never read, write or deliver across | PASS |
 | Automatic turn completion | `TestTaskDeliverCompletesTheCodexTurn`: `task_deliver` ends a live `/v1/responses` with exactly the delivered text; live smoke with Codex 0.172.0 + a simulated conversation wrote `auto.txt` and printed the answer, `exit=0`, no `cwl web push`/`finish` | PASS (submission still manual) |
 | Live Codex turn through the handoff | `codex-cli 0.172.0`: `cwl codex launch exec` in `D:\Code\cwl-e2e` → task → `cwl web claim/push/finish` → `done.txt` written through the harness → `exit=0` | PASS (this host) |
 | Dashboard three pages | Overview/settings/logs in Chromium: cards, policy radio, trusted root, launcher state, task table, logs; no console error | PASS (offline state) |
@@ -118,7 +122,7 @@ unproven and is reported as `starting`, never as `ready`.
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |
 | OAuth for the local listener | A static bearer token is simpler and sufficient behind the tunnel; `--mcp.oauth-discovery=disabled` |
-| OS-level sandbox | Out of scope; an approved command runs as the operator |
+| OS-level sandbox | Not implemented. A Windows job object bounds a command's process tree and lifetime only; it does not bound what that process may read, write or reach. No containment exists, so a command is always a human decision and never runs unattended (see `docs/SECURITY.md`) |
 
 ## D. Platform
 

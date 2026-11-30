@@ -25,6 +25,8 @@ launch flags plus the per-call confirmation.
 | Operator's machine | whatever `--allow-exec` permits | opt-in, per-call confirmation, bounded time/output, tree kill |
 | Provider bearer | `$CWL_HOME/secrets/provider-token`, DPAPI-encrypted | `crypto/rand`, 32 bytes, constant-time compare, required on `/v1/*`, `/control/*` and `/harness/*`; reaches Codex only as `CWL_LOCAL_TOKEN` in its environment |
 | Harness capability | memory only, minted per task | 16 random bytes, 15-minute expiry, release or broker shutdown ends it; replay of an identical mutation is refused |
+| Turn handle (`turn` argument) | memory only, minted per waiting turn | 32 random bytes, written only into that turn's own prompt; 15-minute expiry and death on delivery, cancellation or shutdown. It is the only turn identity: a task id or a path authorizes nothing |
+| Connector bearer | `$CWL_HOME/mcp-token` in the private dir | one value for the whole install, because a ChatGPT connector's `Authorization` header is fixed at install and no prompt can change it; it authenticates this machine, and every call still needs a live `turn` handle |
 | Codex configuration | `$CODEX_HOME/cwl.config.toml`, `<CWL_HOME>/codex-catalog.json` | only these two files are written; `config.toml`, `auth.json` and every other profile are never opened for writing; removal refuses files without the `Written by cwl` marker |
 | MCP bearer token for the tunnel client | child environment only (`CWL_MCP_AUTH`), referenced by `--mcp.extra-headers=Authorization: env:CWL_MCP_AUTH` | never written to disk, never in argv (`TestBuildKeepsSecretsOutOfArgv`, live stub capture) |
 
@@ -64,9 +66,13 @@ launch flags plus the per-call confirmation.
 
 ## Known limits
 
-- No OS sandbox. The jail is path-based; an approved command runs with the
-  operator's rights. `ponytail:` upgrade path — AppContainer on Windows or a user
-  namespace on Linux when untrusted tenants must be supported.
+- No OS sandbox, and the claim is now precise: the Windows job object used for
+  commands bounds a process tree's lifetime and membership (`KILL_ON_JOB_CLOSE`,
+  `TerminateJobObject`), not its rights, its filesystem view or its network. So a
+  command never inherits a standing consent, even in a trusted root; it is always
+  answered by a human on this machine. File writes do follow the saved policy.
+  `ponytail:` upgrade path — AppContainer (or a restricted token plus a job
+  object with UI/desktop limits) when unattended command execution is required.
 - The confirmation is enforceable, not advisory: an elicitation-capable host
   answers an MCP `inputRequests` bound to the operation's arguments, and every
   other host is answered on this machine's console by a human (`y <id>`). A host
@@ -74,6 +80,12 @@ launch flags plus the per-call confirmation.
 - Anyone with a shell as the same user can type `y <id>` on that console or read
   the bearer token from the private state dir; the approval UI does not defend
   against a compromised operator account.
+- The connector bearer is static per install (`$CWL_HOME/mcp-token`), by design:
+  a ChatGPT connector's `Authorization` header is set when the operator installs
+  it, and no prompt text can rewrite it. It therefore authenticates only "this
+  machine", never a turn: every call must also carry the live `turn` handle, and
+  that handle exists only in one turn's prompt. Anyone who can read the file can
+  call tools with a handle they also have; the handle dies with its turn.
 - The MCP bearer token is static per install (`$CWL_HOME/mcp-token`); rotation
   means replacing that file and restarting.
 - On Windows the token file's protection is the profile directory's DACL; another

@@ -1,5 +1,7 @@
 package localapi
 
+import "strings"
+
 // The turn bridge: what makes the automatic loop end to end. The tool server
 // can hand the conversation the exact Codex turn it answers (task_context) and
 // take its final answer straight back into that same task (task_deliver), so a
@@ -10,8 +12,8 @@ package localapi
 // own ChatGPT Web conversation produced.
 
 // Ready reports whether this turn still waits for its answer: registered and not
-// yet ended. The turn capability is only live while it does, so a delayed tool
-// call after the answer landed reads and delivers nothing.
+// yet ended. The turn handle is only live while it does, so a delayed tool call
+// after the answer landed reads and delivers nothing.
 func (p *Provider) Ready(task string) bool {
 	t, ok := p.Board().Task(task)
 	if !ok {
@@ -49,34 +51,41 @@ func (p *Provider) Deliver(task, text string) error {
 	return err
 }
 
-// SetCapability records, on the turn itself, the token the conversation presents
-// and the workspace its tools act on, and appends the one paragraph that tells
-// the conversation where to use them. The token is written into that turn's
-// prompt and nowhere else, so the bearer never leaves the task it belongs to and
-// no tool argument can name another.
-func (b *Board) SetCapability(id, token, root, block string) {
+// SetTurn records, on the turn itself, the secret handle the conversation
+// presents and the workspace its tools act on, and appends the one paragraph
+// that tells the conversation where to use them. The handle is written into
+// that turn's prompt and nowhere else.
+func (b *Board) SetTurn(id, handle, root, block string) {
 	t := b.find(id)
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
-	t.job.ToolToken, t.job.ToolRoot = token, root
+	t.job.TurnHandle, t.job.ToolRoot = handle, root
 	if block != "" {
 		t.job.Prompt += "\n\n" + block
 	}
 	t.mu.Unlock()
 }
 
-// toolsBlock is the paragraph a turn's prompt carries when its capability exists.
-func toolsBlock(endpoint, token string) string {
-	if endpoint == "" || token == "" {
+// turnBlock is the paragraph a turn's prompt carries when its handle exists. It
+// names no credential: the `cwl` connector the operator already installed
+// authenticates the machine, and the handle names the turn.
+func turnBlock(endpoint, handle string) string {
+	if handle == "" {
 		return ""
 	}
-	return "## Your own tools (this turn only)\n" +
-		"MCP endpoint: " + endpoint + "\n" +
-		"Bearer: " + token + "\n" +
-		"It serves the workspace tools for this turn's project, plus `task_context`\n" +
-		"(read this turn again) and `task_deliver` (send the final answer straight\n" +
-		"into the Codex task and end it). Call `task_deliver` exactly once, with the\n" +
-		"complete answer, when the work is done and verified."
+	var sb strings.Builder
+	sb.WriteString("## Your turn\n")
+	sb.WriteString("Handle: " + handle + "\n")
+	sb.WriteString("Use your existing `cwl` MCP connector (the one you installed once); do not\n")
+	sb.WriteString("reconfigure it, and there is no new token to add. Call its tools with this\n")
+	sb.WriteString("handle as the `turn` argument. It reaches this turn's project plus\n")
+	sb.WriteString("`task_context` (read this turn again) and `task_deliver` (send the final\n")
+	sb.WriteString("answer straight into the Codex task and end it). Call `task_deliver` exactly\n")
+	sb.WriteString("once, with the complete answer, when the work is done and verified.")
+	if endpoint != "" {
+		sb.WriteString("\nEndpoint: " + endpoint)
+	}
+	return sb.String()
 }

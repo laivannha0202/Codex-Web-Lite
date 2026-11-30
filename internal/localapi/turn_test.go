@@ -9,9 +9,8 @@ import (
 	"time"
 )
 
-// bridgeMinted reports what the provider minted, so the test can prove the
-// capability exists before any tool call can arrive and names that turn's own
-// root.
+// bridgeMinted reports what the provider minted, so the test can prove the turn
+// handle exists before any tool call can arrive and names that turn's own root.
 type bridgeMinted struct{ minted chan [2]string }
 
 func (b bridgeMinted) MintTurn(task, dir string) (string, string, error) {
@@ -50,7 +49,7 @@ func TestTaskDeliverCompletesTheCodexTurn(t *testing.T) {
 			t.Fatalf("minted for %q, want the registered task %q", got[0], id)
 		}
 		if got[1] == "" {
-			t.Fatal("the capability names no workspace, so its tools would act on the wrong root")
+			t.Fatal("the handle names no workspace, so its tools would act on the wrong root")
 		}
 		// The block is appended right after the mint, so poll for it instead of
 		// racing the provider's goroutine.
@@ -62,12 +61,12 @@ func TestTaskDeliverCompletesTheCodexTurn(t *testing.T) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the turn's prompt does not carry its capability: %v %q", err, prompt)
+				t.Fatalf("the turn's prompt does not carry its handle: %v %q", err, prompt)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("no capability was minted, so the task tools would not exist")
+		t.Fatal("no turn handle was minted, so the task tools would not work")
 	}
 
 	if err := p.Deliver(id, "wrote the line; `go test ./...` is green"); err != nil {

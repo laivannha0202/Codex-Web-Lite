@@ -590,17 +590,19 @@ func (s *sink) fail(msg string) {
 // drive mirrors the task into the Codex response until the Web conversation
 // answers, asks for a tool, or ends.
 func (s *sink) drive(ctx context.Context, b *Board, id string) error {
-	// The capability exists before the prompt is rendered, so the first request
-	// the conversation makes already carries its own turn and its own workspace.
+	// The handle exists before the prompt is rendered, so the first request the
+	// conversation makes already names its own turn and its own workspace. It is
+	// a tool argument, not a bearer: the connector's Authorization header cannot
+	// be changed from a prompt, and the operator installed it once.
 	auto := false
 	if s.turn != nil {
-		tok, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id))
+		handle, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id))
 		if err != nil {
-			// No capability means no automatic tools this turn; the labelled
-			// manual handoff still works, so this is logged, not fatal.
+			// No handle means no automatic tools this turn; the labelled manual
+			// handoff still works, so this is logged, not fatal.
 			s.notes = append(s.notes, "tools: "+err.Error())
 		} else {
-			b.SetCapability(id, tok, root, toolsBlock(s.toolsURL, tok))
+			b.SetTurn(id, handle, root, turnBlock(s.toolsURL, handle))
 			auto = s.toolsURL != ""
 		}
 	}
@@ -649,6 +651,13 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 			continue
 		}
 		if task.State == "done" {
+			// The answer may have landed between the drain above and this state
+			// read: one more drain, so a delivered turn never reports empty.
+			for _, p := range b.Texts(id) {
+				if strings.TrimSpace(p) != "" {
+					s.textOut(p)
+				}
+			}
 			if len(s.items) == 0 {
 				return fmt.Errorf("the ChatGPT Web turn ended without an answer, so nothing was sent to Codex%s", notesSuffix(s.notes))
 			}

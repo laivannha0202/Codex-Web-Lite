@@ -31,14 +31,9 @@ type HTTPOptions struct {
 	Ready     *Health          // liveness, optional
 	Approvals *approval.Engine // local operator gate; nil refuses every side effect
 	// Server builds the MCP server for one request. Nil is the plain tool
-	// engine; the provider passes a factory so the same stateless endpoint also
-	// carries the task tools of the turn being answered.
-	Server func(w *workspace.Workspace) *mcp.Server
-	// Endpoint resolves that server from the caller's own bearer instead: a
-	// capability minted for a waiting turn gets that turn's tools and that
-	// turn's workspace, so two conversations never share either. It wins over
-	// Server.
-	Endpoint *Endpoint
+	// engine for a local client; the provider passes the connector server, whose
+	// catalog is fixed and whose per-turn identity is a tool argument.
+	Server func() *mcp.Server
 }
 
 // Health is the liveness state /healthz reports. It carries no secret and no
@@ -258,59 +253,27 @@ func bearer(token string, next http.Handler) http.Handler {
 }
 
 // Handler is the guarded MCP endpoint alone, for a caller that mounts it in
-// its own listener (the provider serves the turn's tools beside its Responses
+// its own listener (the provider serves the connector beside its Responses
 // port). Stateless on purpose: every tunnel command is its own POST carrying no
 // session id, and the 2026-07-28 discovery probe sends a bare
 // `server/discover` with no session at all. Stateless serves both shapes.
 //
-// With Endpoint set, the caller's bearer decides which session answers: a
-// capability minted for a waiting turn gets that turn's tools and that turn's
-// workspace, every other accepted bearer gets the shared one.
+// The bearer authenticates the machine and is the same for every turn, because
+// that is all the ChatGPT connector can hold. Which Codex turn a call belongs
+// to is the secret `turn` argument, resolved per call by the server itself.
 func Handler(w *workspace.Workspace, version string, opts HTTPOptions) (http.Handler, error) {
 	if len(opts.Token) < 32 {
 		return nil, errors.New("mcp: a bearer token of at least 32 characters is required")
 	}
-	ep := opts.Endpoint
-	if ep == nil {
-		if path := opts.Path; path != "" && !strings.HasPrefix(path, "/") {
-			return nil, fmt.Errorf("mcp: --path %q must start with /", path)
-		}
-		srv := New(w, version, opts.Approvals)
-		ep = NewEndpoint(func() *workspace.Workspace { return w }, nil)
-		ep.sess = srv
+	if path := opts.Path; path != "" && !strings.HasPrefix(path, "/") {
+		return nil, fmt.Errorf("mcp: --path %q must start with /", path)
 	}
-	guard := bearerE(opts.Token, ep)
-	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		srv, _ := ep.Server(r.Context(), tokenOf(r))
-		return srv
-	}, &mcp.StreamableHTTPOptions{Stateless: true})
-	return guard(h), nil
-}
-
-// bearerE is bearer plus the capability check: the shared bearer is always
-// accepted, and so is any token the endpoint can bind to a waiting turn. A
-// well-formed token that names no turn is refused with the same static 401, so
-// a stale connector learns nothing about the board.
-func bearerE(shared string, ep *Endpoint) func(http.Handler) http.Handler {
-	want := []byte(shared)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			ok := subtle.ConstantTimeCompare([]byte(got), want) == 1
-			if !ok && len(got) >= 32 {
-				_, ok = ep.src.Bind(r.Context(), got)
-			}
-			if !ok {
-				rw.Header().Set("WWW-Authenticate", `Bearer realm="cwl"`)
-				http.Error(rw, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(rw, r)
-		})
+	srv := opts.Server
+	if srv == nil {
+		one := New(w, version, opts.Approvals)
+		srv = func() *mcp.Server { return one }
 	}
-}
-
-// tokenOf is the bearer this request presented, already validated.
-func tokenOf(r *http.Request) string {
-	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv() },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	return bearer(opts.Token, h), nil
 }

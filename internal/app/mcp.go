@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
-	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
 // mcpAddr is the loopback endpoint the Secure MCP Tunnel forwards to when the
@@ -34,19 +34,21 @@ func mcpAddr(providerAddr string) string {
 // MCPAddr is where the tool endpoint listens, for the tunnel page.
 func (m *Manager) MCPAddr() string { return mcpAddr(m.SettingsQuiet().Provider.ProviderAddr()) }
 
-// MCPToken is the bearer the shared connector presents. A turn's own capability
-// is a different token and reaches only that turn.
+// MCPToken is the bearer the operator's ChatGPT connector holds. It authenticates
+// this machine and is the same for every turn, because that is all a connector's
+// settings can carry; the secret `turn` argument names the turn.
 func (m *Manager) MCPToken() (string, error) { return mcpserver.LoadOrCreateToken() }
 
-// MCPURL is the endpoint a turn's capability is served on, written into that
-// turn's prompt so the conversation can reach its own tools.
+// MCPURL is the endpoint the connector reaches. It is fixed for the life of the
+// install, so the operator's connector never needs reconfiguring per turn.
 func (m *Manager) MCPURL() string { return "http://" + m.MCPAddr() + "/mcp" }
 
-// serveTurnTools starts the tool endpoint the conversation reaches. Its session
-// and its workspace are resolved per request from the bearer: a capability minted
-// for one waiting turn gets that turn's tools in that turn's own project, and the
-// shared bearer gets the read-only tool server. No request can act on another
-// turn's workspace.
+// serveTurnTools starts the endpoint the ChatGPT connector reaches.
+//
+// The catalog and the bearer are fixed for the whole process: the connector is
+// installed once. Everything that differs per turn — task, workspace, consent —
+// is resolved from the secret `turn` argument each call carries, and a finished
+// turn's handle stops resolving. A task id on its own authorizes nothing.
 func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	if r.harness == nil {
 		return nil
@@ -56,20 +58,13 @@ func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	if err != nil {
 		return err
 	}
-	var (
-		smu  sync.Mutex
-		once *workspace.Workspace
-	)
-	shared := func() *workspace.Workspace {
-		smu.Lock()
-		defer smu.Unlock()
-		if once == nil {
-			once = m.sharedWorkspace(cfg)
-		}
-		return once
-	}
-	ep := mcpserver.NewEndpoint(shared, r.harness)
-	handler, err := mcpserver.Handler(nil, m.opt.Version, mcpserver.HTTPOptions{Token: tok, Endpoint: ep})
+	// One server, one catalog, one bearer for the whole process. A manual-policy
+	// turn asks the same approval queue the dashboard shows; a trusted one runs
+	// its saved policy.
+	srv := mcpserver.NewConnServer(r.harness, r.harness.Approvals(), m.opt.Version)
+	handler, err := mcpserver.Handler(nil, m.opt.Version, mcpserver.HTTPOptions{
+		Token: tok, Server: func() *mcp.Server { return srv },
+	})
 	if err != nil {
 		return err
 	}
@@ -81,29 +76,20 @@ func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	if err != nil {
 		return fmt.Errorf("app: tool endpoint %s: %w", mcpAddr(cfg.ProviderAddr()), err)
 	}
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	httpSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(sctx)
-		// The endpoint owns one workspace handle per live turn; the shared one is
-		// this function's, and both close with the provider.
-		ep.Close()
-		smu.Lock()
-		if once != nil {
-			_ = once.Close()
-			once = nil
-		}
-		smu.Unlock()
+		_ = httpSrv.Shutdown(sctx)
 	}()
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			m.logf("tool endpoint: %s", localapi.Redact(err.Error()))
 		}
 	}()
-	m.logf("tool endpoint on http://%s/mcp: one capability per Codex turn (task_context, task_deliver); the shared bearer is read-only",
-		ln.Addr())
+	m.logf("tool endpoint on http://%s/mcp: catalog %s, one bearer, one handle per Codex turn (task_context, task_deliver)",
+		ln.Addr(), mcpserver.ToolCatalogVersion)
 	return nil
 }
 
@@ -164,20 +150,6 @@ func (m *Manager) serveTunnel(ctx context.Context, r *providerRun) {
 		m.mu.Unlock()
 		m.logf("tunnel %s%s", st.State, detailSuffix(st.Detail))
 	})
-}
-
-// sharedWorkspace is what a caller without a capability gets: the first trusted
-// root, read-only. It is never a turn's workspace, so it cannot be used to write
-// into a project a turn is working in.
-func (m *Manager) sharedWorkspace(cfg config.Provider) *workspace.Workspace {
-	for _, root := range cfg.Roots {
-		w, err := workspace.Open(root, workspace.Policy{})
-		if err == nil {
-			return w
-		}
-		m.logf("tool endpoint: shared root %s: %s", root, localapi.Redact(err.Error()))
-	}
-	return nil
 }
 
 // turnSource is the broker's view of the provider: one string out, one back, and

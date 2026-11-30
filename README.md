@@ -12,7 +12,9 @@
    Codex nhường bộ tool cho `cwl`: cuộc trò chuyện gọi chính các tool đó, đọc lại
    đúng lượt (`task_context`) và trả câu trả lời cuối về đúng task
    (`task_deliver`) — không cần `cwl web push`/`finish`; sandbox của Codex vẫn
-   giữ nguyên.
+   giữ nguyên. Connector `cwl` cài **một lần**: catalog tool và bearer cố định,
+   mỗi lượt chỉ khác nhau ở tham số bí mật `turn` (in trong prompt của chính lượt
+   đó), nên không phải cấu hình lại xác thực và không có bearer nào trong prompt.
 
 Không đọc session trình duyệt, không trích cookie, không dùng API key, không gọi
 endpoint model nào, không chạy model thay thế, không vá binary. Tự động gửi prompt
@@ -117,12 +119,15 @@ Không còn hai hộp kiểm write/exec. Chính sách là nguồn duy nhất, l�
 |---|---|---|
 | `read-only` | từ chối | từ chối |
 | `manual` | hỏi **một lần cho mỗi loại tool**, sau đó cả phiên chạy theo câu trả lời đó | như trên |
-| `autonomous` | chạy ngay trong trusted root | chạy ngay trong trusted root |
+| `autonomous` | chạy ngay trong trusted root | ghi: chạy ngay; lệnh: vẫn hỏi, vì không có containment cấp OS |
 
 Thư mục tin cậy là thư mục **cha**; mọi dự án con bên trong được nhận tự động,
 kể cả dự án vừa tạo. Thư mục ngoài danh sách bị từ chối ngay ở broker.
 `autonomous` không mở sandbox: Codex vẫn `sandbox_mode = "workspace-write"`, và
-`os.Root` vẫn chặn đường dẫn ra ngoài root.
+`os.Root` vẫn chặn đường dẫn ra ngoài root. Windows Job Object chỉ giới hạn
+vòng đời và thành viên của cây tiến trình — không giới hạn quyền, tầm nhìn file
+hay mạng — nên lệnh (`run_command`, `run_build`, `run_tests`) luôn cần người
+duyệt, kể cả trong trusted root.
 
 Trong phiên Full Harness, `cwl` chạy tool call thay Codex: kết quả tool quay lại
 chính task Web ở lượt sau, nên một lượt Codex đi được nhiều vòng đọc/ghi/test.
@@ -180,7 +185,8 @@ trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên t�
 ## Giới hạn
 
 - Không có sandbox cấp OS: `os.Root` chặn đường dẫn, nhưng lệnh đã được duyệt vẫn
-  chạy bằng quyền người dùng.
+  chạy bằng quyền người dùng. Vì vậy lệnh không bao giờ chạy unattended; đường
+  nâng cấp: AppContainer hoặc restricted token + job object giới hạn UI.
 - Chưa có phiên ChatGPT thật nào gọi vào server. Tunnel id đã có; runtime key
   chưa nằm trong vault của máy này, nên trạng thái tunnel dừng ở `starting` và
   được báo đúng như vậy, không bao giờ giả `ready`.

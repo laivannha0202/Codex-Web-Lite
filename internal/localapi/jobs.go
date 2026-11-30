@@ -112,13 +112,13 @@ type Task struct {
 	Prompt    string `json:"prompt,omitempty"`
 	Step      int    `json:"step"`
 	Tools     int    `json:"tool_calls"`
-	// ToolToken and ToolRoot are this turn's own tool capability: the secret the
-	// conversation authenticates with, and the directory its tools act on. They
-	// are written once, before the prompt is rendered, and never listed.
-	ToolToken string    `json:"-"`
-	ToolRoot  string    `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	// TurnHandle and ToolRoot are this turn's own binding: the secret handle the
+	// conversation presents as the `turn` argument, and the directory its tools
+	// act on. Written once, before the prompt is rendered, and never listed.
+	TurnHandle string    `json:"-"`
+	ToolRoot   string    `json:"-"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 // call is one native tool call waiting for Codex to run it.

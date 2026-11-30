@@ -65,29 +65,20 @@ func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mc
 // workspace runs writes and commands allowed by its policy without asking per
 // call. The caller sets it only from saved operator consent.
 func NewTrusted(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust) *mcp.Server {
-	return NewTaskServer(w, version, approvals, trust, nil)
+	return NewTaskServer(w, version, approvals, trust)
 }
 
-// NewTaskServer is NewTrusted plus the task bridge: task_context and
-// task_deliver become part of the surface, bound by the caller to one turn.
-func NewTaskServer(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust, bridge TaskBridge) *mcp.Server {
+// NewTaskServer is NewTrusted for the harness broker's in-process session: the
+// same 19-tool catalog a local MCP client gets, with the operator's policy.
+func NewTaskServer(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
-		Instructions: instructionsPolicy(w, approvals != nil, trust.Trusted) + bridgeNote(bridge),
+		Instructions: instructionsPolicy(w, approvals != nil, trust.Trusted),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trust: trust, bridge: bridge}
+	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trust: trust}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
-	registerBridgeTools(s, b)
 	return s
-}
-
-// bridgeNote tells the conversation how to read and finish the turn it answers.
-func bridgeNote(bridge TaskBridge) string {
-	if bridge == nil {
-		return ""
-	}
-	return " This conversation answers one Codex turn: read it with task_context when it is not in this chat, and finish it with task_deliver exactly once, passing the complete final answer."
 }
 
 func instructions(w *workspace.Workspace, localApproval bool) string {
@@ -124,38 +115,6 @@ func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) str
 		"Nothing here runs model inference: reasoning happens in this conversation."
 }
 
-// serverConfig is what one tool server is bound to: its workspace, and — for a
-// provider turn — the capability that names the turn it answers. The capability
-// is the only source of turn identity, so no tool argument can reach another
-// task.
-type serverConfig struct {
-	w          *workspace.Workspace
-	src        CapabilitySource
-	capability string // empty outside a provider turn
-}
-
-// NewServer builds one tool server from a config, for the caller that resolves
-// its workspace per request (the provider endpoint).
-func NewServer(c serverConfig) *mcp.Server {
-	// A turn's workspace carries the operator's policy already: no approver means
-	// "the root and these flags were the consent", which is exactly what the
-	// provider saves. The shared server keeps the old default (no standing trust).
-	trust := Trust{Trusted: c.capability != "" && c.w.Policy.Approve == nil && (c.w.Policy.Write || c.w.Policy.Exec)}
-	var bridge TaskBridge
-	if c.capability != "" && c.src != nil {
-		bridge = capabilityBridge{src: c.src, capability: c.capability}
-	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: Version}, &mcp.ServerOptions{
-		Instructions: instructionsPolicy(c.w, false, trust.Trusted) + bridgeNote(bridge),
-	})
-	b := &bindings{w: c.w, started: time.Now(), version: Version, trust: trust, bridge: bridge}
-	registerReadTools(s, b)
-	registerWriteTools(s, b)
-	registerMeta(s, b)
-	registerBridgeTools(s, b)
-	return s
-}
-
 // bindings carry per-process state into the handlers.
 type bindings struct {
 	w         *workspace.Workspace
@@ -167,8 +126,6 @@ type bindings struct {
 	// trusted session runs without a per-call question. It is only ever set by
 	// the operator's own policy, never by a tool argument.
 	trust Trust
-	// bridge is the turn this session answers; nil for every non-provider use.
-	bridge TaskBridge
 }
 
 // Trust is the operator's standing consent, split by policy: Trusted skips
@@ -178,6 +135,19 @@ type Trust struct {
 	Trusted    bool
 	Remembered func(tool string) bool
 	Remember   func(tool string)
+}
+
+// commandTool reports whether a tool runs a program. Those never inherit the
+// standing consent: Windows job objects bound a command's process tree and
+// lifetime, they do not bound what that process may read, write or reach. No OS
+// containment exists here, so every command is a human decision, trusted root
+// or not.
+func commandTool(tool string) bool {
+	switch tool {
+	case "run_command", "run_build", "run_tests":
+		return true
+	}
+	return false
 }
 
 // approvalKey is the input-request id used for a confirmation. A retry carries
