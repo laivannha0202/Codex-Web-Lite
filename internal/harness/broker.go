@@ -80,6 +80,9 @@ type Broker struct {
 	sess   *mcp.ClientSession
 	used   map[string]bool // replay ledger, per grant
 	closed bool
+
+	remMu sync.Mutex
+	rem   map[string]bool // remembered "manual approval" answers for this run
 }
 
 type grant struct {
@@ -292,10 +295,16 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	}
 	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec}
 	if b.opt.Trusted {
-		// One gate, not two: the operator's policy already authorized this root,
-		// so the workspace layer must not also wait for a human that is not
-		// there. A nil approver is the documented unattended behaviour.
+		// One policy, not three: the operator chose "autonomous inside a trusted
+		// root", so the workspace layer must not also wait for a human. A nil
+		// approver is the documented unattended behaviour.
 		pol.Approve = nil
+	} else {
+		// "Manual approval" asks once per kind of side effect and then remembers
+		// that answer for this session, so a 40-file refactor is one answer, not
+		// forty. The remembered set is per broker (per provider run) and dies
+		// with it.
+		pol.AllowApprove = b.remembered
 	}
 	w, err := workspace.Open(root, pol)
 	if err != nil {
@@ -306,7 +315,9 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	// The operator's standing authorization: this root is trusted and the write
 	// and exec flags were their own consent, so a side effect inside it runs
 	// without a second question. Nothing here widens the OS sandbox.
-	srv := mcpserver.NewTrusted(w, b.opt.Version, b.gate, b.opt.Trusted)
+	srv := mcpserver.NewTrusted(w, b.opt.Version, b.gate, mcpserver.Trust{
+		Trusted: b.opt.Trusted, Remembered: b.remembered, Remember: b.Remember,
+	})
 	t1, t2 := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, t1, nil)
 	if err != nil {
@@ -322,6 +333,24 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	b.opt.Root = root
 	b.logf("harness: native tool server ready for %s (write %v, exec %v)", root, b.opt.AllowWrite, b.opt.AllowExec)
 	return nil
+}
+
+// remembered reports the answers this run has already been given. One map, one
+// mutex, no expiry beyond the process: a restart asks again.
+func (b *Broker) remembered(tool string) bool {
+	b.remMu.Lock()
+	defer b.remMu.Unlock()
+	return b.rem[tool]
+}
+
+// Remember records the operator's standing answer for one tool.
+func (b *Broker) Remember(tool string) {
+	b.remMu.Lock()
+	defer b.remMu.Unlock()
+	if b.rem == nil {
+		b.rem = map[string]bool{}
+	}
+	b.rem[tool] = true
 }
 
 // resolveRoot maps a turn directory to the one root its tool session serves: the

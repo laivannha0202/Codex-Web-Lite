@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cwl — bảng điều khiển</title>
+<title>cwl — Codex Web Lite</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -12,16 +12,9 @@
   <span id="pill" class="pill">…</span>
   <nav id="nav">
     <button data-page="overview" class="on">Tổng quan</button>
-    <button data-page="provider">Provider</button>
-    <button data-page="codex">Codex</button>
-    <button data-page="connections">Kết nối</button>
-    <button data-page="workspaces">Workspace</button>
-    <button data-page="approvals">Duyệt <span id="nav-pend" class="badge hidden">0</span></button>
-    <button data-page="tools">MCP Tools</button>
-    <button data-page="logs">Logs</button>
     <button data-page="settings">Cài đặt</button>
-    <button data-page="diagnostics">Chẩn đoán</button>
-    <button data-page="about">Giới thiệu</button>
+    <button data-page="logs">Logs</button>
+    <button id="theme" class="ghost" title="Đổi giao diện sáng/tối">◐</button>
   </nav>
 </header>
 
@@ -29,152 +22,128 @@
 <p id="ov-error" class="err hidden" role="alert"></p>
 
 <section id="page-overview" class="page on">
-  <div id="wizard" class="hidden">
-    <h2>Thiết lập lần đầu</h2>
-    <ol>
-      <li>Chọn một workspace (tab <b>Workspace</b>): thư mục dự án mà ChatGPT được phép đọc/ghi.</li>
-      <li>Tạo một kết nối (tab <b>Kết nối</b>): Tunnel ID + quyền ghi/lệnh.</li>
-      <li>Lưu Runtime API key cho kết nối đó; key nằm trong keystore của Windows, không nằm trong file cấu hình.</li>
-      <li>Bấm <b>Bắt đầu</b>; khi Tunnel = <b>ready</b> thì dùng plugin ChatGPT.</li>
-    </ol>
-    <div class="row"><button class="primary" data-goto="workspaces">Tạo workspace</button><button data-goto="connections">Tạo kết nối</button></div>
+  <div id="wizard" class="wizard hidden">
+    <h2>Thiết lập một lần</h2>
+    <ol id="wiz-steps"></ol>
+    <div class="row">
+      <button class="primary" id="wiz-install">Cài đặt / sửa ngay</button>
+      <button id="wiz-root">Thêm thư mục tin cậy…</button>
+      <button data-goto="settings">Mở cài đặt nâng cao</button>
+    </div>
+    <p id="wiz-out" class="hint mono"></p>
   </div>
-  <h2>Tổng quan</h2>
+
+  <h2>Trạng thái</h2>
   <div class="cards">
-    <div class="card"><div class="k">Trạng thái</div><div class="v" id="ov-state">—</div></div>
-    <div class="card"><div class="k">Kết nối</div><div class="v" id="ov-conn">—</div></div>
-    <div class="card"><div class="k">Workspace</div><div class="v mono" id="ov-ws">—</div></div>
-    <div class="card"><div class="k">Tunnel</div><div class="v" id="ov-tun">—</div></div>
-    <div class="card"><div class="k">MCP</div><div class="v mono" id="ov-mcp">—</div></div>
-    <div class="card"><div class="k">Đang chờ duyệt</div><div class="v" id="ov-pend">0</div></div>
-    <div class="card"><div class="k">Thời gian chạy</div><div class="v" id="ov-up">—</div></div>
+    <div class="card"><div class="k">Runtime</div><div class="v" id="ov-runtime">—</div></div>
+    <div class="card"><div class="k">Provider (Codex → cwl)</div><div class="v" id="ov-provider">—</div></div>
+    <div class="card"><div class="k">ChatGPT Web</div><div class="v" id="ov-web">—</div></div>
+    <div class="card"><div class="k">Codex native</div><div class="v" id="ov-codex">—</div></div>
+    <div class="card"><div class="k">Lệnh toàn cục</div><div class="v" id="ov-launcher">—</div></div>
+    <div class="card"><div class="k">Model catalog</div><div class="v" id="ov-models">—</div></div>
+    <div class="card"><div class="k">Chính sách thực thi</div><div class="v" id="ov-policy">—</div></div>
+    <div class="card"><div class="k">Tunnel (tuỳ chọn)</div><div class="v" id="ov-tunnel">—</div></div>
+    <div class="card"><div class="k">Phiên đang chạy</div><div class="v" id="ov-sessions">0</div></div>
   </div>
   <p id="ov-detail" class="hint"></p>
+
+  <h3>Phiên Codex và thư mục</h3>
+  <table id="t-sessions"><thead><tr><th>Session</th><th>Thư mục</th><th>Task</th></tr></thead><tbody></tbody></table>
+  <p class="hint">Thư mục là thư mục Codex thực sự đang mở, không phải lựa chọn sẵn.</p>
+
+  <h3>Task đang chờ ChatGPT Web</h3>
+  <table id="t-tasks"><thead><tr><th>Task</th><th>Bước</th><th>Session</th><th></th></tr></thead><tbody></tbody></table>
+  <p class="hint"><b>Nhận</b> hiện prompt để dán vào hội thoại ChatGPT Web của bạn; <b>Huỷ</b> là dừng khẩn cấp task đó.</p>
+  <pre id="pv-claim" class="logs hidden"></pre>
+
+  <h3 id="ap-wrap" class="hidden">Đang chờ bạn duyệt</h3>
+  <table id="t-ap" class="hidden"><thead><tr><th>Việc</th><th>Chi tiết</th><th></th></tr></thead><tbody></tbody></table>
+  <p class="hint hidden" id="ap-hint">Chính sách <b>duyệt từng lần</b>: trả lời một lần cho mỗi loại thao tác, phần còn lại của phiên chạy theo câu trả lời đó.</p>
+
   <div class="row">
-    <label>Kết nối <select id="ov-pick"></select></label>
-    <label>Workspace <select id="ov-ws-pick"></select></label>
-    <button id="ov-start" class="primary">Bắt đầu</button>
-    <button id="ov-stop">Dừng</button>
-    <button id="ov-restart">Khởi động lại</button>
-    <button id="ov-reconnect">Kết nối lại &amp; kiểm tra</button>
+    <button class="primary" id="ov-launch">Mở Codex ở đây</button>
+    <button id="ov-provider-start">Bật provider</button>
+    <button class="danger" id="ov-stop-all">Dừng khẩn cấp</button>
     <a class="btn" href="https://chatgpt.com/" target="_blank" rel="noreferrer">Mở ChatGPT</a>
   </div>
-  <p class="hint">Chọn workspace ở đây để chạy kết nối với dự án khác cho lần chạy này. Đổi workspace sẽ huỷ mọi yêu cầu duyệt còn treo.</p>
-  <div id="ov-approvals"></div>
 </section>
 
-<section id="page-provider" class="page">
-  <h2>Model Provider — ChatGPT Web handoff</h2>
-  <p class="hint">Codex gọi endpoint này như một Responses API, nhưng <b>không có suy luận nào ở đây</b>. Mỗi lượt của Codex thành một <i>task</i>: bạn dán prompt vào chính cuộc trò chuyện ChatGPT Web của mình, rồi trả câu trả lời về. cwl không đọc cookie, không điều khiển trình duyệt, không dùng API key hay model nào khác.</p>
-  <div class="cards">
-    <div class="card wide"><div class="k">Endpoint</div><div class="v mono" id="pv-url">—</div></div>
-    <div class="card"><div class="k">Trạng thái</div><div class="v" id="pv-state">—</div></div>
-    <div class="card"><div class="k">Model</div><div class="v" id="pv-count">0</div></div>
-    <div class="card"><div class="k">Full Harness (tool native)</div><div class="v" id="pv-harness">—</div></div>
-    <div class="card"><div class="k">Quyền thực thi</div><div class="v" id="pv-policy">—</div></div>
-    <div class="card"><div class="k">Bearer riêng của cwl</div><div class="v" id="pv-token">—</div></div>
-    <div class="card"><div class="k">Nguồn trạng thái</div><div class="v" id="pv-live">—</div></div>
-  </div>
-  <p id="pv-error" class="err hidden" role="alert"></p>
+<section id="page-settings" class="page">
+  <h2>Cài đặt</h2>
+
+  <h3>Chính sách thực thi — một lựa chọn duy nhất</h3>
+  <form id="f-policy" class="grid">
+    <label class="chk"><input type="radio" name="policy" value="read-only"> <b>Chỉ đọc</b> — mọi ghi và lệnh bị từ chối</label>
+    <label class="chk"><input type="radio" name="policy" value="manual"> <b>Duyệt từng lần</b> — hỏi trước mỗi lần ghi/chạy</label>
+    <label class="chk"><input type="radio" name="policy" value="autonomous"> <b>Tự chạy trong thư mục tin cậy</b> — không hỏi lại</label>
+    <div class="row"><button class="primary">Lưu chính sách</button></div>
+  </form>
+  <p class="hint">Chính sách được lưu và giữ nguyên qua khởi động lại, nâng cấp. Không có hộp kiểm thứ hai nào mâu thuẫn với nó.</p>
+
+  <h3>Thư mục tin cậy (một lần cho cả cây dự án)</h3>
+  <table id="t-roots"><thead><tr><th>Thư mục</th><th></th></tr></thead><tbody></tbody></table>
   <div class="row">
-    <button id="pv-start" class="primary">Start</button>
-    <button id="pv-stop">Stop</button>
-    <button id="pv-test">Test Provider</button>
-    <button id="pv-rotate">Đổi bearer</button>
+    <input id="root-path" placeholder="D:\Code" spellcheck="false">
+    <button id="root-pick">Chọn…</button>
+    <button id="root-add" class="primary">Thêm</button>
   </div>
+  <p class="hint">Khai báo thư mục cha; mọi dự án con bên trong được nhận tự động, kể cả dự án tạo mới. Không thêm cả ổ đĩa.</p>
+
+  <h3>Provider và Codex</h3>
   <form id="f-provider" class="grid" autocomplete="off">
     <label>Địa chỉ loopback <input name="addr" placeholder="127.0.0.1:8766" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
     <label>Chờ mỗi lượt (giây) <input name="timeout_s" type="number" min="30" max="3600" value="900"></label>
-    <label class="chk"><input type="checkbox" name="harness"> Bật Full Harness (ChatGPT Web được gọi tool native)</label>
-    <label class="chk"><input type="checkbox" name="harness_write"> Cho Harness ghi tệp</label>
-    <label class="chk"><input type="checkbox" name="harness_exec"> Cho Harness chạy lệnh</label>
+    <label class="chk"><input type="checkbox" name="harness"> Bật tool native cho ChatGPT Web (Full Harness)</label>
     <div class="row"><button class="primary">Lưu</button></div>
   </form>
-  <h3>Trusted roots</h3>
-  <p class="hint">Codex mở thư mục nào trong danh sách này thì ChatGPT Web mới được dùng tool ở đó. Thư mục khác bị từ chối ngay, không hỏi. Không thêm cả ổ đĩa.</p>
-  <table id="t-roots"><thead><tr><th>Thư mục</th><th></th></tr></thead><tbody></tbody></table>
+
+  <h3>Tích hợp Codex</h3>
+  <table class="kv">
+    <tr><td>Codex gốc</td><td class="mono" id="cx-bin">—</td></tr>
+    <tr><td>Phiên bản</td><td id="cx-ver">—</td></tr>
+    <tr><td>Lệnh <code>codex</code></td><td class="mono" id="cx-state">—</td></tr>
+  </table>
   <div class="row">
-    <input id="root-path" placeholder="D:\Code\project" spellcheck="false">
-    <button id="root-pick">Chọn…</button>
-    <button id="root-add" class="primary">Thêm root</button>
+    <button class="primary" id="cx-install">Cài đặt / sửa</button>
+    <button id="cx-remove">Gỡ tích hợp</button>
+    <button id="cx-diagnose">Codex thấy model nào</button>
+    <button id="pv-rotate">Đổi bearer</button>
   </div>
-  <h3>Chính sách thực thi</h3>
-  <form id="f-policy" class="grid">
-    <label class="chk"><input type="radio" name="policy" value="read-only"> Chỉ đọc — mọi ghi và lệnh bị từ chối</label>
-    <label class="chk"><input type="radio" name="policy" value="manual"> Hỏi từng lần — mặc định</label>
-    <label class="chk"><input type="radio" name="policy" value="autonomous"> Tự chạy trong trusted root — không hỏi lại</label>
-    <div class="row"><button class="primary">Lưu chính sách</button></div>
+  <pre id="cx-diag" class="logs hidden"></pre>
+
+  <h3>Nâng cao</h3>
+  <form id="f-settings" class="grid">
+    <label>Địa chỉ dashboard <input name="addr" placeholder="127.0.0.1:8788" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
+    <label class="chk"><input type="checkbox" name="exec"> Cho dashboard chạy tunnel-client <code>--version</code></label>
+    <div class="row"><button class="primary">Lưu cài đặt</button></div>
   </form>
-  <h3>Task đang chờ</h3>
-  <p class="hint">Mỗi dòng là một lượt Codex đang đứng chờ. <b>Claim</b> hiện prompt để dán; <b>Huỷ</b> là emergency stop. Trong terminal: <code>cwl web tasks</code>, <code>cwl web claim &lt;id&gt;</code>, <code>cwl web push &lt;id&gt; --file answer.txt</code>.</p>
-  <table id="t-tasks"><thead><tr><th>Task</th><th>Trạng thái</th><th>Owner</th><th>Prompt</th><th></th></tr></thead><tbody></tbody></table>
-  <pre id="pv-claim" class="logs hidden"></pre>
-  <p id="pv-test-out" class="hint mono"></p>
-  <h3>Suy luận tự động — BLOCKED</h3>
-  <p class="hint">Tự động gửi prompt vào chatgpt.com rồi đọc câu trả lời không thể làm hợp pháp trong bản Go-only này (không DOM automation, không cookie). Trạng thái: <code>AUTOMATIC_WEB_BACKEND_BLOCKED</code>. Đường hợp lệ duy nhất là handoff thủ công ở trên.</p>
-</section>
+  <p class="hint">Đổi địa chỉ dashboard có hiệu lực ở lần khởi động sau. Chỉ loopback được chấp nhận.</p>
+  <p class="hint mono" id="settings-path"></p>
 
-<section id="page-codex" class="page">
-  <h2>Codex Integration</h2>
-  <p class="hint">Cài đặt chỉ ghi một profile <code>cwl.config.toml</code> và file catalog trong CODEX_HOME. Không sửa <code>config.toml</code>, không đọc <code>auth.json</code>, không vá binary.</p>
-  <div class="cards">
-    <div class="card wide"><div class="k">Codex</div><div class="v mono" id="cx-bin">—</div></div>
-    <div class="card"><div class="k">Phiên bản</div><div class="v" id="cx-ver">—</div></div>
-    <div class="card"><div class="k">Profile</div><div class="v" id="cx-state">—</div></div>
-  </div>
-  <div class="row">
-    <button id="cx-install" class="primary">Install Codex Integration</button>
-    <button id="cx-remove">Remove Codex Integration</button>
-    <button id="cx-launch">Launch Codex</button>
-  </div>
-  <p id="cx-out" class="hint"></p>
-  <pre id="cx-profile" class="logs"></pre>
-</section>
-
-<section id="page-connections" class="page">
-  <h2>Kết nối</h2>
+  <h3>Kết nối tunnel (tuỳ chọn)</h3>
+  <p class="hint">Chỉ cần nếu bạn muốn ChatGPT Web gọi trực tiếp qua MCP tunnel. Luồng Codex native không dùng mục này.</p>
   <form id="f-conn" class="grid" autocomplete="off">
     <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*" placeholder="nha"></label>
     <label>Tunnel ID <input name="tunnel_id" required placeholder="tunnel_…" spellcheck="false"></label>
-    <label>Workspace <select name="workspace" required></select></label>
     <label>MCP addr <input name="addr" value="127.0.0.1:8765" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
     <label>Health addr <input name="health" value="127.0.0.1:8790" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
-    <label class="chk"><input type="checkbox" name="allow_write"> Cho phép ghi tệp</label>
-    <label class="chk"><input type="checkbox" name="allow_exec"> Cho phép chạy lệnh</label>
-    <div class="row"><button class="primary">Lưu kết nối</button><button type="reset">Xoá form</button></div>
+    <div class="row"><button class="primary">Lưu kết nối</button></div>
   </form>
   <form id="f-key" class="grid" autocomplete="off">
-    <label>Runtime API key cho <select name="name" id="key-name"></select></label>
+    <label>Runtime key cho <select name="name" id="key-name"></select></label>
     <label>API key <input name="key" type="password" autocomplete="new-password" placeholder="dán key; để trống để xoá"></label>
     <div class="row"><button class="primary">Lưu key</button><button type="button" id="key-del">Xoá key</button></div>
   </form>
-  <p class="hint">Key chỉ được gửi tới keystore của hệ điều hành: không vào settings.json, không vào log, không hiện lại trên trang.</p>
-  <table id="t-conn"><thead><tr><th>Tên</th><th>Tunnel</th><th>Workspace</th><th>Quyền</th><th>Key</th><th></th></tr></thead><tbody></tbody></table>
-</section>
+  <table id="t-conn"><thead><tr><th>Tên</th><th>Tunnel</th><th>Key</th><th></th></tr></thead><tbody></tbody></table>
+  <div class="row">
+    <button id="ov-start" class="primary">Bật tunnel</button>
+    <button id="ov-stop">Dừng tunnel</button>
+    <button id="ov-reconnect">Kết nối lại &amp; kiểm tra</button>
+  </div>
 
-<section id="page-workspaces" class="page">
-  <h2>Workspace</h2>
-  <form id="f-ws" class="grid" autocomplete="off">
-    <label>Tên <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
-    <label class="wide">Đường dẫn tuyệt đối <input name="path" required placeholder="C:\code\my-project" spellcheck="false"></label>
-    <label class="chk"><input type="checkbox" name="create"> Tạo thư mục nếu chưa có</label>
-    <div class="row"><button type="button" id="ws-pick">Chọn thư mục…</button><button class="primary">Lưu workspace</button></div>
-  </form>
-  <p class="hint">Chỉ mục này được phép đọc/ghi. Đường dẫn có dấu cách hoặc tiếng Việt đều hợp lệ. Xoá một workspace chỉ quên đường dẫn, không xoá tệp dự án.</p>
-  <table id="t-ws"><thead><tr><th>Tên</th><th>Đường dẫn</th><th></th></tr></thead><tbody></tbody></table>
-</section>
-
-<section id="page-approvals" class="page">
-  <h2>Yêu cầu đang chờ</h2>
-  <p class="hint">Mỗi yêu cầu dùng được một lần, gắn với đúng nội dung đã xin, và tự hết hạn. Đọc kỹ đường dẫn hoặc lệnh trước khi cho phép.</p>
-  <div id="approvals"></div>
-</section>
-
-<section id="page-tools" class="page">
-  <h2>MCP Tools</h2>
-  <p class="hint" id="tools-hint"></p>
-  <input id="tools-filter" placeholder="Lọc theo tên…" aria-label="Lọc tool">
-  <table id="t-tools"><thead><tr><th>Tool</th><th>Loại</th><th>Mô tả</th></tr></thead><tbody></tbody></table>
+  <h3>Chẩn đoán</h3>
+  <div class="row"><button id="diag-run">Chạy lại</button></div>
+  <pre id="diag" class="logs"></pre>
 </section>
 
 <section id="page-logs" class="page">
@@ -187,37 +156,6 @@
   </div>
   <p class="hint">Mọi dòng đã được lọc bí mật (bearer, sk-, token, API key).</p>
   <pre id="logs" class="logs" aria-live="polite"></pre>
-</section>
-
-<section id="page-settings" class="page">
-  <h2>Cài đặt</h2>
-  <form id="f-settings" class="grid">
-    <label>Địa chỉ dashboard <input name="addr" placeholder="127.0.0.1:8788" pattern="(localhost|127\.0\.0\.1|\[::1\]):[0-9]+"></label>
-    <label>Kết nối mặc định <select name="active"></select></label>
-    <label class="chk"><input type="checkbox" name="exec"> Cho phép dashboard chạy tunnel-client <code>--version</code> (kiểm tra phụ thuộc)</label>
-    <div class="row"><button class="primary">Lưu cài đặt</button></div>
-  </form>
-  <p class="hint">Đổi địa chỉ dashboard có hiệu lực ở lần khởi động sau. Chỉ loopback được chấp nhận.</p>
-  <p class="hint mono" id="settings-path"></p>
-</section>
-
-<section id="page-diagnostics" class="page">
-  <h2>Chẩn đoán</h2>
-  <div class="row"><button id="diag-run">Chạy lại</button></div>
-  <pre id="diag" class="logs"></pre>
-</section>
-
-<section id="page-about" class="page">
-  <h2>Giới thiệu</h2>
-  <p><strong>cwl</strong> là MCP tool server chạy trên máy này. ChatGPT Web là bộ não; tiến trình này chỉ đọc/ghi tệp và chạy lệnh trong workspace đã chọn.</p>
-  <ul>
-    <li>Không suy luận tại máy: không credential Codex, không token tài khoản, không API key.</li>
-    <li>Không điều khiển trình duyệt, không VPS, không vượt hạn mức tài khoản.</li>
-    <li>Mọi thao tác ghi/chạy lệnh đều cần người duyệt: dashboard này hoặc console.</li>
-    <li>Dashboard chỉ nghe loopback và không nằm trong tunnel MCP.</li>
-    <li>Giới hạn: workspace giới hạn đường dẫn, không phải sandbox hệ điều hành cho lệnh đã được duyệt.</li>
-  </ul>
-  <p class="mono" id="about-ver"></p>
 </section>
 </main>
 <script src="/app.js"></script>

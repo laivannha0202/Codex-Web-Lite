@@ -22,34 +22,42 @@ type Env struct {
 	Stderr io.Writer
 }
 
-// usage is the whole surface: the dashboard, three ways to run the server, two
-// diagnostics.
-const usage = `cwl — local MCP tool server for ChatGPT (%s)
+// usage is the whole surface: setup, the everyday dashboard, the Web handoff,
+// and the diagnostics an operator rarely needs.
+const usage = `cwl — Codex Web Lite, ChatGPT Web làm nguồn suy luận cho Codex native (%s)
 
-cwl             no arguments: open the dashboard (the everyday entry)
-cwl ui          same, explicitly; serves the dashboard on loopback
-cwl mcp         serve tools to a local MCP client (stdio) or to a tunnel (http)
-cwl mcp-probe   list the advertised tools and invoke one, proving the engine
-cwl tunnel      run the official Secure MCP Tunnel client against this server
-cwl doctor      check this machine's prerequisites, offline
-cwl provider    serve the ChatGPT Web handoff endpoint Codex selects (loopback only)
-cwl web         hand Codex turns to your own ChatGPT Web conversation
-cwl codex       install/remove/status/launch the native Codex integration
-cwl version     print the version
-cwl help        print this text
+cài đặt một lần
+  cwl install     cài/ sửa: chép cwl.exe vào thư mục chuẩn, profile Codex,
+                  model catalog, lệnh "codex" + "codex-native", PATH người dùng
+  cwl install --check   kiểm tra lại cài đặt, không thay đổi gì
+  cwl uninstall   gỡ lệnh, profile và PATH; [--all] xoá luôn cwl.exe
+  cwl setup       mở dashboard ở trang thiết lập lần đầu
 
-Start here: double-click cwl.exe (or run cwl), then use the dashboard to pick a
-saved connection and start it. Every tool works on one workspace root and
-nothing else. Reads are always allowed; writes need the connection's write
-switch and commands its exec switch, and each write or command is then approved
-by you — in the dashboard, on this console, or in the host's own dialog.
-No inference happens here: ChatGPT is the model, this process only acts.
+dùng hằng ngày
+  cwl             mở dashboard (loopback)
+  codex           Codex native trên provider này (sau khi cài)
+  codex-native    Codex gốc, không qua cwl
+  cwl web         nhận / trả lượt Codex cho hội thoại ChatGPT Web của bạn
+
+dịch vụ và chẩn đoán
+  cwl provider    phục vụ endpoint Responses loopback cho Codex
+  cwl mcp         phục vụ MCP tool (stdio) hoặc qua tunnel (http)
+  cwl mcp-probe   liệt kê và gọi thử một tool
+  cwl tunnel      chạy tunnel-client chính thức
+  cwl codex       profile, diagnose, launch, status của tích hợp Codex
+  cwl doctor      kiểm tra điều kiện máy, offline
+  cwl version     in phiên bản
+  cwl help        in trợ giúp này
+
+Không suy luận tại máy: không API key, không credential Codex, không điều khiển
+trình duyệt. Mọi thao tác ghi/chạy lệnh theo đúng một chính sách thực thi do bạn
+đặt trong dashboard.
 `
 
 // Run dispatches one command and returns the process exit status.
 func Run(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 {
-		return runUI(ctx, env, nil)
+		return runInstall(ctx, env, []string{"--quiet"})
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -58,6 +66,12 @@ func Run(ctx context.Context, env Env, args []string) int {
 	case "version", "-v", "--version":
 		fmt.Fprintln(env.Stdout, Version)
 		return 0
+	case "install":
+		return runInstall(ctx, env, args[1:])
+	case "uninstall":
+		return runUninstall(ctx, env, args[1:])
+	case "setup":
+		return runUI(ctx, env, append([]string{"--first-run"}, args[1:]...))
 	case "ui":
 		return runUI(ctx, env, args[1:])
 	case "mcp":

@@ -38,7 +38,12 @@ func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideE
 	// A trusted workspace runs its policy without asking: the operator already
 	// authorized this root and these flags. The workspace layer applies the same
 	// policy, so nothing here widens what a tool may touch.
-	if b.trusted {
+	if b.trust.Trusted {
+		return nil, true
+	}
+	// "Manual approval" policy: the first call of a tool kind asks, and the
+	// operator's yes then covers the rest of that kind in this run.
+	if t := b.trust; t.Remembered != nil && t.Remembered(e.tool) {
 		return nil, true
 	}
 	if !elicitable(req) {
@@ -148,6 +153,13 @@ func awaitLocal(b *bindings, e sideEffect, ctx context.Context) (*mcp.CallToolRe
 
 	wake, stopWatch := b.approvals.Hub().Watch(id)
 	defer stopWatch()
+	// The standing answer is recorded only after the human said yes, so a
+	// refusal is never remembered.
+	defer func() {
+		if b.approvals.Poll(id) == approval.Approved && b.trust.Remember != nil {
+			b.trust.Remember(e.tool)
+		}
+	}()
 	deadline := time.NewTimer(approvalWindow)
 	tick := time.NewTicker(approvalPoll)
 	defer tick.Stop()

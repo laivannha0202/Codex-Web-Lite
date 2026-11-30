@@ -14,65 +14,67 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 )
 
-// Global is what a machine-wide install for the current user looks like: one
-// profile inside CODEX_HOME (so plain `codex` can select it with `-p cwl`), one
-// launcher on the user's PATH (so the everyday command is `cwl-codex`), and a
-// reversible marker in config.toml. Native `codex` is never replaced.
+// Global is what a per-user install looks like: one profile inside CODEX_HOME
+// (so the cwl profile never has to be named on the command line), one stable
+// executable, two launchers on the user's PATH — `codex` (this provider) and
+// `codex-native` (the operator's own Codex, untouched) — and a reversible
+// marker in config.toml.
 type Global struct {
 	Home     string `json:"home"`
 	Profile  string `json:"profile"`
 	Launcher string `json:"launcher,omitempty"`
+	Native   string `json:"native_launcher,omitempty"`
 	// LauncherDir is the user-level bin directory put on PATH.
 	LauncherDir string `json:"launcher_dir,omitempty"`
 	PATH        bool   `json:"path"`
-	// Native is the operator's own Codex executable, reported so the launcher
-	// and the native CLI are visibly distinct.
-	Native string `json:"native,omitempty"`
+	// Native is the operator's own Codex executable, recorded for the launcher.
+	NativeBin string `json:"native,omitempty"`
+	// Exe is the installed cwl.exe both launchers call.
+	Exe string `json:"exe,omitempty"`
 }
 
-// UserBin is the per-user directory cwl puts its launcher in: no elevation and
-// no developer path, just the profile's own local bin.
-func UserBin() string {
-	if p := strings.TrimSpace(os.Getenv("CWL_BIN_DIR")); p != "" {
-		return p
-	}
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(base), "Programs", "cwl", "bin")
-}
+// The two commands: `codex` is the everyday one (native Codex on this
+// provider), `codex-native` is the operator's own Codex with nothing layered on
+// it. `.cmd` is what CMD and PowerShell 5.1 both run without a policy change.
+const (
+	launcherName       = "codex.cmd"
+	nativeLauncherName = "codex-native.cmd"
+)
 
-// launcherName is the command the operator types; `.cmd` is what CMD and
-// PowerShell both execute without a policy change.
-const launcherName = "cwl-codex.cmd"
-
-// InstallGlobal writes the profile, the launcher, the user PATH entry and the
-// config marker, in that order, and reports exactly what it did. Repeating it
-// is safe. It never overwrites a file it did not write.
+// InstallGlobal writes the profile, both launchers, the user PATH entry and the
+// config marker, and reports exactly what it did. Repeating it is safe: it
+// replaces a launcher it wrote, and a file it did not write stops it.
 func InstallGlobal(home, base, catalog string) (Global, error) {
-	g := Global{Home: home, Profile: ProfilePath(home), LauncherDir: UserBin()}
+	g := Global{Home: home, Profile: ProfilePath(home), LauncherDir: InstallBin()}
 	if home == "" {
 		return g, errors.New("codex: CODEX_HOME is not known")
 	}
-	if info := Discover(home); info.Bin != "" {
-		g.Native = info.Bin
-	}
+	info := Discover(home)
+	g.NativeBin = info.Bin
+	g.Exe = InstalledExe()
 	if _, err := Install(home, base, catalog); err != nil {
 		return g, err
 	}
-	if g.LauncherDir == "" {
-		return g, errors.New("codex: no per-user bin directory could be resolved")
+	if g.LauncherDir == "" || g.Exe == "" {
+		return g, errors.New("codex: no per-user installation directory could be resolved")
 	}
 	if err := os.MkdirAll(g.LauncherDir, 0o700); err != nil {
 		return g, fmt.Errorf("codex: create %s: %w", g.LauncherDir, err)
 	}
+	if _, err := os.Stat(g.Exe); err != nil {
+		return g, fmt.Errorf("codex: %s is not installed yet; run cwl install first (%w)", g.Exe, err)
+	}
+	if g.NativeBin != "" {
+		if err := RecordNative(g.NativeBin); err != nil {
+			return g, err
+		}
+	}
 	g.Launcher = filepath.Join(g.LauncherDir, launcherName)
-	cwl, err := os.Executable()
-	if err != nil {
+	g.Native = filepath.Join(g.LauncherDir, nativeLauncherName)
+	if err := writeAtomic(g.Launcher, []byte(launcherScript(g.Exe))); err != nil {
 		return g, err
 	}
-	if err := writeAtomic(g.Launcher, []byte(launcherScript(cwl))); err != nil {
+	if err := writeAtomic(g.Native, []byte(nativeLauncherScript())); err != nil {
 		return g, err
 	}
 	path, err := ensureUserPATH(g.LauncherDir)
@@ -80,46 +82,83 @@ func InstallGlobal(home, base, catalog string) (Global, error) {
 		return g, err
 	}
 	g.PATH = path
+	// A repair must not leave the pre-0.7 directory behind, where a stale
+	// cwl-codex.cmd would shadow nothing but still sit first on PATH.
+	if old := legacyBin(); old != "" && !strings.EqualFold(old, g.LauncherDir) {
+		_ = removeUserPATH(old)
+	}
 	if err := addConfigMarker(filepath.Join(home, "config.toml")); err != nil {
 		return g, err
 	}
 	return g, nil
 }
 
-// UninstallGlobal removes only what InstallGlobal added: the launcher, the PATH
-// entry and the marker. The profile is left to `codex remove`, which already
-// refuses a file it did not write.
+// UninstallGlobal removes only what InstallGlobal added: both launchers, the
+// PATH entry and the marker. The profile is left to `codex remove`, which
+// already refuses a file it did not write.
 func UninstallGlobal(home string) (Global, error) {
-	g := Global{Home: home, Profile: ProfilePath(home), LauncherDir: UserBin()}
+	g := Global{Home: home, Profile: ProfilePath(home), LauncherDir: InstallBin()}
 	if g.LauncherDir != "" {
-		g.Launcher = filepath.Join(g.LauncherDir, launcherName)
-		if b, err := os.ReadFile(g.Launcher); err == nil && strings.Contains(string(b), launcherMark) {
-			if err := os.Remove(g.Launcher); err != nil {
+		for _, name := range []string{launcherName, nativeLauncherName, "cwl-codex.cmd"} {
+			p := filepath.Join(g.LauncherDir, name)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			if !strings.Contains(string(b), launcherMark) {
+				continue
+			}
+			if err := os.Remove(p); err != nil {
 				return g, err
 			}
 		}
 		if err := removeUserPATH(g.LauncherDir); err != nil {
 			return g, err
 		}
+		// The dir the pre-0.7 build left on PATH, so a repaired install does not
+		// keep two entries.
+		_ = removeUserPATH(legacyBin())
 	}
 	if err := removeConfigMarker(filepath.Join(home, "config.toml")); err != nil {
 		return g, err
 	}
+	_ = RecordNative("")
 	return g, nil
 }
 
 // launcherMark identifies a script cwl wrote; removal checks it.
 const launcherMark = "generated by cwl"
 
-// launcherScript starts the same interactive Codex the operator would run, with
-// the cwl profile selected and the model bearer already in the environment. The
-// bearer is read from the OS keystore by `cwl codex launch`, never from a file
-// or a global variable, and never printed.
-func launcherScript(cwl string) string {
+// launcherScript is the everyday `codex`: the operator's own Codex with the cwl
+// profile layered on it. The bearer is read from the OS keystore by `cwl codex
+// launch` and reaches the child's environment only. `%*` forwards every
+// argument, the working directory is inherited, and the exit code is the
+// child's, so redirection, piping, Ctrl-C and `codex exec …` all behave.
+func launcherScript(exe string) string {
 	return "@echo off\r\n" +
-		"rem " + launcherMark + " (Codex Web Lite). Remove with: cwl codex uninstall\r\n" +
-		"rem Layered on the operator's own Codex; native `codex` is unchanged.\r\n" +
-		"\"" + cwl + "\" codex launch\r\n"
+		"rem " + launcherMark + " (Codex Web Lite). Remove with: cwl uninstall\r\n" +
+		"rem Your own Codex with the cwl profile; plain Codex is `codex-native`.\r\n" +
+		"\"" + exe + "\" codex launch %*\r\n"
+}
+
+// nativeLauncherScript runs the operator's Codex exactly as installed: the
+// recorded absolute path, so it can never re-enter this shim.
+func nativeLauncherScript() string {
+	p := NativeExe()
+	return "@echo off\r\n" +
+		"rem " + launcherMark + " (Codex Web Lite). Remove with: cwl uninstall\r\n" +
+		"rem The operator's own Codex, unchanged: no cwl profile, no provider.\r\n" +
+		"for /f \"usebackq delims=\" %%p in (\"" + p + "\") do @\"%%~p\" %*\r\n"
+}
+
+// legacyBin is where the previous build put its launcher; an upgrade removes it
+// from PATH so the operator cannot keep calling a stale shim.
+func legacyBin() string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(base), "Programs", "cwl", "bin")
 }
 
 // Diagnose answers, with Codex's own commands, the two questions that decide

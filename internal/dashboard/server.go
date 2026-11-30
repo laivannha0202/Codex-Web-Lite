@@ -42,6 +42,10 @@ type Options struct {
 	// OpenURL is called with the bootstrap URL so the caller can open a
 	// browser. Nil disables it.
 	OpenURL func(string)
+	// FirstRun opens the wizard even when a connection is saved.
+	FirstRun bool
+	// Page is the tab the page starts on: overview, settings or logs.
+	Page string
 }
 
 // Server owns the listener, the session and the bootstrap token.
@@ -166,6 +170,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/codex/install", s.mutate(s.codexInstall))
 	mux.HandleFunc("/api/codex/remove", s.mutate(s.codexRemove))
 	mux.HandleFunc("/api/codex/launch", s.mutate(s.codexLaunch))
+	mux.HandleFunc("/api/install", s.mutate(s.install))
+	mux.HandleFunc("/api/codex/diagnose", s.api(s.codexDiagnose))
 	mux.HandleFunc("/api/roots/add", s.mutate(s.rootsAdd))
 	mux.HandleFunc("/api/roots/remove", s.mutate(s.rootsRemove))
 	mux.HandleFunc("/api/policy", s.mutate(s.policySave))

@@ -56,8 +56,10 @@ ledger.
 | `cwl tunnel` | Serves the loopback endpoint and supervises the official `tunnel-client` (discovery, `doctor`, health/ready, restart backoff, graceful shutdown, secret-free argv). |
 | `cwl doctor` | Offline prerequisite report: build, workspace, token file, tunnel client, tunnel identity, running listener. |
 | `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects. No inference: each turn waits for a Web handoff. `status`/`models` report the endpoint and the two fixed slugs. |
-| `cwl web` | The handoff driver: `tasks`, `claim <id>`, `push <id> --text/--file/--json`, `finish`, `cancel`, and `harness acquire/invoke/pending/allow/deny/release`. |
-| `cwl codex install/remove/status/launch/profile` | Writes/removes one `cwl.config.toml` plus a generated catalog in `CODEX_HOME`; launches `codex -p cwl`. Never edits `config.toml`, never reads `auth.json`, never patches a binary. |
+| `cwl web` | The handoff driver: `tasks`, `claim <id>`, `push <id> --text/--file/--json`, `finish`, `cancel`, and `harness acquire/invoke/pending/allow/deny/release`. With the Full Harness on, the provider runs the conversation's tool calls itself and returns each result to the same task. |
+| `cwl install` / `cwl uninstall` | One-time per-user install: copies `cwl.exe` to `%LOCALAPPDATA%\Programs\CodexWebLite`, writes the `cwl` profile and catalog, creates `codex` and `codex-native` launchers, prepends its `bin` to PATH and broadcasts `WM_SETTINGCHANGE`. `--check` reports PASS/FAIL without changing anything; `uninstall [--all]` reverses it. |
+| `cwl setup` | Dashboard on the first-run wizard. |
+| `cwl codex install/remove/status/launch/diagnose/profile/restore` | Writes/removes one `cwl.config.toml` plus a generated catalog in `CODEX_HOME`; `launch [args…]` runs `codex -p cwl` in the current directory and forwards every argument and the exit code (`metaCommand` keeps `--version`/`help`/`login` untouched so Codex does not reject `--profile`). Never edits `config.toml` except the marked marker, never reads `auth.json`, never patches a binary. |
 | `cwl version`, `cwl help` | Build identity and the full surface. |
 
 ## 3. Architecture

@@ -51,6 +51,11 @@ type Policy struct {
 	// reports true to proceed. Nil means no approver: the launch flags alone
 	// gate side effects, which is only right for an unattended local client.
 	Approve func(ctx context.Context, action, detail string) (bool, error)
+	// AllowApprove asks for the operator's standing answer to this particular
+	// side effect. It is only consulted when Approve is set and the approver
+	// wants a remembered decision for the "manual approval" policy, which asks
+	// once instead of on every file of one refactor.
+	AllowApprove func(action string) bool
 }
 
 // Workspace owns one root directory, its handle and the policy that gates it.
@@ -667,6 +672,9 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 // the documented behaviour for an unattended stdio client.
 func (w *Workspace) approve(ctx context.Context, action, detail string) error {
 	if w.Policy.Approve == nil {
+		return nil
+	}
+	if w.Policy.AllowApprove != nil && w.Policy.AllowApprove(action) {
 		return nil
 	}
 	ok, err := w.Policy.Approve(ctx, action, detail)

@@ -69,13 +69,14 @@ func loadOrCreate(store *secret.Store, name string) (string, error) {
 // CatalogPath is where the generated Codex model catalog is kept.
 func CatalogPath(paths config.Paths) string { return filepath.Join(paths.Root, "codex-catalog.json") }
 
-// WriteCatalog renders and stores the catalog for these entries.
-func WriteCatalog(paths config.Paths, template string, cat Catalog) error {
+// WriteCatalog renders and stores the catalog for these entries, keeping the
+// native model rows Codex already knows so /model still offers them.
+func WriteCatalog(paths config.Paths, template string, cat Catalog, nativeCache string) error {
 	b, err := CatalogJSON(template, cat.Entries, 0)
 	if err != nil {
 		return err
 	}
-	return config.WriteFileAtomic(CatalogPath(paths), b)
+	return config.WriteFileAtomic(CatalogPath(paths), MergeNative(b, nativeCache))
 }
 
 // LoopbackOK reports whether addr is a usable loopback listen address.
@@ -98,9 +99,11 @@ func Listen(addr string) (net.Listener, error) {
 }
 
 // ProviderTOML is the profile Codex layers as `--profile cwl`, which is
-// `<CODEX_HOME>/cwl.config.toml` in 0.172. It names this provider, pins the
-// catalog and selects the credential reference: the environment variable Codex
-// reads at launch. No auth.json is touched and no binary is patched.
+// `<CODEX_HOME>/cwl.config.toml` in 0.172. It names this provider, points at the
+// catalog (which keeps the native models listed too) and selects the credential
+// reference: the environment variable Codex reads at launch. `codex` maps to
+// `codex --profile cwl`, and `/model` still lists every other model, so the
+// operator picks cwl-web there. No auth.json is touched, no binary is patched.
 func ProviderTOML(baseURL, catalog string) string {
 	return strings.Join([]string{
 		`# Written by cwl (Codex Web Lite). Remove with: cwl codex remove`,
@@ -110,9 +113,9 @@ func ProviderTOML(baseURL, catalog string) string {
 		`approval_policy = "never"`,
 		`sandbox_mode = "workspace-write"`,
 		``,
-		`# Files, patches and commands run through the cwl harness, whose policy is`,
-		`# the operator's: a trusted root runs them, anything else is refused. That`,
-		`# keeps cwl's approval rules in one place instead of two.`,
+		`# Files, patches and commands run through the cwl tools, whose policy is`,
+		`# the operator's: a trusted root runs them per that policy, anything else`,
+		`# is refused. That keeps cwl's approval rules in one place, not two.`,
 		``,
 		`[model_providers.cwl]`,
 		`name = "Codex Web Lite"`,

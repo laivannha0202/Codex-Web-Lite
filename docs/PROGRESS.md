@@ -1,19 +1,20 @@
-# Implementation progress — MCP runtime + ChatGPT Web handoff provider (PROVIDER-3)
+# Implementation progress — one install, one command, one policy
 
-Status: the MCP half is unchanged (pure MCP over stdio/HTTP, official tunnel
-supervised). The provider half was rebuilt again this session: the account
-sign-in and hosted-API forward are deleted, and every Codex turn is now a
-**manual Web handoff** — cwl renders the turn as a paste-ready prompt, the
-operator sends it in their own ChatGPT Web conversation, and the answer is
-pushed back into the same task. No inference, no OpenAI or Codex credential, no
-browser automation. The automatic Web backend is refused and reported
-`AUTOMATIC_WEB_BACKEND_BLOCKED`.
+Status: the everyday surface is now **one installer and one command**. `cwl.exe`
+with no arguments installs (or repairs) into
+`%LOCALAPPDATA%\Programs\CodexWebLite`, writes the `cwl` profile and model
+catalog, creates `codex` and `codex-native` launchers, and prepends its `bin` to
+the user PATH with a `WM_SETTINGCHANGE` broadcast. In any project directory
+`codex` starts native Codex on the cwl provider; `codex-native` stays the
+untouched original. Every Codex turn is a manual ChatGPT Web handoff: cwl renders
+the turn, the operator pastes it into their own conversation, the answer goes
+back into the same task. No inference, no OpenAI or Codex credential, no browser
+automation; the automatic backend stays `AUTOMATIC_WEB_BACKEND_BLOCKED`.
 
-Status: product path is pure MCP over stdio/HTTP, with the official tunnel
-supervised. Offline gates and the local read-only HTTP/doctor gates pass; the
-official `tunnel-client` v0.0.21 is installed and verified. Live ChatGPT and
-live tunnel gates are BLOCKED on the operator entering a tunnel id and runtime
-key.
+The execution policy collapsed to one setting (`read-only`, `manual`,
+`autonomous`) shared by the provider, the harness broker and the workspace, so
+the dashboard cannot show one thing while another enforces a different one.
+The dashboard is three pages: overview, settings, logs.
 
 ## Resume instructions
 
@@ -37,13 +38,17 @@ client.
 | MCP-2c Per-action approval | DONE | two channels: SEP-2322 `inputRequests` with a `requestState` digest bound to the operation's arguments for elicitation-capable clients; local console approval (`internal/approval`; `CONIN$` on Windows, `/dev/tty` elsewhere; single-use 12-hex ids, 100 s window, `y <id>` / `n <id>`) for clients without the capability, which is the live ChatGPT Web case. No console, timeout, cancellation, replay or mismatched state ⇒ `isError`, no side effect. No tool exposes an approval |
 | MCP-2d HTTP hardened | DONE | loopback-only, constant-time bearer, 16 MiB body cap, header/idle timeouts, `/healthz` without secrets |
 | MCP-2e Official tunnel integration | DONE (offline) | `internal/tunnel`: discovery, secret-free argv (`env:`/`file:`), `doctor`, health/ready split, restart backoff, token file removed at exit; proven with a Go-built fake client |
-| MCP-2f CLI | DONE | `mcp`, `mcp-probe`, `tunnel`, `doctor`, `version`, `help` in `internal/cli` |
+| MCP-2f CLI | DONE | `install`, `uninstall`, `setup`, `mcp`, `mcp-probe`, `tunnel`, `doctor`, `provider`, `web`, `codex`, `version`, `help` in `internal/cli` |
 | MCP-2g Verification | DONE (offline) | commands and exit codes below |
 | MCP-2h Docs | DONE | this file, `PROJECT_SPEC.md` v4.0, `README.md`, `docs/{COMPATIBILITY,SECURITY,INSTALL,BENCHMARK,UPSTREAM}.md`, `THIRD_PARTY_NOTICES.md`, CI |
 | PROVIDER-1 Native Codex provider | DONE (protocol PASS, inference BLOCKED) | `internal/localapi` (discover, convert, engine, catalog, token, transport), `internal/integration` (one-file profile), `cmd/cwl provider|codex`, dashboard Provider/Codex pages; real `codex-cli 0.171.0-alpha.13.2` completed a text turn and an `exec_command` round trip against it — upstream was a **labelled stub**, no LM Studio/Ollama on this host |
 | PROVIDER-2 account-signed hosted inference | REMOVED | the OAuth account client (`siwc.go`) and the API forward were deleted with their tests; no hosted inference path remains |
 | PROVIDER-3 ChatGPT Web handoff provider | DONE (protocol PASS, manual step by design) | `internal/localapi`: `jobs.go` (task board with `ClaimTTL`/`TaskTTL`, answer cap, once-only finish, replay refusal), `engine.go` (Responses surface emitting message and `function_call` items, SSE + buffered, `/control/{tasks,claim,push,finish,cancel}`, `/prompt/{id}`, `/healthz` with `inference:"none"`), `discover.go` (two fixed slugs); `internal/cli/web.go` (`tasks`, `claim`, `push`, `finish`, `cancel`, `harness …`); dashboard Provider page rewritten to the task queue with claim/cancel; tests in `internal/localapi/provider_test.go` |
 | PROVIDER-3 Full Harness broker | DONE (protocol PASS, tool execution opt-in) | `internal/harness`: one capability per task over an in-memory MCP session on the same 19 tools, workspace fixed at `New`, mutation replay refused, capability expiry 15 min, every write/command answered through `/harness/approval`; tests in `internal/harness/broker_test.go` |
+| PRODUCT-1 one install, one command | DONE | `internal/integration/install.go` (`InstallSelf`, copies with SHA-256 compare), `global.go` (`InstallGlobal`, `codex.cmd`, `codex-native.cmd`, `legacyBin` cleanup), `path_reg_windows.go` (prepended entry + `WM_SETTINGCHANGE`), `internal/cli/install.go` (`install`, `--check`, `uninstall`, PASS/FAIL lines), `internal/app/runtime.go` (`EnsureProvider`, detached spawn), `codex.command` (`-p cwl` only for sessions), `Discover` skips cwl's own shim |
+| PRODUCT-2 one execution policy | DONE | `config.SettingsVersion = 5`; old write/exec checkboxes migrate into `PolicyManual` and are never written again; `Provider.AllowWrite/AllowExec`; `mcpserver.Trust` (`Trusted`, `Remembered`, `Remember`) asks once per tool under `manual`, never under `autonomous` |
+| PRODUCT-3 dashboard three pages | DONE | `web/index.html`, `app.js`, `style.css`: overview cards, sessions (Codex's own directory), task table with claim/cancel, approvals box, wizard, settings (policy, roots, provider, Codex, diagnostics, optional tunnel), logs with search/filter/export; SSE carries `status`, `provider`, `logs` events |
+| PRODUCT-4 harness round trip in the provider | DONE | when the broker is on, `engine.go` runs the Web conversation's tool call itself (`Grant` per task, `cwl_` prefix, `WorkspaceOf`) and pushes the result back into the same task; text that arrives with a `tool_call` is marked delivered so rounds never replay |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
 
 ## Current environment
@@ -57,6 +62,20 @@ client.
 - Test workspace: `%LOCALAPPDATA%\cwl-testws` (read-only run, no real project)
 - No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
   action taken
+
+## Execution log (PRODUCT session: install, policy, dashboard, real Codex turn)
+
+| # | Action | Command | Result |
+|---|---|---|---|
+| P1 | Install for real | `bin\cwl.exe install` | `0`; `cwl.exe` copied to `%LOCALAPPDATA%\Programs\CodexWebLite`; `config.toml` marker, `codex-catalog.json` (2 cwl rows + 5 native rows merged) |
+| P2 | Launchers | `where codex`, `where codex-native`, `codex --version`, `codex-native --version` | all four found; both print `codex-cli 0.172.0`; first attempt failed with `--profile only applies to runtime commands`, fixed by leaving meta commands untouched |
+| P3 | PATH precedence | `[Environment]::GetEnvironmentVariable('PATH','User')` | cwl `bin` is first, the stale `%APPDATA%\Programs\cwl\bin` is gone; without prepending, the OpenAI `bin` would win and `codex` would run the native binary |
+| P4 | Recursion guard | `codex --version` from a shim-first PATH | `Discover` found cwl's own `codex.cmd`; it now skips its own `bin` and uses the recorded native path |
+| P5 | Real Codex turn | `cwl codex launch exec --skip-git-repo-check "Ghi done.txt mot dong: cwl e2e ok"` in `D:\Code\cwl-e2e` | task registered with that workspace; three defects found and fixed (see P6) |
+| P6 | Defects found by the live turn | `engine.go`, `jobs.go` | harness calls were echoed to Codex as `cwl_write_file` (`unsupported call`) → provider now runs them itself; per-response text index went negative after a tool round (`slice bounds out of range [1:0]` panic) → `Texts` marks delivered; `EnsureProvider` made `codex --version` block → skipped for meta commands |
+| P7 | Round trip proof | `cwl web push <id> --json '{"kind":"tool_call",…write_file…}'`, then `--text …`, `cwl web finish <id>` | `done.txt` = 11 bytes in the project directory, tool result back in the next prompt, `exit=0`, no `Reconnecting`, no panic |
+| P8 | Dashboard in a real browser | Chromium tab on `127.0.0.1:8799` | overview/ settings/ logs render, policy radio round-trips to the provider state, trusted root `D:\Code` listed, launcher `đã cài`, no console error |
+| P9 | Gates | `gofmt -l .`, `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test -count=1 ./...`, `CGO_ENABLED=1 go test -race ./internal/{app,localapi,harness}`, `FuzzPatchPaths` 5 s, `FuzzReadWindow` 5 s, `CGO_ENABLED=0` builds for linux/amd64 and darwin/arm64, `go build -trimpath -ldflags="-s -w"` | clean; `bin\cwl.exe` 11,168,768 bytes, SHA-256 `35ad5c02…d5e167` |
 
 ## Execution log (PROVIDER-3: ChatGPT Web handoff provider, this session)
 
@@ -141,8 +160,12 @@ client.
 - The handoff provider needs a human in the loop by construction: cwl cannot
   send the prompt or read the answer itself. Every inference claim is therefore
   about the routing, never about the model.
-- Codex CLI is not on PATH here; a real `codex -p cwl exec` turn through the
-  handoff has not been run on this build.
+- The real Codex turn was driven by hand (`cwl web claim`/`push`/`finish` in a
+  terminal). The dashboard buttons call the same control routes, but no browser
+  turn was played against a live ChatGPT conversation.
+- Start-at-login is a saved setting (`Provider.Autostart`) with no scheduled task
+  created by cwl; a tray icon does not exist. Both are reported NOT SUPPORTED
+  rather than faked.
 - Local approval is a process-level gate, not an OS one: a program running as
   the same user can type `y <id>` into the console or read the bearer token.
   `ponytail:` upgrade path — require the console answer from a separate Windows

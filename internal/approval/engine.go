@@ -50,13 +50,13 @@ func (d Decision) String() string {
 // Request is one operation waiting for a human. Callers pass redacted, bounded
 // text: every field is shown verbatim.
 type Request struct {
-	ID        string // opaque nonce the operator must type back
-	Tool      string // MCP tool name
-	Risk      string // short risk class
-	Workspace string
-	Detail    string // exact path or command line
-	Preview   string // diff, content excerpt or arguments
-	TTL       time.Duration
+	ID        string        `json:"id"`   // opaque nonce the operator must type back
+	Tool      string        `json:"tool"` // MCP tool name
+	Risk      string        `json:"risk"` // short risk class
+	Workspace string        `json:"workspace"`
+	Detail    string        `json:"detail"`  // exact path or command line
+	Preview   string        `json:"preview"` // diff, content excerpt or arguments
+	TTL       time.Duration `json:"ttl"`
 }
 
 type entry struct {

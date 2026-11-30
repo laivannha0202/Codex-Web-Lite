@@ -125,13 +125,15 @@ type call struct {
 	emitted bool
 }
 
-// webTask is the live record.
+// webTask is the live record. One task spans several tool rounds; `base` is
+// where the text Codex has not seen yet begins.
 type webTask struct {
 	mu      sync.Mutex
 	job     Task
 	texts   []string
 	pending []*call
 	ended   bool
+	base    int
 }
 
 // Profile is what the board needs from the provider. Tools is the tool list the
@@ -258,7 +260,9 @@ func (b *Board) Cancel(id, reason string) bool {
 	return true
 }
 
-// Texts copies the assistant text pieces pushed so far, in order.
+// Texts hands over the text pieces not yet delivered to Codex and marks them
+// delivered. One task spans several rounds; a round answered by a tool call
+// must not have its prose replayed in the next one.
 func (b *Board) Texts(id string) []string {
 	t := b.find(id)
 	if t == nil {
@@ -266,7 +270,12 @@ func (b *Board) Texts(id string) []string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return append([]string(nil), t.texts...)
+	if t.base > len(t.texts) {
+		t.base = len(t.texts)
+	}
+	out := append([]string(nil), t.texts[t.base:]...)
+	t.base = len(t.texts)
+	return out
 }
 
 // Claimed returns the snapshot plus the tool calls Codex must run now.
@@ -284,7 +293,20 @@ func (b *Board) Claimed(id string) (Task, []*call) {
 			out = append(out, c)
 		}
 	}
+	// This round is answered by the tool calls themselves; the text that came
+	// with them belongs to it and must not reopen the next round.
+	t.base = len(t.texts)
 	return t.job, out
+}
+
+// WorkspaceOf is the directory this turn's session reported, or "".
+func (b *Board) WorkspaceOf(id string) string {
+	if t := b.find(id); t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return t.job.Workspace
+	}
+	return ""
 }
 
 // Delivered marks that Codex received the answer.
@@ -302,6 +324,31 @@ func (b *Board) find(id string) *webTask {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.tasks[id]
+}
+
+// OpenFor returns the live turn belonging to one Codex session: the oldest one
+// that has not ended. It is how the harness binds a capability to the session
+// that asked, instead of to whichever task happened to be first on the board.
+func (b *Board) OpenFor(session string) (Task, bool) {
+	if session == "" {
+		return Task{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, id := range b.order {
+		t := b.tasks[id]
+		if t == nil {
+			continue
+		}
+		t.mu.Lock()
+		job, ended := t.job, t.ended
+		t.mu.Unlock()
+		if !ended && job.Session == session {
+			job.Prompt = ""
+			return job, true
+		}
+	}
+	return Task{}, false
 }
 
 func (b *Board) missing(id string) error {

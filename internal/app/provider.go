@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -48,22 +49,23 @@ type ProviderTool struct {
 
 // ProviderState is what the dashboard's provider page shows.
 type ProviderState struct {
-	Running     bool             `json:"running"`
-	Addr        string           `json:"addr"`
-	BaseURL     string           `json:"base_url"`
-	TokenSet    bool             `json:"token_set"`
-	State       State            `json:"state"`
-	Error       string           `json:"error,omitempty"`
-	Catalog     localapi.Catalog `json:"catalog"`
-	Codex       integration.Info `json:"codex"`
-	CatalogFile string           `json:"catalog_file"`
-	Tasks       []localapi.Task  `json:"tasks"`
-	Harness     bool             `json:"harness"`
-	HarnessUp   bool             `json:"harness_running"`
-	Workspace   string           `json:"workspace,omitempty"`
-	Policy      string           `json:"policy"`
-	Roots       []string         `json:"roots,omitempty"`
-	Control     bool             `json:"control_token_set"`
+	Running     bool              `json:"running"`
+	Addr        string            `json:"addr"`
+	BaseURL     string            `json:"base_url"`
+	TokenSet    bool              `json:"token_set"`
+	State       State             `json:"state"`
+	Error       string            `json:"error,omitempty"`
+	Catalog     localapi.Catalog  `json:"catalog"`
+	Codex       integration.Info  `json:"codex"`
+	CatalogFile string            `json:"catalog_file"`
+	Tasks       []localapi.Task   `json:"tasks"`
+	Harness     bool              `json:"harness"`
+	HarnessUp   bool              `json:"harness_running"`
+	Workspace   string            `json:"workspace,omitempty"`
+	Policy      string            `json:"policy"`
+	Roots       []string          `json:"roots,omitempty"`
+	Control     bool              `json:"control_token_set"`
+	Launcher    integration.State `json:"launcher"`
 	// Live echoes the running process's own report. When it is present the page
 	// shows that, because a local struct cannot know what another process does.
 	Live *localapi.StatusReport `json:"live,omitempty"`
@@ -81,6 +83,7 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 	st.Control = m.secrets.Has("control-token")
 	st.Policy = cfg.Policy
 	st.Roots = m.harnessRoots()
+	st.Launcher = integration.Status()
 	m.mu.Lock()
 	r := m.provider
 	prov := m.prov
@@ -197,13 +200,15 @@ func (m *Manager) Catalog(ctx context.Context) localapi.Catalog {
 	return localapi.WebCatalog()
 }
 
-// RefreshCatalog rewrites the Codex catalog file when one is installed.
+// RefreshCatalog rewrites the Codex catalog file, keeping the native model rows
+// Codex already fetched so its picker lists both.
 func (m *Manager) RefreshCatalog(ctx context.Context) (localapi.Catalog, error) {
 	cat := m.Catalog(ctx)
-	if err := localapi.WriteCatalog(m.paths, m.instructionsTemplate(), cat); err != nil {
+	cache := localapi.NativeCache(integration.Home())
+	if err := localapi.WriteCatalog(m.paths, m.instructionsTemplate(), cat, cache); err != nil {
 		return cat, err
 	}
-	m.logf("provider: catalog written: %d model(s)", len(cat.Entries))
+	m.logf("provider: catalog written: %d model(s) (%s)", len(cat.Entries), cache)
 	return cat, nil
 }
 
@@ -218,7 +223,7 @@ func (m *Manager) instructionsTemplate() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := runCodex(ctx, info.Bin, "debug", "models", "--bundled")
+	out, err := exec.CommandContext(ctx, info.Bin, "debug", "models", "--bundled").Output()
 	if err != nil {
 		m.logf("provider: could not read Codex's bundled catalog (%v); using the cwl fallback instruction template", err)
 		return ""
@@ -237,21 +242,11 @@ func (m *Manager) instructionsTemplate() string {
 	return cat.Models[0].ModelMessages.Template
 }
 
-// harnessRoots is every directory the operator trusts, normalized. An install
-// upgraded from a single-workspace build keeps its saved workspaces as roots;
-// an operator configuring the policy later adds more. No root means the broker
-// serves no tools, which is the safe default.
+// harnessRoots is every directory the operator trusts, normalized. There is no
+// implicit fallback: a saved test workspace must never become a production
+// default, so no root means the broker serves no tools.
 func (m *Manager) harnessRoots() []string {
-	st := m.SettingsQuiet()
-	roots := st.Provider.Roots
-	if len(roots) == 0 {
-		for _, w := range st.Workspaces {
-			if w.Path != "" {
-				roots = append(roots, w.Path)
-			}
-		}
-	}
-	return roots
+	return m.SettingsQuiet().Provider.Roots
 }
 
 // StartProvider launches the loopback provider with its own bearer.
@@ -284,7 +279,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		if len(roots) == 0 {
 			m.logf("harness: no trusted root is configured; the broker serves no tools")
 		} else if broker, err := harness.New(harness.Options{
-			Roots: roots, AllowWrite: cfg.HarnessWrite, AllowExec: cfg.HarnessExec,
+			Roots: roots, AllowWrite: cfg.AllowWrite(), AllowExec: cfg.AllowExec(),
 			Trusted: cfg.Policy == config.PolicyAutonomous,
 			Version: m.opt.Version, Log: func(s string) { m.logf("%s", localapi.Redact(s)) },
 		}); err != nil {
@@ -299,12 +294,12 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	prov := &localapi.Provider{Token: tok, ControlToken: control, CreatedAt: time.Now()}
 	prov.Log = func(s string) { m.logf("provider: %s", localapi.Redact(s)) }
 	prov.Settings = func() localapi.Settings {
-		st := m.SettingsQuiet()
+		st := m.SettingsQuiet().Provider
 		return localapi.Settings{
-			Timeout: time.Duration(st.Provider.TimeoutS) * time.Second,
-			Policy:  st.Provider.Policy, Roots: m.harnessRoots(),
-			Write: st.Provider.HarnessWrite, Exec: st.Provider.HarnessExec,
-			Harness: st.Provider.Harness,
+			Timeout: time.Duration(st.TimeoutS) * time.Second,
+			Policy:  st.Policy, Roots: m.harnessRoots(),
+			Write: st.AllowWrite(), Exec: st.AllowExec(),
+			Harness: st.Harness,
 		}
 	}
 	if r.harness != nil {
@@ -396,29 +391,31 @@ func (m *Manager) RemoveCodex() (integration.Info, error) {
 }
 
 // LaunchCodex starts an interactive Codex session against this provider in the
-// given workspace. The bearer travels in the child's environment, never argv.
-func (m *Manager) LaunchCodex(dir string) (string, error) {
+// given directory, which defaults to the process working directory, so no
+// workspace is ever picked in advance. The bearer travels in the child's
+// environment, never argv.
+func (m *Manager) LaunchCodex(ctx context.Context, dir string) (string, error) {
 	info := integration.Discover(integration.Home())
 	if info.Bin == "" || info.Err != "" {
 		return "", errors.New("codex: " + info.Err)
 	}
 	if !info.Installed {
-		return "", errors.New("codex: the cwl profile is not installed; install the Codex integration first")
+		return "", errors.New("codex: the cwl profile is not installed; run: cwl install")
 	}
 	if dir == "" {
-		dir = "."
+		dir, _ = os.Getwd()
 	}
-	if _, err := os.Stat(dir); err != nil {
-		return "", fmt.Errorf("codex: workspace %s: %w", dir, err)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("codex: workspace %s is not a directory", dir)
+	}
+	if err := m.EnsureProvider(ctx); err != nil {
+		return "", err
 	}
 	tok, err := m.ProviderToken()
 	if err != nil {
 		return "", err
 	}
-	cmd, err := codexCommand(info.Bin, dir, tok)
-	if err != nil {
-		return "", err
-	}
+	cmd := codexCommand(info.Bin, dir, nil, tok)
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("codex: launch: %w", err)
 	}

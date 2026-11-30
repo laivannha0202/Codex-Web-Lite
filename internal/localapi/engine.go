@@ -310,7 +310,7 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	p.logf("turn %s: waiting for the operator to claim the Web handoff (%s)", id, view.Owner)
 
-	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id}
+	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness}
 	// The harness path (native tools for the Web conversation) or a turn that
 	// declared no tools: either way Codex must not be told it has a tool
 	// surface this backend will never dispatch.
@@ -346,6 +346,11 @@ type sink struct {
 	ending   string
 	seq      int
 	toolsOff bool // Codex's tools were withheld, so their calls are echoed back locally
+	// broker runs a tool call the Web conversation asked for. When it is set the
+	// call never reaches Codex: its result goes back to the Web task, so one
+	// turn can read, write and test through several rounds.
+	broker Harness
+	grant  string
 }
 
 func (s *sink) emit(event string, v any) {
@@ -465,6 +470,48 @@ func (s *sink) builtin(name string) bool {
 	return false
 }
 
+// runCall executes one brokered tool call and renders the result the Web
+// conversation reads. A refusal or a failed tool is text, never a silent drop:
+// the conversation must be able to see why nothing happened.
+func (s *sink) runCall(ctx context.Context, b *Board, id string, c *call) string {
+	if s.grant == "" {
+		g, err := s.broker.AcquireIn(ctx, id, b.WorkspaceOf(id))
+		if err != nil {
+			return "[tool " + c.name + " refused] " + err.Error()
+		}
+		s.grant = g.Capability
+	}
+	want := strings.TrimPrefix(c.name, "cwl_")
+	var args map[string]any
+	if err := json.Unmarshal(c.args, &args); err != nil {
+		return "[tool " + c.name + " failed] arguments are not a JSON object: " + err.Error()
+	}
+	res, err := s.broker.Invoke(ctx, s.grant, want, args)
+	if err != nil {
+		// A pending approval is not a failure of the turn: say what the operator
+		// must decide, then let the task wait for the next round.
+		return "[tool " + c.name + " not run yet] " + err.Error()
+	}
+	return "[tool " + c.name + " result]\n" + renderToolResult(res)
+}
+
+// renderToolResult keeps the tool's own answer verbatim, bounded: it is the
+// evidence the conversation reasons about.
+func renderToolResult(res *ToolResult) string {
+	if res == nil {
+		return "(no output)"
+	}
+	out := res.Output
+	if res.Error {
+		out = "error: " + out
+	}
+	const max = 20000
+	if len(out) > max {
+		return out[:max] + "\n…(truncated)"
+	}
+	return out
+}
+
 func (s *sink) complete(status string) {
 	s.closeText()
 	s.ending = status
@@ -508,7 +555,6 @@ func (s *sink) fail(msg string) {
 // answers, asks for a tool, or ends.
 func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 	deadline := time.Now().Add(ClaimTTL)
-	flushed := 0 // text pieces already emitted for this response
 	for {
 		t, ok := b.Task(id)
 		if !ok {
@@ -520,20 +566,28 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 		if t.State == "failed" {
 			return errors.New(t.Answer)
 		}
-		// Only text added after the last tool round belongs to this response;
-		// the previous round was already answered and must not be repeated.
-		texts := b.Texts(id)
-		for _, p := range texts[flushed:] {
+		// Texts hands over only what Codex has not seen, so each round adds its
+		// own prose once, whatever number of rounds the task runs.
+		for _, p := range b.Texts(id) {
 			s.textOut(p)
 		}
-		flushed = len(texts)
 		task, calls := b.Claimed(id)
 		if len(calls) > 0 {
-			for _, c := range calls {
-				s.callOut(c)
+			if s.broker == nil {
+				for _, c := range calls {
+					s.callOut(c)
+				}
+				s.complete("completed")
+				return nil
 			}
-			s.complete("completed")
-			return nil
+			// Full Harness: the provider owns the tool, so it runs the call here
+			// and hands the result back to the same Web task. Codex sees only the
+			// final prose, which is what a single Responses turn can carry.
+			for _, c := range calls {
+				out := s.runCall(ctx, b, id, c)
+				b.Push(id, Piece{Kind: "text", Text: out})
+			}
+			continue
 		}
 		if task.State == "done" {
 			if len(s.items) == 0 {
@@ -678,8 +732,9 @@ func ownerOf(m map[string]string) string {
 func renderPrompt(in request) (string, error) {
 	var b strings.Builder
 	b.WriteString("You are my coding partner, continuing a Codex task in my own workspace.\n")
-	b.WriteString("Tool results below came from my machine. Reply with prose, or ask for exactly one tool call\n")
-	b.WriteString("by writing a line like `tool_call <name> {\"argument\": ...}`; I run it and send the result back.\n")
+	b.WriteString("Tool results below came from my machine. Ask for one tool call per reply by writing a line\n")
+	b.WriteString("like `tool_call <name> {\"argument\": ...}`; I run it and send the result back.\n")
+	b.WriteString("Text in a reply that also carries a tool call is not passed on, so finish with prose only.\n")
 	b.WriteString("Never claim you ran something you did not see in a tool result.\n\n")
 	if strings.TrimSpace(in.Instructions) != "" {
 		b.WriteString("## Codex harness instructions\n")

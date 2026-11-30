@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
@@ -55,39 +57,44 @@ func (m *Manager) DiagnoseCodex(ctx context.Context) (integration.Diag, error) {
 	return integration.Diagnose(ctx, integration.Home(), localapi.CatalogPath(m.paths))
 }
 
-// RunCodex runs the operator's own Codex with the cwl profile, in the terminal
-// they are standing in. It waits: the TUI is the session. The model bearer
-// travels in the child environment only.
-func (m *Manager) RunCodex(ctx context.Context, dir string) (string, error) {
+// RunCodex runs the operator's own Codex with the cwl profile, in the directory
+// the shell is standing in, with every argument forwarded. It waits: the TUI is
+// the session. Only the model bearer is injected (child environment), and the
+// exit code is Codex's own.
+func (m *Manager) RunCodex(ctx context.Context, dir string, args []string) (int, error) {
 	info := integration.Discover(integration.Home())
 	if info.Bin == "" || info.Err != "" {
-		return "", fmt.Errorf("codex: %s", info.Err)
+		return 1, fmt.Errorf("codex: %s", info.Err)
 	}
 	if !info.Installed {
-		return "", fmt.Errorf("codex: the cwl profile is not installed; run: cwl codex install --global")
+		return 1, fmt.Errorf("codex: the cwl profile is not installed; run: cwl install")
 	}
 	if dir == "" {
-		dir = "."
+		dir, _ = os.Getwd()
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("codex: %s is not a directory", dir)
+		return 1, fmt.Errorf("codex: %s is not a directory", dir)
+	}
+	// Only a session needs the provider; `codex --version` must not start one.
+	if !metaCommand(args) {
+		if err := m.EnsureProvider(ctx); err != nil {
+			return 1, err
+		}
 	}
 	tok, err := m.ProviderToken()
 	if err != nil {
-		return "", err
+		return 1, err
 	}
-	if _, err := m.ControlToken(); err != nil {
-		return "", err
-	}
-	cmd, err := codexCommand(info.Bin, dir, tok)
-	if err != nil {
-		return "", err
-	}
+	cmd := codexCommand(info.Bin, dir, args, tok)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("codex ended: %w", err)
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), nil
+		}
+		return 1, fmt.Errorf("codex: %w", err)
 	}
-	return info.Bin + " -p cwl", nil
+	return 0, nil
 }
 
 // SetProviderFlag records that the Codex integration exists, so the dashboard

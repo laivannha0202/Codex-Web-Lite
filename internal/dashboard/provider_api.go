@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/integration"
 )
 
 // providerState is the Model Provider page content: endpoint, bearer presence,
@@ -191,14 +192,9 @@ func (s *Server) codexLaunch(w http.ResponseWriter, r *http.Request) {
 		Workspace string `json:"workspace"`
 	}
 	_ = readJSON(r, &in)
-	dir := in.Workspace
-	if dir == "" {
-		st := s.mgr.SettingsQuiet()
-		if len(st.Workspaces) > 0 {
-			dir = st.Workspaces[0].Path
-		}
-	}
-	cmd, err := s.mgr.LaunchCodex(dir)
+	// No workspace is picked for the operator: an empty string means the
+	// directory the dashboard itself was started from.
+	cmd, err := s.mgr.LaunchCodex(r.Context(), in.Workspace)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
 		return
@@ -250,4 +246,43 @@ func probeURL(ctx context.Context, url, token string) (int, error) {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// install is the dashboard's one repair button: copy cwl.exe to the stable
+// directory, rewrite the profile and catalog, install both launchers, repair
+// PATH, then report what Codex itself says about the catalog.
+func (s *Server) install(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	self, err := integration.InstallSelf(s.opt.Version)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": errText(err)})
+		return
+	}
+	_, _ = s.mgr.InstallCodex(ctx)
+	g, err := s.mgr.InstallCodexGlobal(ctx)
+	out := map[string]any{"self": self, "global": g}
+	if err != nil {
+		out["error"] = errText(err)
+		writeJSON(w, http.StatusConflict, out)
+		return
+	}
+	d, derr := s.mgr.DiagnoseCodex(ctx)
+	out["diagnose"] = d
+	if derr != nil {
+		out["diagnose_error"] = errText(derr)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// codexDiagnose is Codex's own answer about the profile and the catalog.
+func (s *Server) codexDiagnose(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	d, err := s.mgr.DiagnoseCodex(ctx)
+	out := map[string]any{"diagnose": d}
+	if err != nil {
+		out["error"] = errText(err)
+	}
+	writeJSON(w, http.StatusOK, out)
 }

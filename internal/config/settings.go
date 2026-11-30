@@ -15,7 +15,7 @@ import (
 // SettingsVersion is the schema this build writes. An older file is migrated
 // on read; a newer one is refused, so a downgrade cannot silently drop fields
 // it does not understand.
-const SettingsVersion = 4
+const SettingsVersion = 5
 
 // Settings is everything the product remembers between runs except secrets.
 // No field here may hold a credential: an API key lives in the OS keystore
@@ -42,25 +42,33 @@ type Provider struct {
 	// Harness serves the Full Harness broker (native tools for the Web
 	// conversation) on the same loopback listener.
 	Harness bool `json:"harness,omitempty"`
-	// HarnessWrite and HarnessExec are the operator's standing consent for the
-	// tools the broker spawns; each is still reported, never inferred.
-	HarnessWrite bool `json:"harness_write,omitempty"`
-	HarnessExec  bool `json:"harness_exec,omitempty"`
-	// Policy is the execution policy for brokered side effects. "autonomous"
-	// means a write or command inside a trusted root runs on the standing
-	// consent above with no per-call question; "manual" asks for every one;
-	// "read-only" refuses all of them. Anything unrecognised is manual.
+	// Policy is the one execution policy, and the only switch that decides what
+	// a brokered tool may do: "read-only" refuses writes and commands, "manual"
+	// asks once per side effect, "autonomous" runs them inside a trusted root.
+	// There is no second pair of checkboxes to disagree with it.
 	Policy string `json:"policy,omitempty"`
 	// Roots are the directories the operator trusts. A Codex session whose
 	// directory is not under one of them gets no tools at all.
 	Roots []string `json:"trusted_roots,omitempty"`
 	// Autostart is the operator's consent for a login item that starts the
-	// dashboard and provider; the scheduled task is the consent record.
+	// provider; the scheduled task is the consent record.
 	Autostart bool `json:"autostart,omitempty"`
-	// CodexGlobal records an installed global `cwl-codex` launcher, whose
-	// removal needs the operator's consent — never a silent replacement.
+	// CodexGlobal records an installed global `codex` launcher, whose removal
+	// needs the operator's consent — never a silent replacement.
 	CodexGlobal bool `json:"codex_global,omitempty"`
+	// HarnessWrite and HarnessExec are the pre-0.7 switches. They are read only
+	// to migrate an existing install into Policy, and are never written again.
+	HarnessWrite bool `json:"harness_write,omitempty"`
+	HarnessExec  bool `json:"harness_exec,omitempty"`
 }
+
+// AllowWrite and AllowExec derive the broker's permission from the one policy,
+// so the dashboard cannot show "read-only" while writes still run.
+func (p Provider) AllowWrite() bool { return p.Policy == PolicyAutonomous || p.Policy == PolicyManual }
+
+// AllowExec has the same source: a policy that allows a patch allows the
+// build and test command that verifies it.
+func (p Provider) AllowExec() bool { return p.Policy == PolicyAutonomous || p.Policy == PolicyManual }
 
 // Execution policies.
 const (
@@ -187,10 +195,11 @@ func migrateLegacy(p Paths) (Settings, error) {
 	return st, nil
 }
 
-// upgrade lifts an older schema in place. Version 1 had no connections;
-// version 2 had no local model provider; version 3 had no trusted roots and no
-// execution policy, so an upgraded install keeps its workspaces as roots and
-// keeps asking for every side effect.
+// upgrade lifts an older schema in place. v5 replaces the two harness
+// checkboxes with the single execution policy: an install whose operator had
+// already allowed writes and commands keeps that ability (it becomes manual
+// approval, never autonomous), and a saved policy is carried across an upgrade
+// unchanged — an upgrade must not silently reset what the operator chose.
 func upgrade(st Settings) Settings {
 	switch {
 	case st.Version < 2:
@@ -211,6 +220,14 @@ func upgrade(st Settings) Settings {
 			}
 		}
 	}
+	if st.Provider.Policy == "" {
+		if st.Provider.HarnessWrite || st.Provider.HarnessExec {
+			st.Provider.Policy = PolicyManual
+		} else {
+			st.Provider.Policy = PolicyReadOnly
+		}
+	}
+	st.Provider.HarnessWrite, st.Provider.HarnessExec = false, false
 	st.Version = SettingsVersion
 	return st
 }

@@ -1,10 +1,11 @@
 'use strict';
 // cwl dashboard. Talks only to this origin; the session cookie is HttpOnly, so
-// no script ever holds a credential.
+// no script ever holds a credential. Three pages: overview, settings, logs.
+
 let csrf = '';
 let settings = { connections: [], workspaces: [], dashboard: {}, active_connection: '' };
-let keys = {};
-let lastApprovals = '';
+let lastProvider = null;
+let firstRun = false;
 let logs = [];
 const firstSeen = new Map(); // approval id -> {expires at ms}
 
@@ -48,346 +49,281 @@ function go(page) {
   const b = $$('#nav button').find(x => x.dataset.page === page);
   if (b) b.click();
 }
-for (const b of $$('#nav button')) {
+for (const b of $$('#nav button[data-page]')) {
   b.addEventListener('click', () => {
     $$('#nav button').forEach(x => x.classList.toggle('on', x === b));
     $$('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + b.dataset.page));
-    if (b.dataset.page === 'tools') loadTools();
-    if (b.dataset.page === 'diagnostics') loadDiagnostics();
     if (b.dataset.page === 'settings') loadSettings();
     if (b.dataset.page === 'logs') renderLogs();
-    if (b.dataset.page === 'provider') loadProvider();
-    if (b.dataset.page === 'codex') loadCodex();
+    const url = new URL(location.href);
+    url.searchParams.set('page', b.dataset.page);
+    history.replaceState(null, '', url);
   });
 }
 for (const b of $$('[data-goto]')) b.addEventListener('click', () => go(b.dataset.goto));
+
+// theme: system default, remembered choice
+(function theme() {
+  const saved = localStorage.getItem('cwl-theme');
+  if (saved) document.documentElement.dataset.theme = saved;
+  $('#theme').addEventListener('click', () => {
+    const cur = document.documentElement.dataset.theme ||
+      (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('cwl-theme', next);
+  });
+})();
 
 function fmtUp(s) {
   if (!s) return '—';
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return (h ? h + ' giờ ' : '') + m + ' phút';
 }
+const yes = b => (b ? 'sẵn sàng' : 'chưa');
+const policyLabel = p => ({
+  'read-only': 'Chỉ đọc', manual: 'Duyệt từng lần', autonomous: 'Tự chạy trong thư mục tin cậy',
+}[p] || 'chưa đặt');
 
+// renderStatus paints the runtime half from the connection manager.
 function renderStatus(st) {
-  const pill = $('#pill');
   const label = { stopped: 'đã dừng', starting: 'đang khởi động', running: 'sẵn sàng', failed: 'lỗi' }[st.state] || st.state;
-  pill.textContent = label;
-  pill.className = 'pill ' + st.state;
-  $('#ov-state').textContent = label;
-  $('#ov-conn').textContent = st.connection || '—';
-  $('#ov-ws').textContent = st.workspace || '—';
-  $('#ov-tun').textContent = st.tunnel || '—';
-  $('#ov-mcp').textContent = st.mcp_url || '—';
-  $('#ov-up').textContent = fmtUp(st.uptime_s);
-  $('#ov-detail').textContent = st.detail || '';
-  if (st.error) showError(st.error);
-  const pick = $('#ov-pick');
-  if (st.connection) pick.value = st.connection;
-  $('#ov-start').disabled = st.state !== 'stopped' && st.state !== 'failed';
+  $('#pill').textContent = label;
+  $('#pill').className = 'pill ' + st.state;
+  $('#ov-runtime').textContent = label;
+  $('#ov-tunnel').textContent = st.tunnel ? st.tunnel : 'không dùng';
+  $('#ov-detail').textContent = st.error || st.detail || '';
   $('#ov-stop').disabled = st.state === 'stopped';
-  $('#ov-restart').disabled = st.state === 'stopped';
-  $('#ov-reconnect').disabled = st.state === 'stopped';
 }
 
-function renderApprovals(list) {
-  list = list || [];
-  $('#ov-pend').textContent = String(list.length);
-  const badge = $('#nav-pend');
-  badge.textContent = String(list.length);
-  badge.classList.toggle('hidden', !list.length);
-  const key = JSON.stringify(list);
-  if (key === lastApprovals) return;
-  lastApprovals = key;
-  const now = Date.now();
-  const ids = new Set(list.map(r => r.ID));
-  for (const id of [...firstSeen.keys()]) if (!ids.has(id)) firstSeen.delete(id);
-  for (const host of [$('#approvals'), $('#ov-approvals')]) {
-    host.replaceChildren();
-    if (!list.length) {
-      if (host.id === 'approvals') host.append(el('p', { class: 'hint' }, 'Không có yêu cầu nào đang chờ.'));
-      continue;
-    }
-    for (const req of list) {
-      if (!firstSeen.has(req.ID)) firstSeen.set(req.ID, now + (req.TTL || 0) / 1e6);
-      const left = Math.max(0, Math.round((firstSeen.get(req.ID) - Date.now()) / 1000));
-      const high = /^high/i.test(req.Risk || '');
-      const box = el('div', { class: 'req' },
-        el('h3', {}, req.Tool, ' ', el('span', { class: 'tag' + (high ? ' high' : '') }, req.Risk || '')),
-        el('dl', {},
-          el('dt', {}, 'Workspace'), el('dd', { class: 'mono' }, req.Workspace || ''),
-          el('dt', {}, 'Đối tượng'), el('dd', { class: 'mono' }, req.Detail || ''),
-          el('dt', {}, 'Mã'), el('dd', { class: 'mono' }, req.ID),
-          el('dt', {}, 'Còn lại'), el('dd', {}, left + ' giây'),
-        ),
-        req.Preview ? el('pre', {}, req.Preview) : el('span'),
-        el('div', { class: 'row' },
-          el('button', { class: 'primary', onclick: () => decide(req.ID, true) }, 'Cho phép một lần'),
-          el('button', { class: 'danger', onclick: () => decide(req.ID, false) }, 'Từ chối'),
-        ),
-      );
-      host.append(box);
-    }
-  }
+// renderOverview is the whole truth in one place: what answers, what does not.
+function renderOverview(p) {
+  const running = p.running === true;
+  $('#ov-provider').textContent = running ? 'đang chạy ' + p.base_url : 'chưa chạy';
+  $('#ov-web').textContent = 'Bàn giao thủ công (hội thoại của bạn)';
+  $('#ov-codex').textContent = p.codex && p.codex.bin
+    ? (p.codex.version || 'đã cài') + (p.codex.installed ? ' · profile OK' : ' · thiếu profile')
+    : 'chưa tìm thấy Codex';
+  $('#ov-launcher').textContent = p.launcher && p.launcher.installed ? 'codex · ' + p.launcher.dir : 'chưa cài — mở Cài đặt';
+  $('#ov-models').textContent = (p.catalog && p.catalog.entries ? p.catalog.entries.length : 0) + ' model cwl';
+  $('#ov-policy').textContent = policyLabel(p.policy);
+  $('#ov-provider-start').disabled = running;
+  const sessions = (p.live && p.live.sessions) ? Object.keys(p.live.sessions).length : 0;
+  $('#ov-sessions').textContent = String(p.tasks ? p.tasks.length : 0);
+  renderRoots(p.roots || []);
+  renderSessions(p);
+  renderTasks(p);
+  if (firstRun) renderWizard(p);
 }
 
-async function decide(id, approve) {
-  if (!approve && !confirm('Từ chối yêu cầu này?')) return;
-  try {
-    await api('/api/approvals/decide', { id, approve });
-    lastApprovals = '';
-    renderStatus(await api('/api/status'));
-    renderApprovals(await api('/api/approvals'));
-  } catch (e) { showError(e); lastApprovals = ''; }
-}
-
-function renderSettings(data) {
-  // The server omits empty lists (omitempty), so every consumer needs the
-  // shape this file assumes rather than the absence of a key.
-  settings = Object.assign({ connections: [], workspaces: [], dashboard: {}, active_connection: '' }, data.settings || {});
-  keys = data.keys || {};
-  $('#settings-path').textContent = data.path || '';
-  const addr = $('#f-settings [name=addr]');
-  if (addr) addr.value = (settings.dashboard || {}).addr || '';
-  const exec = $('#f-settings [name=exec]');
-  if (exec) exec.checked = !!(settings.dashboard || {}).exec;
-  const missing = [];
-  if (!(settings.workspaces || []).length) missing.push('workspace');
-  if (!(settings.connections || []).length) missing.push('kết nối');
-  else if (!Object.values(keys).some(Boolean)) missing.push('Runtime API key');
-  const wiz = $('#wizard');
-  wiz.classList.toggle('hidden', !missing.length);
-  if (missing.length) {
-    wiz.querySelector('li').textContent = 'Còn thiếu: ' + missing.join(', ') + '. Làm theo thứ tự dưới đây.';
-  }
-  fillConnPicks();
-  renderConnectionTable();
-  renderWorkspaceTable();
-}
-
-function fillConnPicks() {
-  const conns = settings.connections || [];
-  for (const sel of [$('#ov-pick'), $('#key-name'), $('#f-settings [name=active]')]) {
-    if (!sel) continue;
-    const keep = sel.value;
-    sel.replaceChildren();
-    if (sel.id === 'key-name' || sel.name === 'active') sel.append(el('option', { value: '' }, '—'));
-    for (const c of conns) sel.append(el('option', { value: c.name }, c.name));
-    if (keep) sel.value = keep;
-  }
-  if (settings.active_connection) {
-    const a = $('#f-settings [name=active]');
-    if (a) a.value = settings.active_connection;
-  }
-  const formSel = $('#f-conn [name=workspace]');
-  if (formSel) {
-    const keep = formSel.value;
-    formSel.replaceChildren();
-    for (const w of settings.workspaces || []) formSel.append(el('option', { value: w.name }, w.name + ' — ' + w.path));
-    if (keep) formSel.value = keep;
-  }
-  const wsPick = $('#ov-ws-pick');
-  wsPick.replaceChildren();
-  for (const w of settings.workspaces || []) wsPick.append(el('option', { value: w.name }, w.name + ' — ' + w.path));
-}
-
-function editConn(name) {
-  const c = (settings.connections || []).find(x => x.name === name);
-  if (!c) return;
-  const f = $('#f-conn').elements;
-  f.name.value = c.name;
-  f.tunnel_id.value = c.tunnel_id;
-  f.workspace.value = c.workspace || '';
-  f.addr.value = c.addr || '127.0.0.1:8765';
-  f.health.value = c.health_addr || '127.0.0.1:8790';
-  f.allow_write.checked = !!c.allow_write;
-  f.allow_exec.checked = !!c.allow_exec;
-  f.tunnel_id.focus();
-}
-
-function renderConnectionTable() {
-  const body = $('#t-conn tbody');
-  body.replaceChildren();
-  if (!(settings.connections || []).length) {
-    body.append(el('tr', {}, el('td', { colspan: '6', class: 'hint' }, 'Chưa có kết nối nào.')));
+function renderSessions(p) {
+  const tb = $('#t-sessions tbody');
+  tb.replaceChildren();
+  const dirs = (p.live && p.live.sessions) || {};
+  const tasks = p.tasks || [];
+  const ids = Object.keys(dirs);
+  if (!ids.length) {
+    tb.append(el('tr', {}, el('td', { colspan: '3', class: 'hint' }, 'Chưa có phiên Codex nào kết nối. Mở dự án, gõ codex.')));
     return;
   }
-  for (const c of settings.connections) {
-    const perms = [c.allow_write ? 'ghi' : '', c.allow_exec ? 'lệnh' : ''].filter(Boolean).join(', ') || 'chỉ đọc';
-    body.append(el('tr', {},
-      el('td', {}, c.name),
-      el('td', { class: 'mono' }, c.tunnel_id),
-      el('td', {}, c.workspace || '—'),
-      el('td', {}, perms),
-      el('td', {}, keys[c.name] ? 'đã lưu' : '—'),
-      el('td', { class: 'actions' },
-        el('button', { class: 'small', onclick: () => startConn(c.name) }, 'Bắt đầu'),
-        el('button', { class: 'small', onclick: () => editConn(c.name) }, 'Sửa'),
-        el('button', { class: 'small danger', onclick: () => delConn(c.name) }, 'Xoá')),
-    ));
+  for (const id of ids) {
+    const t = tasks.find(x => x.session === id);
+    tb.append(el('tr', {},
+      el('td', { class: 'mono' }, id.slice(0, 8) + '…'),
+      el('td', { class: 'mono' }, dirs[id]),
+      el('td', {}, t ? t.state : '—')));
   }
 }
 
-function renderWorkspaceTable() {
-  const body = $('#t-ws tbody');
-  body.replaceChildren();
-  if (!(settings.workspaces || []).length) {
-    body.append(el('tr', {}, el('td', { colspan: '3', class: 'hint' }, 'Chưa có workspace nào.')));
+function renderTasks(p) {
+  const tb = $('#t-tasks tbody');
+  tb.replaceChildren();
+  const tasks = (p.tasks || []).filter(t => t.state !== 'done' && t.state !== 'delivered' && t.state !== 'failed');
+  if (!tasks.length) {
+    tb.append(el('tr', {}, el('td', { colspan: '4', class: 'hint' }, 'Không có lượt nào đang chờ.')));
     return;
   }
-  for (const w of settings.workspaces) {
-    body.append(el('tr', {},
-      el('td', {}, w.name),
-      el('td', { class: 'mono' }, w.path),
-      el('td', { class: 'actions' },
-        el('button', { class: 'small', onclick: () => { const f = $('#f-ws').elements; f.name.value = w.name; f.path.value = w.path; f.path.focus(); } }, 'Sửa'),
-        el('button', { class: 'small danger', onclick: () => delWs(w.name) }, 'Xoá')),
-    ));
+  for (const t of tasks) {
+    tb.append(el('tr', {},
+      el('td', { class: 'mono', title: t.id }, t.id.slice(0, 14) + '…'),
+      el('td', {}, String(t.step)),
+      el('td', { class: 'mono' }, (t.session || '').slice(0, 8)),
+      el('td', {},
+        el('button', { onclick: () => claimTask(t.id) }, 'Nhận'),
+        ' ',
+        el('button', { class: 'danger', onclick: () => cancelTask(t.id) }, 'Huỷ'))));
   }
 }
 
-async function startConn(name, ws) {
+async function claimTask(id) {
   try {
-    await api('/api/start', ws ? { name, workspace: ws } : { name });
-    renderStatus(await api('/api/status'));
-    if (!ws) go('overview');
+    const out = await api('/api/provider/task/claim', { id });
+    const box = $('#pv-claim');
+    box.textContent = (out && out.prompt) || JSON.stringify(out, null, 2);
+    box.classList.remove('hidden');
+    box.scrollIntoView({ block: 'nearest' });
+    navigator.clipboard && navigator.clipboard.writeText(box.textContent).catch(() => {});
   } catch (e) { showError(e); }
 }
-async function delConn(name) {
-  if (!confirm('Xoá kết nối ' + name + ' và key đã lưu?')) return;
+
+async function cancelTask(id) {
+  try { await api('/api/provider/task/cancel', { id, reason: 'huỷ từ dashboard' }); await refreshProvider(); }
+  catch (e) { showError(e); }
+}
+
+async function refreshProvider() {
+  try {
+    const p = await api('/api/provider');
+    lastProvider = p.provider || {};
+    renderOverview(lastProvider);
+    return lastProvider;
+  } catch (e) { showError(e); return null; }
+}
+
+function renderWizard(p) {
+  const steps = [];
+  steps.push((p.codex && p.codex.bin && p.codex.installed ? '✓' : '•') + ' Tích hợp Codex: profile, model catalog, lệnh codex');
+  steps.push((p.launcher && p.launcher.installed ? '✓' : '•') + ' Lệnh toàn cục codex trên PATH người dùng');
+  steps.push((p.roots && p.roots.length ? '✓' : '•') + ' Thư mục tin cậy cho dự án (một lần, dùng cho cả cây)');
+  steps.push((p.policy && p.policy !== 'read-only' ? '✓' : '•') + ' Chính sách thực thi: ' + policyLabel(p.policy));
+  const ol = $('#wiz-steps');
+  ol.replaceChildren(...steps.map(s => el('li', {}, s)));
+  $('#wizard').classList.remove('hidden');
+}
+
+$('#wiz-install').addEventListener('click', async () => {
+  const out = $('#wiz-out');
+  out.textContent = 'đang cài đặt…';
+  try {
+    await api('/api/install', {});
+    await boot();
+    out.textContent = 'Xong. Mở CMD/PowerShell mới trong thư mục dự án và gõ: codex';
+  } catch (e) { out.textContent = errText(e); }
+});
+$('#wiz-root').addEventListener('click', () => { go('settings'); $('#root-pick').click(); });
+
+// ---- status stream ----
+const es = new EventSource('/api/stream');
+es.addEventListener('status', ev => {
+  try { renderStatus(JSON.parse(ev.data)); } catch { /* one malformed frame */ }
+});
+es.addEventListener('provider', ev => {
+  try { lastProvider = JSON.parse(ev.data); renderOverview(lastProvider); } catch { /* ignore */ }
+});
+
+// ---- overview buttons ----
+$('#ov-provider-start').addEventListener('click', async () => {
+  try { await api('/api/provider/start', {}); await refreshProvider(); } catch (e) { showError(e); }
+});
+$('#ov-stop-all').addEventListener('click', async () => {
+  try {
+    await api('/api/provider/stop', {});
+    await api('/api/stop', {});
+    await refreshProvider();
+  } catch (e) { showError(e); }
+});
+$('#ov-launch').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/codex/launch', {});
+    showError(null);
+    $('#ov-detail').textContent = 'Đã mở: ' + (r.command || 'codex');
+  } catch (e) { showError(e); }
+});
+$('#ov-start').addEventListener('click', async () => {
+  try { await api('/api/start', { name: settings.active_connection || firstConn(), workspace: '' }); }
+  catch (e) { showError(e); }
+});
+$('#ov-stop').addEventListener('click', async () => {
+  try { await api('/api/stop', {}); } catch (e) { showError(e); }
+});
+$('#ov-reconnect').addEventListener('click', async () => {
+  try { await api('/api/reconnect', {}); } catch (e) { showError(e); }
+});
+const firstConn = () => (settings.connections[0] || {}).name || '';
+
+// ---- settings ----
+async function loadSettings() {
+  try {
+    const info = await api('/api/settings');
+    settings = info.settings || settings;
+    $('#settings-path').textContent = info.path || '';
+    fillSettingsForms();
+    await Promise.all([refreshProvider(), loadCodex(), loadDiagnostics(), loadConnections()]);
+  } catch (e) { showError(e); }
+}
+
+function fillSettingsForms() {
+  const f = $('#f-settings');
+  f.addr.value = settings.dashboard.addr || '127.0.0.1:8788';
+  f.exec.checked = !!settings.dashboard.allow_client_exec;
+  const p = lastProvider || {};
+  $('#f-provider').addr.value = p.addr || '';
+  $('#f-provider').timeout_s.value = (settings.provider && settings.provider.timeout_s) || 900;
+  $('#f-provider').harness.checked = !!(settings.provider && settings.provider.harness);
+  const pol = document.querySelector(`#f-policy input[value="${p.policy || 'read-only'}"]`);
+  if (pol) pol.checked = true;
+  renderRoots(p.roots || []);
+  $('#key-name').replaceChildren(...(settings.connections || []).map(c => el('option', { value: c.name }, c.name)));
+}
+
+function renderRoots(roots) {
+  const tb = $('#t-roots tbody');
+  tb.replaceChildren();
+  if (!roots.length) {
+    tb.append(el('tr', {}, el('td', { colspan: '2', class: 'hint' }, 'Chưa có thư mục tin cậy; harness sẽ không chạy tool nào.')));
+    return;
+  }
+  for (const r of roots) {
+    tb.append(el('tr', {},
+      el('td', { class: 'mono' }, r),
+      el('td', {}, el('button', { class: 'danger', onclick: () => removeRoot(r) }, 'Bỏ'))));
+  }
+}
+
+async function loadConnections() {
+  const tb = $('#t-conn tbody');
+  tb.replaceChildren();
+  for (const c of settings.connections || []) {
+    tb.append(el('tr', {},
+      el('td', { class: 'mono' }, c.name),
+      el('td', { class: 'mono' }, c.tunnel_id),
+      el('td', {}, c.has_key ? 'đã lưu' : '—'),
+      el('td', {}, el('button', { class: 'danger', onclick: () => deleteConn(c.name) }, 'Xoá'))));
+  }
+}
+
+async function deleteConn(name) {
   try { await api('/api/connections/delete', { name }); await loadSettings(); } catch (e) { showError(e); }
 }
-async function delWs(name) {
-  if (!confirm('Xoá workspace ' + name + '? Tệp dự án không bị xoá.')) return;
-  try { await api('/api/workspaces/delete', { name }); await loadSettings(); } catch (e) { showError(e); }
+
+async function removeRoot(path) {
+  try { await api('/api/roots/remove', { path }); await refreshProvider(); renderRoots((lastProvider && lastProvider.roots) || []); }
+  catch (e) { showError(e); }
 }
 
-async function loadSettings() {
-  try { renderSettings(await api('/api/settings')); } catch (e) { showError(e); }
-}
-
-let toolList = [];
-async function loadTools() {
-  const tbody = $('#t-tools tbody');
-  tbody.replaceChildren(el('tr', {}, el('td', { colspan: '3', class: 'hint' }, 'Đang đọc registry…')));
-  try {
-    toolList = await api('/api/tools');
-    const readOnly = toolList.filter(t => t.ReadOnly).length;
-    $('#tools-hint').textContent = toolList.length + ' tool (' + readOnly + ' chỉ đọc) — đọc từ một phiên MCP thật.';
-    paintTools();
-  } catch (e) {
-    tbody.replaceChildren(el('tr', {}, el('td', { colspan: '3', class: 'err' }, errText(e))));
-  }
-}
-function paintTools() {
-  const q = $('#tools-filter').value.toLowerCase();
-  const tbody = $('#t-tools tbody');
-  tbody.replaceChildren();
-  for (const t of toolList.filter(t => t.Name.toLowerCase().includes(q))) {
-    tbody.append(el('tr', {},
-      el('td', { class: 'mono' }, t.Name),
-      el('td', {}, t.ReadOnly ? 'đọc' : 'ghi/lệnh'),
-      el('td', {}, t.Description || '')));
-  }
-}
-$('#tools-filter').addEventListener('input', paintTools);
-
-async function loadDiagnostics() {
-  try {
-    const d = await api('/api/diagnostics');
-    $('#diag').textContent = JSON.stringify(d, null, 2);
-  } catch (e) { $('#diag').textContent = errText(e); }
-}
-
-// logs
-function renderLogs() {
-  const q = $('#log-q').value.toLowerCase();
-  const level = $('#log-level').value;
-  const match = line => {
-    if (q && !line.toLowerCase().includes(q)) return false;
-    if (level === 'err' && !/\b(err|error|fail|failed|denied|expired)\b/i.test(line)) return false;
-    if (level === 'tunnel' && !/tunnel/i.test(line)) return false;
-    if (level === 'approval' && !/approval|duyệt/i.test(line)) return false;
-    if (level === 'start' && !/start|stop|connection/i.test(line)) return false;
-    return true;
-  };
-  const pre = $('#logs');
-  pre.textContent = logs.filter(match).join('\n') || 'Chưa có dòng log nào.';
-  pre.scrollTop = pre.scrollHeight;
-}
-$('#log-q').addEventListener('input', renderLogs);
-$('#log-level').addEventListener('change', renderLogs);
-$('#log-copy').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('#logs').textContent); } catch (e) { showError(e); }
-});
-$('#log-export').addEventListener('click', () => {
-  const blob = new Blob([$('#logs').textContent + '\n'], { type: 'text/plain' });
-  const a = el('a', { href: URL.createObjectURL(blob), download: 'cwl-logs.txt' });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-});
-
-// forms
-$('#f-conn').addEventListener('submit', async ev => {
+$('#f-policy').addEventListener('submit', async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
-    await api('/api/connections', {
-      name: String(f.get('name') || '').trim(),
-      tunnel_id: String(f.get('tunnel_id') || '').trim(),
-      workspace: f.get('workspace'),
+    await api('/api/policy', { policy: String(f.get('policy') || 'read-only') });
+    await refreshProvider();
+  } catch (e) { showError(e); }
+});
+
+$('#f-provider').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const cur = (settings.provider) || {};
+  try {
+    await api('/api/provider/save', {
       addr: String(f.get('addr') || '').trim(),
-      health_addr: String(f.get('health') || '').trim(),
-      allow_write: f.get('allow_write') === 'on',
-      allow_exec: f.get('allow_exec') === 'on',
+      timeout_s: Number(f.get('timeout_s') || 900),
+      harness: f.get('harness') === 'on',
+      policy: (lastProvider && lastProvider.policy) || cur.policy || 'read-only',
+      roots: (lastProvider && lastProvider.roots) || cur.trusted_roots || [],
+      autostart: !!cur.autostart, codex_global: !!cur.codex_global,
     });
     await loadSettings();
-    showError('');
-  } catch (e) { showError(e); }
-});
-
-$('#f-key').addEventListener('submit', async ev => {
-  ev.preventDefault();
-  const f = new FormData(ev.target);
-  const name = f.get('name');
-  if (!name) return showError('Chọn một kết nối trước khi lưu key.');
-  try {
-    await api('/api/connections/key', { name, key: String(f.get('key') || '') });
-    ev.target.reset();
-    await loadSettings();
-    showError('');
-  } catch (e) { showError(e); }
-});
-
-$('#key-del').addEventListener('click', async () => {
-  const name = $('#key-name').value;
-  if (!name || !confirm('Xoá key đã lưu của ' + name + '?')) return;
-  try { await api('/api/connections/key', { name, key: '' }); await loadSettings(); } catch (e) { showError(e); }
-});
-
-$('#f-ws').addEventListener('submit', async ev => {
-  ev.preventDefault();
-  const f = new FormData(ev.target);
-  try {
-    await api('/api/workspaces', {
-      name: String(f.get('name') || '').trim(),
-      path: String(f.get('path') || '').trim(),
-      create: f.get('create') === 'on',
-    });
-    ev.target.reset();
-    await loadSettings();
-    showError('');
-  } catch (e) { showError(e); }
-});
-
-$('#ws-pick').addEventListener('click', async () => {
-  try {
-    const r = await api('/api/workspaces/pick', {});
-    const form = $('#f-ws').elements;
-    form.path.value = r.path;
-    if (!form.name.value) {
-      const base = r.path.split(/[\\/]/).filter(Boolean).pop() || '';
-      form.name.value = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
-    }
   } catch (e) { showError(e); }
 });
 
@@ -397,253 +333,174 @@ $('#f-settings').addEventListener('submit', async ev => {
   try {
     await api('/api/settings/save', {
       addr: String(f.get('addr') || '').trim(),
-      active: f.get('active') || '',
+      active: settings.active_connection || '',
       exec: f.get('exec') === 'on',
     });
     await loadSettings();
-    showError('');
   } catch (e) { showError(e); }
 });
 
-$('#ov-start').addEventListener('click', () => {
-  const name = $('#ov-pick').value;
-  if (!name) return showError('Chưa có kết nối nào. Tạo ở tab Kết nối.');
-  startConn(name, $('#ov-ws-pick').value);
-});
-$('#ov-stop').addEventListener('click', async () => {
-  try { await api('/api/stop', {}); renderStatus(await api('/api/status')); } catch (e) { showError(e); }
-});
-$('#ov-restart').addEventListener('click', async () => {
-  try { await api('/api/restart', {}); renderStatus(await api('/api/status')); } catch (e) { showError(e); }
-});
-$('#ov-reconnect').addEventListener('click', async ev => {
-  ev.target.disabled = true;
-  ev.target.textContent = 'Đang kiểm tra…';
-  try {
-    const st = await api('/api/reconnect', {});
-    renderStatus(st);
-    showError(st.state === 'running' ? '' : 'Tunnel chưa sẵn sàng: ' + (st.detail || st.tunnel || 'không rõ'));
-  } catch (e) { showError(e); } finally {
-    ev.target.disabled = false;
-    ev.target.textContent = 'Kết nối lại & kiểm tra';
-  }
-});
-$('#diag-run').addEventListener('click', loadDiagnostics);
-
-// live stream
-function connectStream() {
-  const es = new EventSource('/api/stream');
-  es.addEventListener('state', ev => {
-    try {
-      const d = JSON.parse(ev.data);
-      renderStatus(d.status);
-      renderApprovals(d.approvals);
-      logs = d.logs || [];
-      if ($('#page-logs').classList.contains('on')) renderLogs();
-    } catch { /* one malformed frame is not fatal */ }
-  });
-  es.onerror = () => {
-    es.close();
-    setTimeout(connectStream, 2000);
-  };
-}
-
-(async function boot() {
-  try {
-    const s = await api('/api/session');
-    csrf = s.csrf;
-    $('#about-ver').textContent = 'phiên bản ' + s.version + ' · keystore ' + s.secrets;
-    await loadSettings();
-    renderStatus(await api('/api/status'));
-    renderApprovals(await api('/api/approvals'));
-    const active = settings.active_connection || (settings.connections[0] || {}).name || '';
-    if (active) $('#ov-pick').value = active;
-    connectStream();
-    loadProvider();
-    if (s.first_run) {
-      showError('Lần chạy đầu: làm theo hướng dẫn ở tab Tổng quan — workspace, kết nối, rồi Runtime API key.');
-    }
-  } catch (e) {
-    showError(e);
-  }
-})();
-
-// ---- model provider -------------------------------------------------------
-let providerState = null;
-
-async function loadProvider() {
-  try {
-    const r = await api('/api/provider');
-    providerState = r.provider;
-    renderProvider(r);
-  } catch (e) { providerErr(e); }
-}
-
-function providerErr(e) {
-  const box = $('#pv-error');
-  const msg = e ? (e.message || String(e)) : '';
-  box.textContent = msg;
-  box.classList.toggle('hidden', !msg);
-}
-
-let lastProvider = null;
-
-function renderProvider(r) {
-  const p = r.provider;
-  lastProvider = p;
-  const label = { stopped: 'đã dừng', running: 'sẵn sàng', failed: 'lỗi' }[p.state] || p.state;
-  $('#pv-url').textContent = p.base_url || '—';
-  $('#pv-state').textContent = label;
-  $('#pv-count').textContent = String((p.catalog.entries || []).length) + ' (handoff)';
-  $('#pv-harness').textContent = p.harness ? (p.harness_running ? 'bật, tool server chạy' : 'bật, chưa cấp capability') : 'tắt';
-  $('#pv-policy').textContent = { 'read-only': 'chỉ đọc', manual: 'hỏi từng lần', autonomous: 'tự chạy trong trusted root' }[p.policy] || 'chưa đặt';
-  $('#pv-token').textContent = p.token_set ? (p.control_token_set ? 'đã lưu, hai khoá riêng' : 'mới có khoá model') : 'chưa có';
-  $('#pv-live').textContent = p.live ? 'từ tiến trình đang chạy' : (p.running ? 'tại đây' : '—');
-  renderRoots(p.roots || []);
-  const pol = document.querySelector(`#f-policy input[value="${p.policy || 'read-only'}"]`);
-  if (pol) pol.checked = true;
-  $('#cx-bin').textContent = p.codex.bin || 'không tìm thấy';
-  $('#cx-ver').textContent = p.codex.version || '—';
-  $('#cx-state').textContent = p.codex.installed ? 'đã cài' : 'chưa cài';
-  $('#cx-profile').textContent = r.profile || '';
-  providerErr(p.error ? new Error(p.error) : null);
-  renderTasks(p.tasks || []);
-}
-
-function renderTasks(tasks) {
-  const tb = $('#t-tasks tbody');
-  tb.replaceChildren();
-  for (const t of tasks) {
-    const claim = el('button', {}, 'Claim');
-    claim.addEventListener('click', () => claimTask(t.id));
-    const stop = el('button', {}, 'Huỷ');
-    stop.addEventListener('click', () => cancelTask(t.id));
-    tb.append(el('tr', {},
-      el('td', { class: 'mono' }, t.id),
-      el('td', {}, t.state),
-      el('td', { class: 'mono' }, t.owner || '—'),
-      el('td', {}, t.prompt_excerpt || ''),
-      el('td', {}, claim, ' ', stop)));
-  }
-  if (!tasks.length) tb.append(el('tr', {}, el('td', { colspan: '5' }, 'không có task nào đang chờ')));
-}
-
-async function claimTask(id) {
-  try {
-    const r = await api('/api/provider/task/claim?id=' + encodeURIComponent(id), {});
-    const box = $('#pv-claim');
-    box.textContent = r.prompt || '';
-    box.classList.remove('hidden');
-    $('#pv-test-out').textContent = `dán prompt trên vào cuộc trò chuyện ChatGPT Web của bạn (task ${id}), rồi trả lời bằng `
-      + `cwl web push ${id} --file answer.txt`;
-  } catch (e) { providerErr(e); }
-}
-
-async function cancelTask(id) {
-  if (!confirm('Huỷ task ' + id + '? Codex sẽ nhận một lỗi và không có câu trả lời.')) return;
-  try { await api('/api/provider/task/cancel', { id }); $('#pv-claim').classList.add('hidden'); await loadProvider(); }
-  catch (e) { providerErr(e); }
-}
-
-$('#pv-start').addEventListener('click', async () => {
-  try { await api('/api/provider/start', {}); await loadProvider(); providerErr(null); } catch (e) { providerErr(e); }
-});
-$('#pv-stop').addEventListener('click', async () => {
-  try { await api('/api/provider/stop', {}); await loadProvider(); } catch (e) { providerErr(e); }
-});
-$('#pv-rotate').addEventListener('click', async () => {
-  if (!confirm('Đổi bearer sẽ làm mọi phiên Codex đang chạy mất quyền; khởi động lại Codex sau khi đổi. Tiếp tục?')) return;
-  try { await api('/api/provider/token', {}); await loadProvider(); } catch (e) { providerErr(e); }
-});
-$('#pv-test').addEventListener('click', async ev => {
-  ev.target.disabled = true;
-  try {
-    const r = await api('/api/provider/test', {});
-    $('#pv-test-out').textContent =
-      `không bearer → HTTP ${r.unauthenticated ?? '?'} · có bearer → HTTP ${r.authenticated ?? '?'} · ${r.ok ? 'OK' : (r.error || 'chưa sẵn sàng')}`;
-  } catch (e) { $('#pv-test-out').textContent = errText(e); } finally { ev.target.disabled = false; }
-});
-$('#f-provider').addEventListener('submit', async ev => {
+$('#f-conn').addEventListener('submit', async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
-    await api('/api/provider/save', {
+    await api('/api/connections', {
+      name: String(f.get('name') || '').trim(),
+      tunnel_id: String(f.get('tunnel_id') || '').trim(),
+      workspace: '',
       addr: String(f.get('addr') || '').trim(),
-      timeout_s: Number(f.get('timeout_s') || 900),
-      harness: f.get('harness') === 'on',
-      harness_write: f.get('harness_write') === 'on',
-      harness_exec: f.get('harness_exec') === 'on',
-      // Roots and policy have their own controls; keep what is saved so a save
-      // here cannot silently drop them.
-      roots: (lastProvider && lastProvider.roots) || [],
-      policy: (lastProvider && lastProvider.policy) || 'read-only',
+      health: String(f.get('health') || '').trim(),
+      allow_write: true, allow_exec: true,
     });
-    await loadProvider();
-    providerErr(null);
-  } catch (e) { providerErr(e); }
+    await loadSettings();
+  } catch (e) { showError(e); }
 });
 
-function renderRoots(roots) {
-  const tb = $('#t-roots tbody');
-  tb.replaceChildren();
-  if (!roots.length) {
-    tb.append(el('tr', {}, el('td', { colspan: '2' }, 'chưa có root — harness sẽ không cấp tool nào')));
-    return;
-  }
-  for (const r of roots) {
-    const del = el('button', {}, 'Bỏ');
-    del.addEventListener('click', async () => {
-      try { await api('/api/roots/remove', { path: r }); await loadProvider(); }
-      catch (e) { providerErr(e); }
-    });
-    tb.append(el('tr', {}, el('td', { class: 'mono' }, r), el('td', {}, del)));
-  }
-}
+$('#f-key').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    await api('/api/connections/key', { name: String(f.get('name') || ''), key: String(f.get('key') || '') });
+    ev.target.reset();
+    await loadSettings();
+  } catch (e) { showError(e); }
+});
+$('#key-del').addEventListener('click', async () => {
+  const name = $('#key-name').value;
+  try { await api('/api/connections/key', { name, key: '' }); await loadSettings(); } catch (e) { showError(e); }
+});
 
 $('#root-add').addEventListener('click', async () => {
-  const p = $('#root-path').value.trim();
-  if (!p) return;
-  try { await api('/api/roots/add', { path: p }); $('#root-path').value = ''; await loadProvider(); }
-  catch (e) { providerErr(e); }
+  const path = $('#root-path').value.trim();
+  if (!path) return;
+  try {
+    await api('/api/roots/add', { path });
+    $('#root-path').value = '';
+    await refreshProvider();
+    renderRoots((lastProvider && lastProvider.roots) || []);
+  } catch (e) { showError(e); }
 });
 $('#root-pick').addEventListener('click', async () => {
   try {
     const r = await api('/api/workspaces/pick', {});
-    if (r.path) $('#root-path').value = r.path;
-  } catch (e) { providerErr(e); }
-});
-$('#f-policy').addEventListener('submit', async ev => {
-  ev.preventDefault();
-  const f = new FormData(ev.target);
-  try { await api('/api/policy', { policy: String(f.get('policy') || 'read-only') }); await loadProvider(); }
-  catch (e) { providerErr(e); }
+    if (r && r.path) {
+      await api('/api/roots/add', { path: r.path });
+      await refreshProvider();
+      renderRoots((lastProvider && lastProvider.roots) || []);
+    }
+  } catch (e) { showError(e); }
 });
 
-// ---- codex integration ----------------------------------------------------
 async function loadCodex() {
   try {
     const r = await api('/api/codex');
-    $('#cx-bin').textContent = r.codex.bin || 'không tìm thấy';
-    $('#cx-ver').textContent = r.codex.version || '—';
-    $('#cx-state').textContent = r.codex.installed ? 'đã cài' : 'chưa cài';
-    $('#cx-profile').textContent = r.profile_text || '';
-    $('#cx-out').textContent = r.codex.error || '';
-  } catch (e) { $('#cx-out').textContent = errText(e); }
+    const c = r.codex || {};
+    $('#cx-bin').textContent = c.bin || 'chưa tìm thấy';
+    $('#cx-ver').textContent = c.version || '—';
+    const p = lastProvider || {};
+    $('#cx-state').textContent = p.launcher && p.launcher.installed ? 'đã cài · ' + p.launcher.dir : 'chưa cài';
+  } catch (e) { showError(e); }
 }
+
 $('#cx-install').addEventListener('click', async () => {
-  $('#cx-out').textContent = 'đang cài…';
-  try { const r = await api('/api/codex/install', {}); $('#cx-out').textContent = 'đã ghi ' + r.codex.profile; await loadCodex(); }
-  catch (e) { $('#cx-out').textContent = errText(e); await loadCodex(); }
+  try { await api('/api/install', {}); await loadSettings(); } catch (e) { showError(e); }
 });
 $('#cx-remove').addEventListener('click', async () => {
-  if (!confirm('Xoá profile cwl khỏi Codex? Việc này không ảnh hưởng cấu hình khác.')) return;
-  try { await api('/api/codex/remove', {}); $('#cx-out').textContent = 'đã xoá profile cwl'; await loadCodex(); }
-  catch (e) { $('#cx-out').textContent = errText(e); await loadCodex(); }
+  try { await api('/api/codex/remove', {}); await loadSettings(); } catch (e) { showError(e); }
 });
-$('#cx-launch').addEventListener('click', async () => {
+$('#cx-diagnose').addEventListener('click', async () => {
+  const box = $('#cx-diag');
+  box.textContent = 'đang hỏi Codex…';
+  box.classList.remove('hidden');
+  try { const r = await api('/api/codex/diagnose'); box.textContent = JSON.stringify(r, null, 2); }
+  catch (e) { box.textContent = errText(e); }
+});
+$('#pv-rotate').addEventListener('click', async () => {
+  try { await api('/api/provider/token', {}); showError(null); $('#ov-detail').textContent = 'Đã đổi bearer; khởi động lại Codex.'; }
+  catch (e) { showError(e); }
+});
+
+async function loadDiagnostics() {
+  try { $('#diag').textContent = JSON.stringify(await api('/api/diagnostics'), null, 2); }
+  catch (e) { $('#diag').textContent = errText(e); }
+}
+$('#diag-run').addEventListener('click', loadDiagnostics);
+
+// ---- logs ----
+function renderLogs() {
+  const q = $('#log-q').value.toLowerCase();
+  const level = $('#log-level').value;
+  const picked = logs.filter(l => {
+    if (q && !l.toLowerCase().includes(q)) return false;
+    if (!level) return true;
+    if (level === 'err') return /error|fail|lỗi|refus|denied/i.test(l);
+    return l.toLowerCase().includes(level);
+  });
+  const box = $('#logs');
+  box.textContent = picked.join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+$('#log-q').addEventListener('input', renderLogs);
+$('#log-level').addEventListener('change', renderLogs);
+$('#log-copy').addEventListener('click', () => navigator.clipboard.writeText($('#logs').textContent));
+$('#log-export').addEventListener('click', () => {
+  const blob = new Blob([$('#logs').textContent], { type: 'text/plain' });
+  const a = el('a', { href: URL.createObjectURL(blob), download: 'cwl-logs.txt' });
+  a.click();
+});
+es.addEventListener('approvals', ev => {
+  let list = [];
+  try { list = JSON.parse(ev.data) || []; } catch { return; }
+  renderApprovals(list);
+});
+
+// renderApprovals is the one place a person answers a side effect. The policy
+// decides whether a question appears at all; this only shows what is pending.
+function renderApprovals(list) {
+  const show = list.length > 0;
+  $('#ap-wrap').classList.toggle('hidden', !show);
+  $('#t-ap').classList.toggle('hidden', !show);
+  const manual = (lastProvider && lastProvider.policy) === 'manual';
+  $('#ap-hint').classList.toggle('hidden', !show || !manual);
+  const tb = $('#t-ap tbody');
+  if (!show) { tb.replaceChildren(); return; }
+  const now = Date.now();
+  tb.replaceChildren(...list.map(a => {
+    const seen = firstSeen.get(a.id) || now;
+    firstSeen.set(a.id, seen);
+    const ttl = a.ttl_s ? Math.max(0, a.ttl_s - Math.round((now - seen) / 1000)) : null;
+    return el('tr', {},
+      el('td', {}, a.tool || '—'),
+      el('td', { class: 'mono' }, (a.detail || '') + (a.preview ? '\n' + a.preview : '')),
+      el('td', {},
+        el('button', { class: 'primary', onclick: () => answerApproval(a.id, true) }, 'Cho phép'),
+        ' ',
+        el('button', { class: 'danger', onclick: () => answerApproval(a.id, false) }, 'Từ chối'),
+        ttl === null ? '' : el('div', { class: 'hint' }, 'còn ' + ttl + 's')));
+  }));
+}
+
+async function answerApproval(id, approve) {
   try {
-    const ws = $('#ov-ws-pick') && $('#ov-ws-pick').value;
-    const r = await api('/api/codex/launch', { workspace: ws || '' });
-    $('#cx-out').textContent = 'đã chạy: ' + r.command;
-  } catch (e) { $('#cx-out').textContent = errText(e); }
+    await api('/api/approvals/decide', { id, approve });
+    // A remembered answer arrives as the next approvals frame; nothing to do.
+  } catch (e) { showError(e); }
+}
+
+es.addEventListener('logs', ev => {
+  try { logs = JSON.parse(ev.data); } catch { return; }
+  if ($('#page-logs').classList.contains('on')) renderLogs();
 });
+
+// ---- boot ----
+async function boot() {
+  const sess = await api('/api/session');
+  csrf = sess.csrf;
+  firstRun = !!sess.first_run;
+  if (firstRun) $('#wizard').classList.remove('hidden');
+  const want = new URL(location.href).searchParams.get('page') || sess.page;
+  if (want) go(want);
+  await refreshProvider();
+  if ($('#page-settings').classList.contains('on')) await loadSettings();
+}
+boot().catch(showError);

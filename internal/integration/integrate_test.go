@@ -163,16 +163,39 @@ func TestRestoreConfigPutsTheOriginalBack(t *testing.T) {
 	}
 }
 
-// TestLauncherRunsTheOperatorsCodex: the script names an absolute cwl, selects
-// no model of its own, and says how to remove itself.
+// TestLauncherRunsTheOperatorsCodex: the script names an absolute cwl, forwards
+// every argument, carries no bearer, and says how to remove itself.
 func TestLauncherRunsTheOperatorsCodex(t *testing.T) {
 	s := launcherScript(`C:\tools\cwl.exe`)
-	for _, want := range []string{`"C:\tools\cwl.exe" codex launch`, launcherMark, "codex uninstall"} {
+	for _, want := range []string{`"C:\tools\cwl.exe" codex launch %*`, launcherMark, "cwl uninstall"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("launcher lacks %q:\n%s", want, s)
 		}
 	}
 	if strings.Contains(s, "CWL_LOCAL_TOKEN") {
 		t.Error("the launcher script would carry the bearer; it must only pass the command")
+	}
+	if strings.Contains(s, `-p cwl`) {
+		t.Error("the launcher pins a profile instead of letting cwl codex launch choose")
+	}
+}
+
+// TestNativeLauncherNeverReentersTheShim: `codex-native` runs the recorded
+// absolute Codex path, so a PATH that also holds the cwl bin cannot loop.
+func TestNativeLauncherNeverReentersTheShim(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(EnvInstallDir, dir)
+	if err := RecordNative(`C:\Program Files\OpenAI\Codex\bin\codex.exe`); err != nil {
+		t.Fatal(err)
+	}
+	if got := RecordedNative(); got != `C:\Program Files\OpenAI\Codex\bin\codex.exe` {
+		t.Fatalf("recorded native = %q", got)
+	}
+	s := nativeLauncherScript()
+	if !strings.Contains(s, NativeExe()) || !strings.Contains(s, `"%%~p" %*`) || !strings.Contains(s, launcherMark) {
+		t.Errorf("native launcher does not read the recorded path with its mark:\n%s", s)
+	}
+	if strings.Contains(s, "codex launch") {
+		t.Error("codex-native would call cwl; it must run the original binary")
 	}
 }

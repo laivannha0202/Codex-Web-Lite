@@ -21,6 +21,8 @@ func runUI(ctx context.Context, env Env, args []string) int {
 	addr := fs.String("addr", "", "loopback address for the dashboard (default: saved setting, 127.0.0.1:8788)")
 	open := fs.Bool("open", true, "open the dashboard in the default browser")
 	console := fs.Bool("console", true, "also offer approvals on this terminal when one is attached")
+	firstRun := fs.Bool("first-run", false, "open the first-run wizard even if a connection is saved")
+	page := fs.String("page", "", "start on one page: overview, settings, logs")
 	if ok, code := parse(fs, env, args); !ok {
 		return code
 	}
@@ -57,7 +59,7 @@ func runUI(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "provider: not started here: %s\n", oneLine(err))
 	}
 	dash, err := dashboard.New(mgr, dashboard.Options{
-		Addr: listen, Version: Version,
+		Addr: listen, Version: Version, FirstRun: *firstRun, Page: *page,
 		OpenURL: func(u string) {
 			fmt.Fprintf(env.Stderr, "dashboard: %s\n", u)
 			if *open {

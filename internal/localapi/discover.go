@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -116,6 +118,63 @@ func CatalogJSON(template string, entries []Entry, context int) ([]byte, error) 
 		models = append(models, entry)
 	}
 	return json.MarshalIndent(map[string]any{"models": models}, "", "  ")
+}
+
+// MergeNative keeps the models Codex already knows visible when cwl's catalog
+// replaces the source list: setting model_catalog_json points Codex at one file,
+// so without this the operator would lose every native model from /model. Rows
+// whose slug cwl already advertises are skipped, and a missing or unreadable
+// cache simply yields the cwl rows — never an invented model.
+func MergeNative(own []byte, nativePath string) []byte {
+	var doc struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if json.Unmarshal(own, &doc) != nil {
+		return own
+	}
+	seen := map[string]bool{}
+	for _, raw := range doc.Models {
+		var slug struct {
+			Slug string `json:"slug"`
+		}
+		if json.Unmarshal(raw, &slug) == nil && slug.Slug != "" {
+			seen[slug.Slug] = true
+		}
+	}
+	native, err := os.ReadFile(nativePath)
+	if err != nil {
+		return own
+	}
+	var cache struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if json.Unmarshal(native, &cache) != nil {
+		return own
+	}
+	for _, raw := range cache.Models {
+		var slug struct {
+			Slug string `json:"slug"`
+		}
+		if json.Unmarshal(raw, &slug) != nil || slug.Slug == "" || seen[slug.Slug] {
+			continue
+		}
+		seen[slug.Slug] = true
+		doc.Models = append(doc.Models, raw)
+	}
+	out, err := json.MarshalIndent(map[string]any{"models": doc.Models}, "", "  ")
+	if err != nil {
+		return own
+	}
+	return out
+}
+
+// NativeCache is where Codex 0.172 keeps the model list it fetched for this
+// account; it is read, never written.
+func NativeCache(home string) string {
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, "models_cache.json")
 }
 
 // effortLevels advertises the reasoning efforts the Web conversation offers;

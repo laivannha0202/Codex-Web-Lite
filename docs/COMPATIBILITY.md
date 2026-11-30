@@ -76,11 +76,11 @@ unproven and is reported as `starting`, never as `ready`.
 
 | Capability | Evidence | Status |
 |---|---|---|
-| Detect real Codex CLI | `cwl codex status` finds `OpenAI.Codex_26.1120.6357.0` app package, `codex-cli 0.171.0-alpha.13.2` via `CWL_CODEX_BIN`/WindowsApps glob | PASS |
+| Detect real Codex CLI | `cwl install` prints the recorded native path, `codex-cli 0.172.0`; `Discover` skips cwl's own launcher so PATH order cannot cause recursion | PASS |
 | Install nothing but our files | `cwl codex install` wrote only `$CODEX_HOME/cwl.config.toml` + `<CWL_HOME>/codex-catalog.json`; `config.toml`/`auth.json` byte-identical before/after | PASS |
 | Remove is reversible and guarded | `cwl codex remove` deletes only a file carrying `Written by cwl`; a foreign profile is refused (`TestRemoveRefusesForeignProfile`) | PASS |
 | Catalog parses in Codex | 21 required fields + `model_messages.instructions_template` (25 933 bytes) copied from `codex debug models --bundled`; the `cwl-auto` warning disappeared after adding the alias entry | PASS |
-| Codex text turn through the handoff | `TestTextHandoffRoundTrip` over the real HTTP handler: turn → task → claim → push → `completed` with one `message` item; `codex -p cwl exec` not run on this host | PASS (protocol) / BLOCKED (live Codex) |
+| Codex text turn through the handoff | `TestTextHandoffRoundTrip` over the real HTTP handler, plus a live `codex-cli 0.172.0` turn on this host ending with `exit=0` | PASS |
 | Codex tool round trip | `TestToolCallBecomesAFunctionCall`: a `tool_call` becomes a native `function_call` item, and the next turn's prompt carries `[tool result from my machine]` | PASS (protocol) |
 | 401 without/with wrong bearer | `TestEveryRouteNeedsTheProviderBearer`; dashboard Test button: `không bearer → 401 · có bearer → 200` | PASS |
 | Token accounting honesty | `usage.input_tokens == 0` in every response (`TestTextHandoffRoundTrip`): cwl never measured any | PASS |
@@ -101,8 +101,10 @@ unproven and is reported as `starting`, never as `ready`.
 | No inference | `/healthz` reports `inference:"none"` (`TestHealthzReportsNoInference`) | PASS |
 | Full Harness | `internal/harness/broker_test.go`: 19 tools under a capability, unknown/released capability refused, unadvertised tool refused, write refused until the operator answers, identical mutation refused | PASS (protocol) |
 | Automatic Web backend | prompt submission and answer scraping would need DOM automation and session reuse | `AUTOMATIC_WEB_BACKEND_BLOCKED` |
-| Live Codex turn through the handoff | needs the Codex binary on PATH plus the operator's own chat | BLOCKED |
-| Dashboard task queue | Provider page lists tasks, Claim shows the prompt, Huỷ is the emergency stop; no sign-in button remains | PASS (offline state) |
+| Live Codex turn through the handoff | `codex-cli 0.172.0`: `cwl codex launch exec` in `D:\Code\cwl-e2e` → task → `cwl web claim/push/finish` → `done.txt` written through the harness → `exit=0` | PASS (this host) |
+| Dashboard three pages | Overview/settings/logs in Chromium: cards, policy radio, trusted root, launcher state, task table, logs; no console error | PASS (offline state) |
+| One install, one command | `cwl install` → `where codex`/`codex-native`, `codex --version`, `codex-native --version` all resolve after a fresh PATH | PASS (this host) |
+| Start at login, tray icon | no scheduled task created by cwl, no tray process | NOT SUPPORTED |
 
 ## C. Deliberately absent
 

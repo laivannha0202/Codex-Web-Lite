@@ -32,7 +32,10 @@ func setUserPATH(dir string, add bool) (bool, error) {
 		kept = append(kept, p)
 	}
 	if add && !has {
-		kept = append(kept, dir)
+		// Prepended, not appended: the OpenAI installer already put its own bin
+		// on PATH, and an appended entry would lose to that codex.exe, leaving
+		// the operator with a correct install that still runs the native binary.
+		kept = append([]string{dir}, kept...)
 	}
 	if (add && has) || (!add && !has) {
 		return has, nil
@@ -52,3 +55,22 @@ func splitPATH(v string) []string {
 }
 
 var errNoRegistry = errors.New("codex: the Windows user environment is not reachable")
+
+// OnUserPATH reports whether dir is already in the operator's user PATH.
+func OnUserPATH(dir string) bool {
+	k, err := openUserEnv()
+	if err != nil {
+		return false
+	}
+	defer closeUserEnv(k)
+	cur, err := readUserPATH(k)
+	if err != nil {
+		return false
+	}
+	for _, p := range splitPATH(cur) {
+		if strings.EqualFold(strings.TrimRight(p, `\`), strings.TrimRight(dir, `\`)) {
+			return true
+		}
+	}
+	return false
+}

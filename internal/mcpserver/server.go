@@ -58,17 +58,17 @@ var prompts = []promptSpec{
 // is required whenever write or exec is enabled: without it, a side effect that
 // its client cannot confirm is refused rather than run unattended.
 func New(w *workspace.Workspace, version string, approvals *approval.Engine) *mcp.Server {
-	return NewTrusted(w, version, approvals, false)
+	return NewTrusted(w, version, approvals, Trust{})
 }
 
 // NewTrusted is New with the operator's standing authorization: a trusted
 // workspace runs writes and commands allowed by its policy without asking per
 // call. The caller sets it only from saved operator consent.
-func NewTrusted(w *workspace.Workspace, version string, approvals *approval.Engine, trusted bool) *mcp.Server {
+func NewTrusted(w *workspace.Workspace, version string, approvals *approval.Engine, trust Trust) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
-		Instructions: instructionsPolicy(w, approvals != nil, trusted),
+		Instructions: instructionsPolicy(w, approvals != nil, trust.Trusted),
 	})
-	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trusted: trusted}
+	b := &bindings{w: w, started: time.Now(), version: version, approvals: approvals, trust: trust}
 	registerReadTools(s, b)
 	registerWriteTools(s, b)
 	registerMeta(s, b)
@@ -115,11 +115,20 @@ type bindings struct {
 	started   time.Time
 	version   string
 	approvals *approval.Engine
-	// trusted is the operator's standing authorization for side effects inside
+	// trust is the operator's standing authorization for side effects inside
 	// the workspace root: the write/exec flags were already consent, so a
 	// trusted session runs without a per-call question. It is only ever set by
 	// the operator's own policy, never by a tool argument.
-	trusted bool
+	trust Trust
+}
+
+// Trust is the operator's standing consent, split by policy: Trusted skips
+// every question in the root, while Remembered/Remember let "manual approval"
+// ask once per tool and then run the rest of the session on that answer.
+type Trust struct {
+	Trusted    bool
+	Remembered func(tool string) bool
+	Remember   func(tool string)
 }
 
 // approvalKey is the input-request id used for a confirmation. A retry carries

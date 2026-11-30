@@ -25,7 +25,8 @@ func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"csrf":      s.csrf,
 		"version":   s.opt.Version,
-		"first_run": !st.SetupDone,
+		"first_run": !st.SetupDone || s.opt.FirstRun,
+		"page":      s.opt.Page,
 		"secrets":   s.mgr.Secrets(),
 	})
 }
@@ -431,20 +432,30 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	enc := json.NewEncoder(w)
 	send := func() bool {
-		_, err := fmt.Fprint(w, "event: state\ndata: ")
-		if err != nil {
-			return false
+		// One frame per event so the page can repaint the runtime, the provider
+		// and the log pane independently (the previous single frame named
+		// "state" was never what app.js listened for).
+		frames := []struct {
+			name string
+			data any
+		}{
+			{"status", s.mgr.Status()},
+			{"provider", s.mgr.Provider(r.Context())},
+			{"logs", s.mgr.Logs()},
 		}
-		if err := enc.Encode(map[string]any{
-			"status":    s.mgr.Status(),
-			"approvals": s.mgr.Pending(),
-			"logs":      s.mgr.Logs(),
-		}); err != nil {
-			return false
+		for _, f := range frames {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: ", f.name); err != nil {
+				return false
+			}
+			if err := enc.Encode(f.data); err != nil {
+				return false
+			}
+			if _, err := fmt.Fprint(w, "\n"); err != nil {
+				return false
+			}
 		}
-		_, err = fmt.Fprint(w, "\n")
 		fl.Flush()
-		return err == nil
+		return true
 	}
 	if !send() {
 		return

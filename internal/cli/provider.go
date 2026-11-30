@@ -57,7 +57,7 @@ func runProvider(ctx context.Context, env Env, args []string) int {
 	return 0
 }
 
-// runCodex dispatches the four integration subcommands.
+// runCodex dispatches the integration subcommands.
 func runCodex(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(env.Stderr, usageCodex)
@@ -84,7 +84,7 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 			return 1
 		}
 		if !global {
-			fmt.Fprintln(env.Stdout, "profile only; add --global for the cwl-codex launcher on PATH")
+			fmt.Fprintln(env.Stdout, "profile only; add --global for the codex launcher, or run: cwl install")
 			return 0
 		}
 		g, err := mgr.InstallCodexGlobal(ctx)
@@ -131,17 +131,14 @@ func runCodex(ctx context.Context, env Env, args []string) int {
 		}
 		return 0
 	case "launch":
-		dir := "."
-		for _, a := range args[1:] {
-			if !strings.HasPrefix(a, "-") {
-				dir = a
-			}
-		}
-		if _, err := mgr.RunCodex(ctx, dir); err != nil {
+		// `codex [args]` in the current directory: every argument after the
+		// subcommand belongs to Codex, and the working directory is inherited.
+		code, err := mgr.RunCodex(ctx, "", args[1:])
+		if err != nil {
 			fmt.Fprintf(env.Stderr, "cwl codex: %s\n", oneLine(err))
 			return 1
 		}
-		return 0
+		return code
 	case "diagnose":
 		d, err := mgr.DiagnoseCodex(ctx)
 		fmt.Fprintf(env.Stdout, "profile   %s\n", onOff(d.ProfileOK))
@@ -240,7 +237,8 @@ func installedWord(ok bool) string {
 const usageCodex = `cwl codex — the native Codex integration
 
 cwl codex install [--global]  write the cwl profile and model catalog into Codex;
-                              --global also puts the cwl-codex launcher on PATH
+                              --global also installs the codex launcher on PATH
+                              (the everyday path is simply: cwl install)
 cwl codex uninstall           remove the launcher, PATH entry and config marker
 cwl codex restore             put back the pre-install config.toml
 cwl codex remove              delete only the profile cwl wrote
@@ -250,5 +248,5 @@ cwl codex launch [DIR]        run the operator's Codex on this provider in DIR
 cwl codex profile             print the exact profile file cwl writes
 
 Nothing here edits auth.json and no binary is patched. The launcher runs the
-operator's own Codex; plain codex keeps its default model and provider.
+operator's own Codex; codex-native always stays the untouched original.
 `

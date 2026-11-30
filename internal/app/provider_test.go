@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +21,14 @@ func TestProviderLifecycle(t *testing.T) {
 	defer m.Close()
 
 	p := config.DefaultSettings().Provider
-	p.Addr = "127.0.0.1:8799"
+	// A free loopback port of its own: a dashboard running on 8799 must not
+	// make this test fail for a reason that has nothing to do with the change.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Addr = ln.Addr().String()
+	_ = ln.Close()
 	if err := m.SaveProvider(p); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +39,7 @@ func TestProviderLifecycle(t *testing.T) {
 	if err := m.StartProvider(ctx); err == nil {
 		t.Fatal("a second start was accepted")
 	}
-	if st := m.Provider(ctx); !st.Running || st.BaseURL != "http://127.0.0.1:8799/v1" {
+	if st := m.Provider(ctx); !st.Running || st.BaseURL != "http://"+p.Addr+"/v1" {
 		t.Fatalf("state = %+v", st)
 	}
 
@@ -71,7 +79,7 @@ func TestLaunchCodexNeedsAnInstalledProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if _, err := m.LaunchCodex(t.TempDir()); err == nil {
+	if _, err := m.LaunchCodex(t.Context(), t.TempDir()); err == nil {
 		t.Fatal("launch without an installed profile was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(home, "cwl.config.toml")); !os.IsNotExist(err) {

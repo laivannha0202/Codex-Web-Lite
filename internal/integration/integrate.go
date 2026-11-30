@@ -44,7 +44,11 @@ func Discover(home string) Info {
 	info := Info{Home: home}
 	if bin := strings.TrimSpace(os.Getenv(EnvBin)); bin != "" {
 		info.Bin = bin
-	} else if p, err := exec.LookPath("codex"); err == nil {
+	} else if p, err := exec.LookPath("codex"); err == nil && !ownLauncher(p) {
+		info.Bin = p
+	} else if p := RecordedNative(); p != "" {
+		// PATH now names cwl's own `codex.cmd`: the native binary it forwards to
+		// is the one to ask, never the shim (which would call cwl again).
 		info.Bin = p
 	} else if p := windowsApp(); p != "" {
 		info.Bin = p
@@ -68,6 +72,17 @@ func Discover(home string) Info {
 	}
 	info.Version = strings.TrimSpace(string(out))
 	return info
+}
+
+// ownLauncher reports a `codex` found inside cwl's own install: running it from
+// here would call this process again, so it is never the Codex cwl speaks to.
+func ownLauncher(path string) bool {
+	bin := InstallBin()
+	if bin == "" {
+		return false
+	}
+	rel, err := filepath.Rel(bin, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 // versionRe reads the CLI banner, e.g. "codex-cli 0.171.0".
