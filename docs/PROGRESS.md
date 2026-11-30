@@ -642,3 +642,10 @@ must be re-listed; the token is written into each turn's prompt for that reason.
   than claiming containment it cannot measure.
 - Dashboard Claim is covered by the handler test; the browser path (cookie +
   CSRF) was not exercised live in this slice.
+- Approval asked once per kind, but the answer was never remembered:
+  `awaitLocal`'s withdraw defer ran before the remember defer and polled the
+  request it had just removed, so `b.trust.Remember` never fired and a 40-file
+  refactor asked 40 times. Now a local `approved` flag decides both. Caught by
+  `TestManualApprovalIsAskedOncePerToolKind` (new).
+- Acceptance report: `docs/BAO-CAO.md` (Vietnamese, per-section PASS/FAIL/PARTIAL/
+  BLOCKED/NOT TESTED with the command that proves each row).

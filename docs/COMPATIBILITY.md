@@ -57,7 +57,7 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Add the server in ChatGPT web (`chatgpt.com/plugins`) | Needs a public HTTPS MCP endpoint or a Secure MCP Tunnel | BLOCKED — needs an eligible account |
 | Transport ChatGPT accepts | "SSE and streaming HTTP"; cwl serves Streamable HTTP at `/mcp` | BLOCKED — implementation ready, host call unverified |
 | Local/stdio MCP from ChatGPT web | Not supported by OpenAI; the tunnel is the documented path | NOT SUPPORTED (upstream limit) |
-| Connector configured once (fixed catalog + bearer) | The connector's `Authorization` header is fixed at install and a prompt cannot change it, so the server advertises one immutable catalog (`ToolCatalogVersion "1"`, 18 tools) behind one saved bearer | BLOCKED — host call unverified; implementation PASS locally (two independent stateless POSTs, same catalog, same bearer) |
+| Connector configured once (fixed catalog + bearer) | The connector's `Authorization` header is fixed at install and a prompt cannot change it, so the server advertises one immutable catalog (`ToolCatalogVersion "1"`, 19 tools) behind one saved bearer | BLOCKED — host call unverified; implementation PASS locally (two independent stateless POSTs, same catalog, same bearer) |
 | Turn identity as a tool argument | The per-turn secret arrives in the prompt text as `Handle: …` and is passed as `turn`; a call without it is refused, a foreign path is refused, and the handle dies on delivery | BLOCKED — depends on how a host relays prompt text; implementation PASS locally (`TestConnectorTurnHandleEndToEnd`, live loopback POSTs against the running provider) |
 | Plan entitlement | Full MCP: Business/Enterprise/Edu; Pro/Plus: custom MCP with read/fetch; Free: not listed | BLOCKED — account-dependent |
 | Write/command tools on Pro/Plus | Write tools are documented for Business/Enterprise | BLOCKED |
@@ -109,7 +109,8 @@ unproven and is reported as `starting`, never as `ready`.
 | Automatic turn completion | `TestTaskDeliverCompletesTheCodexTurn`: `task_deliver` ends a live `/v1/responses` with exactly the delivered text; live smoke with Codex 0.172.0 + a simulated conversation wrote `auto.txt` and printed the answer, `exit=0`, no `cwl web push`/`finish` | PASS (submission still manual) |
 | Live Codex turn through the handoff | `codex-cli 0.172.0`: `cwl codex launch exec` in `D:\Code\cwl-e2e` → task → `cwl web claim/push/finish` → `done.txt` written through the harness → `exit=0` | PASS (this host) |
 | Dashboard three pages | Overview/settings/logs in Chromium: cards, policy radio, trusted root, launcher state, task table, logs; no console error | PASS (offline state) |
-| One install, one command | `cwl install` → `where cwl`, `where codex`, `where codex-native` resolve in a fresh PowerShell 5.1 and a fresh `cmd.exe`; `cwl version`/`cwl help` exit `0`, an unknown subcommand exits `2`, `codex-native --version` prints `codex-cli 0.172.0`, `cwl install --check` reports all six checks PASS | PASS (this host) |
+| One install, one command | `cwl install` → `where cwl`, `where codex`, `where codex-native` resolve in a fresh PowerShell 5.1 and a fresh `cmd.exe`; `cwl version`/`cwl help` exit `0`, an unknown subcommand exits `2`, `codex-native --version` prints `codex-cli 0.172.0`, `cwl install --check` reports 7/7 checks PASS after the installed exe was repaired | PASS (this host) |
+| Retried Codex turn | `TestRetriedTurnReturnsTheRecordedAnswer` + `TestRegisterIsIdempotentPerTurn`: one turn id yields one task, and a delivered turn answers its retry with the recorded text instead of an empty completion | PASS |
 | Start at login, tray icon | no scheduled task created by cwl, no tray process | NOT SUPPORTED |
 
 ## C. Deliberately absent
@@ -122,7 +123,7 @@ unproven and is reported as `starting`, never as `ready`.
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |
 | OAuth for the local listener | A static bearer token is simpler and sufficient behind the tunnel; `--mcp.oauth-discovery=disabled` |
-| OS-level sandbox | Reused from the operator's Codex CLI: `codex sandbox -c windows.sandbox="unelevated"` (restricted token). Measured: workspace writes allowed, outside writes `Access is denied.`, network blocked, child processes contained, `go build`/`go test` pass with the cache inside the workspace. Read restriction needs the `elevated` backend (admin) and is **not** claimed. Without Codex, commands are never unattended (see `docs/SECURITY.md`) |
+| OS-level sandbox | Reused from the operator's Codex CLI: `codex sandbox -c windows.sandbox="unelevated"` (restricted token). Measured: workspace writes allowed, outside writes `Access is denied.`, network blocked, child processes contained, `go build`/`go test` pass with the cache inside the workspace. **Reads are not confined**: a contained command read `%USERPROFILE%\.codex\auth.json` and this install's state, so `cwl` reports `read_isolated: false` and emits no `deny_read`. Read isolation is **BLOCKED**: `elevated` needs admin and is unreachable from `codex sandbox` 0.172 here (every accepted `[permissions.*]` shape fails with `elevated Windows sandbox requires effective ':root' read access`). Without Codex, commands are never unattended (see `docs/SECURITY.md`) |
 
 ## D. Platform
 

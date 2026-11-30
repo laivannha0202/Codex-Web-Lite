@@ -378,3 +378,38 @@ func TestTrustedCommandNeedsContainment(t *testing.T) {
 		t.Fatal("a trusted write was refused")
 	}
 }
+
+// TestManualApprovalIsAskedOncePerToolKind: with the harness's manual policy a
+// 40-file refactor is one answer, not forty. The first write asks, the operator
+// says yes, and the next writes of that kind run without a second question.
+func TestManualApprovalIsAskedOncePerToolKind(t *testing.T) {
+	remembered := map[string]bool{}
+	var mu sync.Mutex
+	has := func(tool string) bool { mu.Lock(); defer mu.Unlock(); return remembered[tool] }
+	remember := func(tool string) { mu.Lock(); remembered[tool] = true; mu.Unlock() }
+
+	w := testWorkspace(t, workspace.Policy{Write: true})
+	c := newConsole(t)
+	srv := NewTaskServer(w, Version, c.eng, Trust{Remembered: has, Remember: remember})
+	cs := connectServer(t, srv, nil)
+
+	first := callAsync(cs, "write_file", map[string]any{"path": "a.txt", "content": "one"})
+	c.answer(t, "y "+c.awaitID(t))
+	if res := waitResult(t, first); res.IsError {
+		t.Fatalf("the approved write was refused: %s", text(res))
+	}
+	// No prompt may appear for these: the answer above already covers the kind.
+	for _, name := range []string{"b.txt", "c.txt"} {
+		res := waitResult(t, callAsync(cs, "write_file", map[string]any{"path": name, "content": "more"}))
+		if res.IsError {
+			t.Fatalf("%s was refused after one approval: %s", name, text(res))
+		}
+	}
+	if got := c.out.String(); strings.Count(got, "cwl approval required") != 1 {
+		t.Fatalf("the operator was asked %d times for one kind of side effect:\n%s",
+			strings.Count(got, "cwl approval required"), got)
+	}
+	if !has("write_file") {
+		t.Fatal("the standing answer was not recorded")
+	}
+}

@@ -145,27 +145,30 @@ func awaitLocal(b *bindings, e sideEffect, ctx context.Context) (*mcp.CallToolRe
 	}); err != nil {
 		return denyResult(fmt.Errorf("%w: approval unavailable: %v", workspace.ErrDenied, err))
 	}
+	approved := false
 	defer func() {
-		if b.approvals.Poll(id) == approval.Pending {
+		if !approved {
 			b.approvals.Withdraw(id)
+			return
+		}
+		// The standing answer is recorded only after the human said yes, so a
+		// refusal is never remembered. A local flag, not a re-read of the
+		// decision: the withdraw defer used to run first and poll the request it
+		// had just removed, so "once per kind" never actually held.
+		if b.trust.Remember != nil {
+			b.trust.Remember(e.tool)
 		}
 	}()
 
 	wake, stopWatch := b.approvals.Hub().Watch(id)
 	defer stopWatch()
-	// The standing answer is recorded only after the human said yes, so a
-	// refusal is never remembered.
-	defer func() {
-		if b.approvals.Poll(id) == approval.Approved && b.trust.Remember != nil {
-			b.trust.Remember(e.tool)
-		}
-	}()
 	deadline := time.NewTimer(approvalWindow)
 	tick := time.NewTicker(approvalPoll)
 	defer tick.Stop()
 	for {
 		switch b.approvals.Poll(id) {
 		case approval.Approved:
+			approved = true
 			return nil, true
 		case approval.Denied:
 			return declined(e.action), false
