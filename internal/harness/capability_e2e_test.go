@@ -109,3 +109,35 @@ func TestCapabilityForAForeignWorkspaceIsRefused(t *testing.T) {
 		t.Fatalf("a capability minted for another workspace read %s", textOf(res))
 	}
 }
+
+// TestConnectorStatusNeedsNoTurn: a chat that has not yet received an event can
+// still ask which connector it is talking to. The answer names the catalog and
+// the approval source and leaks no secret, so a stale plugin is diagnosable
+// without a Codex turn.
+func TestConnectorStatusNeedsNoTurn(t *testing.T) {
+	b, err := New(Options{Root: t.TempDir(), Version: "test"})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	t.Cleanup(b.Close)
+	srv := connHandler(t, b)
+	sess := connect(t, srv.URL, testToken)
+
+	got := callTool(t, sess, "connector_status", nil)
+	for _, want := range []string{`"catalog"`, `"events_advertised": true`, `"inference": "none"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("connector_status lacks %s: %s", want, got)
+		}
+	}
+	if strings.Contains(got, testToken) {
+		t.Fatalf("connector_status leaked the bearer: %s", got)
+	}
+	// The same session still needs a turn for the workspace tools, so the
+	// diagnostic did not turn into a way to reach files.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "list_files", Arguments: map[string]any{}})
+	if err == nil && !res.IsError {
+		t.Fatal("list_files answered with no turn")
+	}
+}
