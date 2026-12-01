@@ -23,7 +23,7 @@ const DefaultAddr = "127.0.0.1:8766"
 const maxBody = 64 << 20
 
 // Version names the provider in /v1/models and logs.
-const Version = "0.6.0"
+const Version = "0.6.1"
 
 // DefaultTimeout bounds one turn's wait for the operator.
 const DefaultTimeout = 15 * time.Minute
