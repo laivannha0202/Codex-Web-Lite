@@ -127,7 +127,7 @@ không còn trường `Events`, và không còn cờ `provider.events` để c�
 | 11.2 | Không quảng cáo `events` | DONE | `mcpserver.Streamable(nil, …)` trả server thuần; `grep -r "capabilities.*events" internal/mcpserver` rỗng |
 | 11.3 | Turn vẫn tự hoàn tất với harness | PASS | `internal/localapi` turn tests (`TestDeltaTurnCarriesPriorConversation`, `TestOneCodexTurnIsOneTaskAcrossRetries`) |
 | 11.4 | Duyệt thủ công không hỏi lại từng file | PASS | `mcpserver.Trust{Remembered, Remember}` + `TestManualApprovalIsAskedOncePerToolKind` |
-| 11.5 | Chạy cùng phiên Windows (`cwl autostart`) | PASS | `HKCU\...\Run\cwl` = `"<install>\cwl.exe" up`; thay tại chỗ, xoá sạch |
+| 11.5 | Chạy cùng phiên Windows (`cwl autostart`) | PASS | `HKCU\...\Run\cwl` = `"<install>\cwl.exe" provider`; thay tại chỗ, xoá sạch |
 | 11.6 | Một hội thoại Work chat thật trả lời tự động | **NOT SUPPORTED** | Đường tự động đã bị gỡ; không còn mã nào để kiểm chứng. Bàn giao dán nhãn là toàn bộ route Web |
 
 ## 12. Cổng chất lượng (chạy sau thay đổi cuối)

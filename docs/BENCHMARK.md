@@ -80,7 +80,7 @@ built with `-trimpath -ldflags="-s -w"`.
 | `cwl status` | 3 | 78 ms (one health probe, no listener opened) |
 | `cwl backend check` | 3 | 577–1594 ms; the spread is Codex's own `--version` probe |
 | `cwl rollback` with no previous release | 1 | refused in 60 ms, `no previous release is stored` |
-| `cwl autostart` (logon value) | 1 | `"<install>\cwl.exe" up` |
+| `cwl autostart` (logon value) | 1 | `"<install>\cwl.exe" provider` |
 
 The manager adds no per-turn cost: it is not on the turn path, and a turn still
 costs one 100 ms poll tick in the provider (`TestTextHandoffRoundTrip`).
