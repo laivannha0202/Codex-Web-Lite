@@ -49,6 +49,9 @@ dịch vụ và chẩn đoán
   cwl mcp-probe   liệt kê và gọi thử một tool
   cwl tunnel      chạy tunnel-client chính thức
   cwl codex       profile, diagnose, launch, status của tích hợp Codex
+  cwl connector   đọc thử connector ChatGPT: tool, events, tunnel ngay lúc này
+  cwl events      subscription MCP Events và hàng đợi giao task.ready
+  cwl autostart   bật/tắt chạy provider cùng phiên Windows (on|off|status)
   cwl doctor      kiểm tra điều kiện máy, offline
   cwl version     in phiên bản
   cwl help        in trợ giúp này
@@ -96,6 +99,10 @@ func Run(ctx context.Context, env Env, args []string) int {
 		return runWeb(ctx, env, args[1:])
 	case "events":
 		return runEvents(ctx, env, args[1:])
+	case "connector":
+		return runConnector(ctx, env, args[1:])
+	case "autostart":
+		return runAutostart(ctx, env, args[1:])
 	case "codex":
 		return runCodex(ctx, env, args[1:])
 	default:

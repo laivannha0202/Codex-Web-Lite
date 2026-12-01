@@ -45,6 +45,32 @@ type TurnSource interface {
 	Deliver(handle, text string) error
 }
 
+// CapabilityGrant is a resolved event capability: the turn it authorizes plus
+// the binding it was minted for. It carries no secret.
+// The capability was minted for one subscriber, task, workspace and policy, so
+// resolving it never widens what the turn may do.
+type CapabilityGrant struct {
+	Turn       string
+	Task       string
+	Workspace  string
+	Policy     string
+	Subscriber string
+	SubID      string
+	Owner      string
+	Write      bool
+	Exec       bool
+	Trusted    bool
+	ExpiresAt  time.Time
+}
+
+// CapabilityResolver validates a short-lived event capability. It returns a
+// grant bound to subscriber, workspace, task and permission policy, or false.
+type CapabilityResolver interface {
+	ResolveCapability(ctx context.Context, token string) (CapabilityGrant, bool)
+	// RevokeCapability revokes a capability; unknown tokens are a no-op.
+	RevokeCapability(token string)
+}
+
 // openTurn resolves a handle and opens that turn's workspace for one call. The
 // handle is opened per call and closed by the caller, so a finished turn never
 // keeps a directory handle alive (which on Windows also blocks its deletion).

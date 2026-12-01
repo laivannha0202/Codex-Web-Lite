@@ -694,3 +694,57 @@ middle. That is now the documented route, proven end to end on this host.
 - Delivery is an event, not API streaming: latency is the webhook hop plus the
   chat's own turn, typically seconds.
 - Windows read isolation is unchanged: **BLOCKED** (see STABILIZE-1).
+
+## EVENTS-2 — the defects between "advertised" and "usable" (2026-12-01)
+
+The MCP Events surface answered the documented methods but a real Work chat
+still could not act: the endpoint leaked the discovery surface unauthenticated,
+a `task.ready` payload named a task without authorizing it, unsubscribe did not
+accept the documented request shape, and the connector catalog did not carry the
+gate the harness already had. Each item below is a defect read off the spec
+(https://developers.openai.com/plugins/build/mcp-events), not a preference.
+
+| Area | Fix |
+|---|---|
+| Authentication order | `events.Wrap` now runs **inside** the bearer (`mcpserver.Authenticated(tok, events.Wrap(tools, srv))`). Discovery, `events/list`, `events/subscribe` and `events/unsubscribe` all require the machine bearer; an unauthenticated caller gets 401 and creates no subscription. `TestEventsRideBehindTheBearer` pins it. |
+| Authorization of a task | A delivery carries a **capability**, never the raw `turn` handle: `cwlcap_` + 32 random bytes, stored only as SHA-256, bound to owner, subscription id, callback URL, task, workspace, policy and a 10-minute TTL. `capabilities.Tool` resolves it through `mcpserver.CapabilityResolver`; the turn it names must still report the same root. Rejected when expired, revoked, task ended, unsubscribed, or minted for another workspace. Tests: `TestTaskReadyCarriesTheTasksOwnGrant`, `TestCapabilityIsBoundOneShotAndRevocable`, `TestEventCapabilityDrivesOneTask`, `TestCapabilityForAForeignWorkspaceIsRefused`. |
+| Tool argument | `turn` and `authorization` are both accepted; a call from an event passes `authorization`, and the first tool that consumes it revokes it (one-shot). The connector instructions say so in the model's own words. |
+| Unsubscribe | Accepts `id` **or** the documented `{name, arguments, delivery.url}` identity, deletes the stored subscription, its queued deliveries and its capabilities, and is idempotent (`{}` twice). `TestUnsubscribeIsIdempotentAndSpecShaped`. |
+| Standing consent in the connector | `NewConnServer` takes `mcpserver.Trust{Remembered, Remember}` from the broker, so the operator's "manual approval" answer for a tool kind covers every later turn instead of asking per file; commands without OS containment still ask (`Contained` gates it). |
+| Diagnostics | A bounded ring (`events.Server.Diagnostics`, 64 lines, method/code/subscription only, no arguments) records what the host actually sent. `cwl connector` and `ProviderStatus.events.observed` print it, so "ChatGPT found Events" is evidence rather than a claim. |
+| Operator commands | `cwl connector [--json]` lists the live catalog (18 tools), whether `task.ready` is advertised, the tunnel and the saved tunnel id, against this runtime's own bearer. `cwl autostart on|off|status` registers `"<install>\cwl.exe" provider` under `HKCU\...\Run` — one value, replaced in place, removed cleanly. |
+| Layout | `internal/mcpserver` now imports `internal/events` for the grant type (`CapabilityResolver`); `internal/events` does not import the endpoint, so the bearer order stays owned by the server. Capability mints carry the task's policy as a description; the resolved turn still opens its workspace with that turn's own policy, so nothing widens. |
+
+### Gates (after the last edit)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `gofmt -l internal cmd`, `go vet ./...`, `go mod tidy -diff`, `go mod verify` | clean |
+| 2 | `go test -count=1 ./...` | PASS (all packages) |
+| 3 | `CGO_ENABLED=1 go test -race ./internal/{events,mcpserver}` | PASS |
+| 4 | `FuzzReadFileWindow` 5 s | PASS, no crasher |
+| 5 | `CGO_ENABLED=0 go build ./...`, `go build -trimpath ./cmd/cwl` | PASS |
+| 6 | `cwl connector` against the installed runtime | PASS — 18 tools, `task.ready advertised`, saved tunnel id printed |
+| 7 | `cwl autostart` | PASS — reports off, writes nothing until asked |
+| 8 | Live Work-chat subscription and an end-to-end `CWL_WEB_TEST_OK` | BLOCKED — needs the operator's own ChatGPT account; see `docs/BAO-CAO.md` |
+
+### Residual
+
+- The capability TTL (10 min) is renewable only by a new event; a chat that
+  stalls past it must wait for the next turn. Deliberate: a long-lived token in
+  a conversation is the credential this design removes.
+- The plugin catalog is cached by ChatGPT; a changed tool list needs the operator
+  to rescan the plugin (the connector command prints that reminder).
+
+## CWL 0.6.1 � FIX REAL MCP EVENTS INTEGRATION END TO END
+
+Implemented against the official MCP Events spec (https://developers.openai.com/plugins/build/mcp-events, protocol 2026-07-28, mcp-events/2026-07-28):
+
+- FIX 1 real protocol discovery: capabilities.events, initialize, server/discover (esultType=complete, supportedVersions), events/list returns 	ask.ready, events/subscribe, events/unsubscribe, correct Content-Type/sessionless Streamable HTTP (JSON + SSE), callback verification + Standard Webhooks signing + SSRF; sanitized diagnostics ring (initialize, server/discover, 	ools/list, events/list, events/subscribe, events/unsubscribe, events capability add), no payload/secret; cwl connector + connector_status + cwl events.
+- FIX 2 event?task authorization: secure short-lived (10m) task-bound uthorization capability minted per authenticated subscriber + subscription + callback, bound to workspace + task + permission policy snapshot; rejects expired/cancelled/replayed/cross-subscriber/cross-workspace; raw 	urn handle never sent in events; task id alone never authorizes; 	urn validation NOT removed; connector instructions + 	ask.ready schema updated.
+- FIX 3 authentication: mcpserver.Authenticated applied before events.Wrap and all dispatch; constant-time bearer; principal-derived owner; deterministic subscription id from authenticated principal + callback + name + canonical args; ownership on subscribe/unsubscribe/cancel; regression tests for unauthenticated discovery/subscription/cancellation + cross-owner; callback verification + webhook signing + SSRF preserved.
+- FIX 4 connector catalog: connector_status (read-only, no active turn, no secret); cwl connector (live tools + events + tunnel + tunnel id match); stale-catalog + mismatched-connector detection; ToolCatalogVersion.
+- FIX 5 automatic runtime: EnsureProvider + spawnProvider, serveTunnel + 	unnel.Supervisor restart-with-backoff + outer reconnect loop, cwl provider, native codex launcher, cwl autostart on (opt-in HKCU logon start with operator consent).
+- FIX 6 approvals: mcpserver.Trust, contained+trusted autonomous policy removes redundant CWL confirmations; RememberedTool per-kind; mandatory host confirmations preserved; pprovalSource; not claiming unrestricted safe autonomy while protected reads may be unconfined.
+
+REAL ACCEPTANCE: protocol-level tests prove the chain 	ask.ready ? uthorization ? 	ask_context ? workspace_status ? 	ask_deliver. Full live acceptance against an actual ChatGPT Work host + Secure MCP Tunnel cannot run here (no ChatGPT account / no tunnel credentials on this host); exactly where discovery would fail and the protocol evidence are in the final report. Baseline host gates unrelated to this change remain (short-name 8.3 temp, Windows sandbox read confinement, long integration suite).

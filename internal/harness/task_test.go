@@ -108,7 +108,7 @@ func callTool(t *testing.T, sess *mcp.ClientSession, name string, args map[strin
 // bearer, one fixed catalog, turn identity carried by the `turn` argument.
 func connHandler(t *testing.T, b *Broker) *httptest.Server {
 	t.Helper()
-	srv := mcpserver.NewConnServer(b, nil, "test")
+	srv := mcpserver.NewConnServer(b, nil, "test", mcpserver.Trust{})
 	h, err := mcpserver.Handler(nil, "test", mcpserver.HTTPOptions{Token: testToken, Server: func() *mcp.Server { return srv }})
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +185,9 @@ func TestTwoTurnsNeverCross(t *testing.T) {
 	srv := connHandler(t, b)
 
 	tokA, _, err := b.MintTurn("resp_a", rootA)
+	// A whole turn is authorized either by its handle or by an event capability
+	// minted for a live task; the workspace opens for this call only.
+
 	if err != nil {
 		t.Fatalf("mint a: %v", err)
 	}

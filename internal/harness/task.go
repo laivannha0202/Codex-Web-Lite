@@ -115,6 +115,6 @@ func (b *Broker) turnPolicy(root string) workspace.Policy {
 	if b.opt.Trusted {
 		return pol // no approver: the trusted root and these flags were the consent
 	}
-	pol.AllowApprove = b.remembered
+	pol.AllowApprove = b.RememberedTool
 	return pol
 }

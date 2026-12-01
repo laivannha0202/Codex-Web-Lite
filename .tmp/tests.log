@@ -1,0 +1,147 @@
+?   	github.com/laivannha0202/codex-web-lite/cmd/cwl	[no test files]
+ok  	github.com/laivannha0202/codex-web-lite/internal/app	6.108s
+ok  	github.com/laivannha0202/codex-web-lite/internal/approval	0.302s
+ok  	github.com/laivannha0202/codex-web-lite/internal/cli	2.500s
+ok  	github.com/laivannha0202/codex-web-lite/internal/config	1.278s
+ok  	github.com/laivannha0202/codex-web-lite/internal/dashboard	2.319s
+ok  	github.com/laivannha0202/codex-web-lite/internal/events	3.041s
+ok  	github.com/laivannha0202/codex-web-lite/internal/harness	6.277s
+panic: test timed out after 10m0s
+	running tests:
+		TestGlobalInstallHasACWLCommand (9m59s)
+
+goroutine 61 [running]:
+testing.(*M).startAlarm.func1()
+	D:/.tools/go/src/testing/testing.go:2682 +0x345
+created by time.goFunc
+	D:/.tools/go/src/time/sleep.go:215 +0x2d
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0xc000086540, {0x7ff68c3c36e9?, 0x7ffb1c7c3480?}, 0x7ff68c3d1cf0)
+	D:/.tools/go/src/testing/testing.go:2005 +0x469
+testing.runTests.func1(0xc000086540)
+	D:/.tools/go/src/testing/testing.go:2477 +0x37
+testing.tRunner(0xc000086540, 0xc000111c70)
+	D:/.tools/go/src/testing/testing.go:1934 +0xc3
+testing.runTests(0xc00008e108, {0x7ff68c5d2be0, 0xe, 0xe}, {0x7?, 0xc0000a2e40?, 0x7ff68c5d9900?})
+	D:/.tools/go/src/testing/testing.go:2475 +0x4b4
+testing.(*M).Run(0xc0000d0d20)
+	D:/.tools/go/src/testing/testing.go:2337 +0x63a
+main.main()
+	_testmain.go:71 +0x9b
+
+goroutine 31 [syscall]:
+syscall.Syscall(0x46?, 0x3?, 0x3?, 0x1?, 0x2?)
+	D:/.tools/go/src/runtime/syscall_windows.go:457 +0x29
+syscall.WaitForSingleObject(0x2e8, 0xffffffff)
+	D:/.tools/go/src/syscall/zsyscall_windows.go:1159 +0x5a
+os.(*Process).wait(0xc000070440)
+	D:/.tools/go/src/os/exec_windows.go:28 +0x89
+os.(*Process).Wait(...)
+	D:/.tools/go/src/os/exec.go:340
+os/exec.(*Cmd).Wait(0xc00039c180)
+	D:/.tools/go/src/os/exec/exec.go:922 +0x45
+os/exec.(*Cmd).Run(0xc00039c180)
+	D:/.tools/go/src/os/exec/exec.go:626 +0x2d
+os/exec.(*Cmd).Output(0xc00039c180)
+	D:/.tools/go/src/os/exec/exec.go:1018 +0xb8
+github.com/laivannha0202/codex-web-lite/internal/integration.Discover({0xc0002b0f00, 0x60})
+	D:/codex-web-lite/internal/integration/integrate.go:69 +0x252
+github.com/laivannha0202/codex-web-lite/internal/integration.InstallGlobal({0xc0002b0f00, 0x60}, {0x7ff68c3bfffa, 0x18}, {0xc000293200, 0x62})
+	D:/codex-web-lite/internal/integration/global.go:56 +0x165
+github.com/laivannha0202/codex-web-lite/internal/integration.TestGlobalInstallHasACWLCommand(0xc000087c00)
+	D:/codex-web-lite/internal/integration/integrate_test.go:256 +0xa68
+testing.tRunner(0xc000087c00, 0x7ff68c3d1cf0)
+	D:/.tools/go/src/testing/testing.go:1934 +0xc3
+created by testing.(*T).Run in goroutine 1
+	D:/.tools/go/src/testing/testing.go:1997 +0x44b
+
+goroutine 9 [syscall]:
+syscall.Syscall6(0x1884e50fc20?, 0x35?, 0xc000145b68?, 0x7ff68c16f396?, 0x7ff68c622720?, 0xc000145bc0?, 0x7ff68c165eb4?, 0x18808ec0ed0?)
+	D:/.tools/go/src/runtime/syscall_windows.go:463 +0x38
+syscall.readFile(0x2c8, {0xc00032a000?, 0x200, 0x7ff68c1c6b05?}, 0x7ff68c622720?, 0x7ff68c5c5300?)
+	D:/.tools/go/src/syscall/zsyscall_windows.go:1030 +0x8b
+syscall.ReadFile(...)
+	D:/.tools/go/src/syscall/syscall_windows.go:482
+internal/poll.(*FD).Read.func1(0xc000145c60?)
+	D:/.tools/go/src/internal/poll/fd_windows.go:518 +0x4d
+internal/poll.execIO(0xc0003c8520, 0x7ff68c3d2458)
+	D:/.tools/go/src/internal/poll/fd_windows.go:233 +0xa7
+internal/poll.(*FD).Read(0xc0003c8508, {0xc00032a000, 0x200, 0x200})
+	D:/.tools/go/src/internal/poll/fd_windows.go:517 +0x288
+os.(*File).read(...)
+	D:/.tools/go/src/os/file_posix.go:29
+os.(*File).Read(0xc0000620d0, {0xc00032a000?, 0x7ff68c1630bf?, 0x7ff68c371f80?})
+	D:/.tools/go/src/os/file.go:144 +0x4f
+bytes.(*Buffer).ReadFrom(0xc0003cec00, {0x7ff68c415040, 0xc00028a1e0})
+	D:/.tools/go/src/bytes/buffer.go:217 +0x98
+io.copyBuffer({0x7ff68c415440, 0xc0003cec00}, {0x7ff68c415040, 0xc00028a1e0}, {0x0, 0x0, 0x0})
+	D:/.tools/go/src/io/io.go:415 +0x151
+io.Copy(...)
+	D:/.tools/go/src/io/io.go:388
+os.genericWriteTo(0x7ff68c1cea77?, {0x7ff68c415440, 0xc0003cec00})
+	D:/.tools/go/src/os/file.go:295 +0x4f
+os.(*File).WriteTo(0x7ff68c5c0dd0?, {0x7ff68c415440?, 0xc0003cec00?})
+	D:/.tools/go/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff68c415440, 0xc0003cec00}, {0x7ff68c415120, 0xc0000620d0}, {0x0, 0x0, 0x0})
+	D:/.tools/go/src/io/io.go:411 +0x9d
+io.Copy(...)
+	D:/.tools/go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	D:/.tools/go/src/os/exec/exec.go:596 +0x34
+os/exec.(*Cmd).Start.func2(0xc00019fc00?)
+	D:/.tools/go/src/os/exec/exec.go:749 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 31
+	D:/.tools/go/src/os/exec/exec.go:748 +0x9ce
+
+goroutine 10 [syscall]:
+syscall.Syscall6(0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?, 0x0?)
+	D:/.tools/go/src/runtime/syscall_windows.go:463 +0x38
+syscall.readFile(0x2d0, {0xc000400000?, 0x8000, 0xc0003b9c88?}, 0x7ff68c18a3a7?, 0x0?)
+	D:/.tools/go/src/syscall/zsyscall_windows.go:1030 +0x8b
+syscall.ReadFile(...)
+	D:/.tools/go/src/syscall/syscall_windows.go:482
+internal/poll.(*FD).Read.func1(0x108c17e65b?)
+	D:/.tools/go/src/internal/poll/fd_windows.go:518 +0x4d
+internal/poll.execIO(0xc0003c8a20, 0x7ff68c3d2458)
+	D:/.tools/go/src/internal/poll/fd_windows.go:233 +0xa7
+internal/poll.(*FD).Read(0xc0003c8a08, {0xc000400000, 0x8000, 0x8000})
+	D:/.tools/go/src/internal/poll/fd_windows.go:517 +0x288
+os.(*File).read(...)
+	D:/.tools/go/src/os/file_posix.go:29
+os.(*File).Read(0xc0000620e8, {0xc000400000?, 0x7ff68c1c6edf?, 0x8?})
+	D:/.tools/go/src/os/file.go:144 +0x4f
+io.copyBuffer({0x7ff68c415540, 0xc00039e050}, {0x7ff68c415040, 0xc000088220}, {0x0, 0x0, 0x0})
+	D:/.tools/go/src/io/io.go:429 +0x190
+io.Copy(...)
+	D:/.tools/go/src/io/io.go:388
+os.genericWriteTo(0x0?, {0x7ff68c415540, 0xc00039e050})
+	D:/.tools/go/src/os/file.go:295 +0x4f
+os.(*File).WriteTo(0x7ff68c5c0dd0?, {0x7ff68c415540?, 0xc00039e050?})
+	D:/.tools/go/src/os/file.go:273 +0x49
+io.copyBuffer({0x7ff68c415540, 0xc00039e050}, {0x7ff68c415120, 0xc0000620e8}, {0x0, 0x0, 0x0})
+	D:/.tools/go/src/io/io.go:411 +0x9d
+io.Copy(...)
+	D:/.tools/go/src/io/io.go:388
+os/exec.(*Cmd).writerDescriptor.func1()
+	D:/.tools/go/src/os/exec/exec.go:596 +0x34
+os/exec.(*Cmd).Start.func2(0x0?)
+	D:/.tools/go/src/os/exec/exec.go:749 +0x2c
+created by os/exec.(*Cmd).Start in goroutine 31
+	D:/.tools/go/src/os/exec/exec.go:748 +0x9ce
+
+goroutine 11 [select]:
+os/exec.(*Cmd).watchCtx(0xc00039c180, 0xc0000216c0)
+	D:/.tools/go/src/os/exec/exec.go:789 +0xb2
+created by os/exec.(*Cmd).Start in goroutine 31
+	D:/.tools/go/src/os/exec/exec.go:775 +0x995
+FAIL	github.com/laivannha0202/codex-web-lite/internal/integration	600.882s
+ok  	github.com/laivannha0202/codex-web-lite/internal/localapi	1.957s
+ok  	github.com/laivannha0202/codex-web-lite/internal/loopnet	0.552s
+ok  	github.com/laivannha0202/codex-web-lite/internal/mcpserver	7.345s
+ok  	github.com/laivannha0202/codex-web-lite/internal/proc	21.770s
+ok  	github.com/laivannha0202/codex-web-lite/internal/secret	0.935s
+ok  	github.com/laivannha0202/codex-web-lite/internal/security	0.526s
+ok  	github.com/laivannha0202/codex-web-lite/internal/tunnel	11.094s
+ok  	github.com/laivannha0202/codex-web-lite/internal/workspace	2.776s
+FAIL

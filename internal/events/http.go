@@ -2,6 +2,7 @@ package events
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,10 +23,41 @@ import (
 
 const maxRPCBody = 1 << 20
 
-// Wrap mounts the event methods beside the tool server.
+// GrantFrom sets the task handle an event recipient receives. The owner calls
+// it once the task layer exists; no request can set it.
+// TurnSnapshot is what a waiting task exposes to an event recipient: its
+// handle plus the binding the capability is minted for. It carries no secret
+// beyond the handle, which is stored hashed.
+type TurnSnapshot struct {
+	Handle    string
+	Workspace string
+	Policy    string
+}
+
+// SetPrincipal names the authenticated caller of each events request, so a
+// subscription is owned by the principal that created it.
+func (s *Server) SetPrincipal(fn func(context.Context) string) {
+	s.mu.Lock()
+	s.principal = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) GrantFrom(fn func(taskID string) (TurnSnapshot, bool)) {
+	s.mu.Lock()
+	s.turnOf = fn
+	s.mu.Unlock()
+}
+
+// Wrap mounts the event methods inside an already authenticated handler. It
+// must run *after* the bearer: every events/* call is then a call the machine
+// credential already authorized, exactly like tools/call. Calling Wrap outside
+// the bearer would let an unauthenticated caller discover and subscribe.
 func Wrap(next http.Handler, srv *Server) http.Handler {
+	if srv == nil {
+		return next
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || srv == nil {
+		if r.Method != http.MethodPost {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -44,6 +76,7 @@ func Wrap(next http.Handler, srv *Server) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		srv.note(env.Method)
 		switch {
 		case strings.HasPrefix(env.Method, "events/"):
 			answerRPC(w, r, srv, env.ID, env.Method, env.Params)
@@ -54,6 +87,11 @@ func Wrap(next http.Handler, srv *Server) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			next.ServeHTTP(rec, r)
 			rec.flush(w)
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			srv.noteResult(env.Method, status, "")
 		default:
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			next.ServeHTTP(w, r)
@@ -67,22 +105,23 @@ func answerRPC(w http.ResponseWriter, r *http.Request, srv *Server, id json.RawM
 	if id == nil {
 		id = json.RawMessage("null")
 	}
+	code := 0
 	var payload []byte
 	if err != nil {
 		var re *RPCError
 		if errors.As(err, &re) {
+			code = re.Code
 			payload, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id,
 				"error": map[string]any{"code": re.Code, "message": re.Message, "data": re.Data}})
 		} else {
+			code = -32603
 			payload, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id,
 				"error": map[string]any{"code": -32603, "message": err.Error()}})
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(payload)
-		return
+	} else {
+		payload, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": out})
 	}
-	payload, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": out})
+	srv.noteResult(method, code, "")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
@@ -90,11 +129,10 @@ func answerRPC(w http.ResponseWriter, r *http.Request, srv *Server, id json.RawM
 
 // capWriter buffers one response so `capabilities` can gain `"events": {}`.
 type capWriter struct {
-	header  http.Header
-	body    *bytes.Buffer
-	status  int
-	add     bool
-	patched bool
+	header http.Header
+	body   *bytes.Buffer
+	status int
+	add    bool
 }
 
 func (c *capWriter) Header() http.Header { return c.header }

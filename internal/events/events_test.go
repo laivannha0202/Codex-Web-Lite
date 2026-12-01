@@ -45,7 +45,7 @@ func TestSubscribeVerifiesSignsAndDelivers(t *testing.T) {
 		}
 		if json.Unmarshal(raw, &probe) == nil && probe.Type == "verification" {
 			challenge = probe.Challenge
-			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": probe.Challenge})
+			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": probe.Challenge})
 			return
 		}
 		var ev Event
@@ -86,13 +86,13 @@ func TestSubscribeVerifiesSignsAndDelivers(t *testing.T) {
 	}
 
 	// A task in another workspace is filtered out before delivery.
-	if n := srv.Publish("evt_other", TaskReady, map[string]string{"task_id": "t2", "workspace": `C:\Elsewhere`}); n != 0 {
+	if n := srv.Publish("evt_other", TaskReady, map[string]any{"task_id": "t2", "workspace": `C:\Elsewhere`}); n != 0 {
 		t.Fatalf("filter ignored: published to %d", n)
 	}
-	if n := srv.Publish("evt_1", TaskReady, map[string]string{"task_id": "t1", "workspace": `D:\Code`}); n != 1 {
+	if n := srv.Publish("evt_1", TaskReady, map[string]any{"task_id": "t1", "workspace": `D:\Code`}); n != 1 {
 		t.Fatalf("published to %d subscriptions, want 1", n)
 	}
-	if n := srv.Publish("evt_1", TaskReady, map[string]string{"task_id": "t1"}); n != 0 {
+	if n := srv.Publish("evt_1", TaskReady, map[string]any{"task_id": "t1"}); n != 0 {
 		t.Fatal("republishing one event id delivered twice")
 	}
 
@@ -114,7 +114,7 @@ func TestSubscribeVerifiesSignsAndDelivers(t *testing.T) {
 	if err := srv.Unsubscribe(res.ID); err != nil {
 		t.Fatalf("unsubscribe: %v", err)
 	}
-	if n := srv.Publish("evt_2", TaskReady, map[string]string{"task_id": "t2", "workspace": `D:\Code`}); n != 0 {
+	if n := srv.Publish("evt_2", TaskReady, map[string]any{"task_id": "t2", "workspace": `D:\Code`}); n != 0 {
 		t.Fatal("unsubscribed delivery still queued")
 	}
 }

@@ -363,6 +363,16 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
+		// The event recipient needs this task's own handle, so it can read the task
+		// and deliver its answer without a paste. The task id names the task; the
+		// handle authorizes it, and it is minted before the event is sent.
+		if p.Turns != nil {
+			if handle, root, err := p.Turns.MintTurn(id, view.Workspace); err != nil {
+				p.logf("turn %s: no task grant for the event recipient: %v", id, err)
+			} else {
+				p.Board().SetTurn(id, handle, root, turnBlock(p.toolsEndpoint(), handle))
+			}
+		}
 		if p.Publisher != nil {
 			// The subscribed chat starts this turn by itself: it receives
 			// task.ready, reads the task with task_context and answers with
@@ -634,10 +644,11 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 	// be changed from a prompt, and the operator installed it once.
 	auto := false
 	if s.turn != nil {
-		handle, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id))
-		if err != nil {
-			// No handle means no automatic tools this turn; the labelled manual
-			// handoff still works, so this is logged, not fatal.
+		// A handle minted before the event was published already names this turn;
+		// re-minting would replace the grant the recipient holds.
+		if t, ok := b.Task(id); ok && t.TurnHandle != "" {
+			auto = s.toolsURL != ""
+		} else if handle, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id)); err != nil {
 			s.notes = append(s.notes, "tools: "+err.Error())
 		} else {
 			b.SetTurn(id, handle, root, turnBlock(s.toolsURL, handle))
@@ -654,6 +665,8 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 		if !ok {
 			return errors.New("the task disappeared before the Web conversation answered")
 		}
+		// PROCESSING means the recipient already read the task: its grant works,
+		// so a delivery this provider cannot prove is not a stall.
 		if !t.Dispatched && t.State == "new" && t.Answer == "" && time.Now().After(manualGrace) {
 			note := t.DispatchNote
 			if note == "" {

@@ -336,7 +336,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 		// that answer for this session, so a 40-file refactor is one answer, not
 		// forty. The remembered set is per broker (per provider run) and dies
 		// with it.
-		pol.AllowApprove = b.remembered
+		pol.AllowApprove = b.RememberedTool
 	}
 	w, err := workspace.Open(root, pol)
 	if err != nil {
@@ -348,7 +348,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	// and exec flags were their own consent, so a side effect inside it runs
 	// without a second question. Nothing here widens the OS sandbox.
 	srv := mcpserver.NewTaskServer(w, b.opt.Version, b.gate, mcpserver.Trust{
-		Trusted: b.opt.Trusted, Remembered: b.remembered, Remember: b.Remember,
+		Trusted: b.opt.Trusted, Remembered: b.RememberedTool, Remember: b.Remember,
 	})
 
 	t1, t2 := mcp.NewInMemoryTransports()
@@ -368,9 +368,9 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	return nil
 }
 
-// remembered reports the answers this run has already been given. One map, one
-// mutex, no expiry beyond the process: a restart asks again.
-func (b *Broker) remembered(tool string) bool {
+// RememberedTool reports the answers this run has already been given. One map,
+// one mutex, no expiry beyond the process: a restart asks again.
+func (b *Broker) RememberedTool(tool string) bool {
 	b.remMu.Lock()
 	defer b.remMu.Unlock()
 	return b.rem[tool]

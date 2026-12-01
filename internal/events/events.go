@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 	"github.com/laivannha0202/codex-web-lite/internal/secret"
 )
 
@@ -153,6 +154,20 @@ type Server struct {
 	// self-test only (CWL_EVENTS_LOCAL_CALLBACK=1). It never changes what a
 	// shipped install does: the variable is unset there.
 	localCallback bool
+	// turnOf resolves the handle of one waiting task, so an event recipient can
+	// read and finish it without a paste. nil publishes no handle.
+	// turnOf snapshots one waiting task, so an event recipient receives a
+	// capability bound to that task, workspace and policy. nil mints none.
+	turnOf func(taskID string) (TurnSnapshot, bool)
+	// caps are the short-lived, subscriber-bound authorizations minted per
+	// delivered event. Only token hashes are stored.
+	caps map[string]*Capability
+	// diag is the bounded record of what the host actually asked for; `cwl
+	// connector` shows it without a live turn.
+	diag []diagEntry
+	// principal names the authenticated owner of a subscription; nil means the
+	// request arrived already authenticated and one local operator owns all.
+	principal func(context.Context) string
 }
 
 // queued is one outbox entry: an event plus the subscription it targets.
@@ -176,7 +191,7 @@ func New(dir string, store *secret.Store, log func(string)) (*Server, error) {
 	}
 	s := &Server{
 		path: filepath.Join(dir, "events.json"), store: store, log: log,
-		subs: map[string]*Sub{}, sent: map[string]time.Time{},
+		subs: map[string]*Sub{}, sent: map[string]time.Time{}, caps: map[string]*Capability{},
 		verified: map[string]time.Time{}, wake: make(chan struct{}, 1),
 	}
 	s.localCallback = os.Getenv("CWL_EVENTS_LOCAL_CALLBACK") == "1"
@@ -204,6 +219,7 @@ func (s *Server) Catalog() []Definition {
   "type": "object",
   "properties": {
     "task_id":    {"type": "string", "description": "Opaque id for task_context/task_deliver."},
+    "authorization": {"type": "string", "description": "Short-lived, task-bound capability for THIS subscriber; pass it as the authorization argument to task_context, task_deliver and workspace tools. A task id alone does not authorize. Expires; single delivery; not transferable to another subscriber or workspace."},
     "workspace":  {"type": "string"},
     "state":      {"type": "string"},
     "created_at": {"type": "string"}
@@ -217,6 +233,9 @@ func (s *Server) Catalog() []Definition {
 // ServeMCP answers one events/* method. An unknown method returns
 // extMethodNotFound so the HTTP layer can pass the request to the tool server.
 func (s *Server) ServeMCP(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	// The principal comes from the already-applied authentication; ownership
+	// checks compare against it, never against anything in params.
+	principal := s.principalOf(ctx)
 	switch method {
 	case "events/list":
 		var p struct {
@@ -226,24 +245,53 @@ func (s *Server) ServeMCP(ctx context.Context, method string, params json.RawMes
 		if p.Cursor != "" {
 			return nil, rpcErr(-32602, "invalid_argument", "this catalog has one page")
 		}
+		s.noteResult(method, 0, "")
 		return map[string]any{"events": s.Catalog(), "nextCursor": nil}, nil
 	case "events/subscribe":
 		var p SubscribeParams
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, rpcErr(-32602, "invalid_argument", "malformed events/subscribe params")
 		}
-		return s.subscribe(ctx, p)
+		res, err := s.subscribe(ctx, p)
+		if err == nil {
+			s.noteResult(method, 0, res.ID)
+		}
+		return res, err
 	case "events/unsubscribe":
+		// The documented request names the event by identity (name, arguments,
+		// callback URL); `id` is this server's own shorthand. Both act on the
+		// same stored subscription and both are idempotent.
 		var p struct {
-			ID string `json:"id"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+			Delivery  struct {
+				URL string `json:"url"`
+			} `json:"delivery"`
 		}
-		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
-			return nil, rpcErr(-32602, "invalid_argument", "events/unsubscribe needs `id`")
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, rpcErr(-32602, "invalid_argument", "malformed events/unsubscribe params")
 		}
-		if err := s.Unsubscribe(p.ID); err != nil {
-			return nil, rpcErr(-32602, "subscription_not_found", err.Error())
+		id := p.ID
+		if id == "" {
+			if p.Name == "" || p.Delivery.URL == "" {
+				return nil, rpcErr(-32602, "invalid_argument", "events/unsubscribe needs `id`, or the `name`, `arguments` and `delivery.url` it was created with")
+			}
+			args, err := canonicalArgs(p.Arguments)
+			if err != nil {
+				return nil, rpcErr(-32602, "invalid_argument", err.Error())
+			}
+			id = subID(principal, p.Delivery.URL, p.Name, args)
 		}
-		return map[string]any{"id": p.ID, "unsubscribed": true}, nil
+		// Only the owner can cancel; unknown/foreign ids are a no-op success.
+		if !s.owns(id, principal) {
+			return map[string]any{}, nil
+		}
+		if err := s.Unsubscribe(id); err != nil {
+			return map[string]any{}, nil // idempotent: nothing left to stop
+		}
+		s.noteResult(method, 0, id)
+		return map[string]any{}, nil
 	}
 	return nil, errUnknownMethod
 }
@@ -253,6 +301,73 @@ var errUnknownMethod = errors.New("events: not an events method")
 
 // IsUnknown reports errUnknownMethod.
 func IsUnknown(err error) bool { return errors.Is(err, errUnknownMethod) }
+
+// diagEntry is one protocol request this server saw: method, outcome code and,
+// for the events methods, the subscription it acted on. No argument, no
+// payload and no secret is kept, so the ring is safe to print.
+type diagEntry struct {
+	At     time.Time `json:"at"`
+	Method string    `json:"method"`
+	Code   int       `json:"code,omitempty"`
+	ID     string    `json:"id,omitempty"`
+	Count  int       `json:"count"`
+}
+
+// maxDiag bounds the record: a chatty host must not grow it without limit.
+const maxDiag = 64
+
+// note records one method the host sent before it was answered.
+func (s *Server) note(method string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.diag {
+		if s.diag[i].Method == method {
+			s.diag[i].At, s.diag[i].Count = time.Now().UTC(), s.diag[i].Count+1
+			return
+		}
+	}
+	s.diag = append(s.diag, diagEntry{At: time.Now().UTC(), Method: method, Count: 1})
+	if len(s.diag) > maxDiag {
+		s.diag = s.diag[len(s.diag)-maxDiag:]
+	}
+}
+
+// noteResult records the outcome and, for a subscription, its id.
+func (s *Server) noteResult(method string, code int, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.diag {
+		if s.diag[i].Method == method {
+			s.diag[i].Code, s.diag[i].ID = code, id
+			return
+		}
+	}
+	s.diag = append(s.diag, diagEntry{At: time.Now().UTC(), Method: method, Code: code, ID: id, Count: 1})
+	if len(s.diag) > maxDiag {
+		s.diag = s.diag[len(s.diag)-maxDiag:]
+	}
+}
+
+// Diagnostic is one protocol method the host sent, with the outcome it got.
+// It carries no argument, no payload and no secret.
+type Diagnostic struct {
+	At     time.Time `json:"at"`
+	Method string    `json:"method"`
+	Code   int       `json:"code,omitempty"`
+	ID     string    `json:"id,omitempty"`
+	Count  int       `json:"count"`
+}
+
+// Diagnostics is what the host asked this server and when, oldest first.
+func (s *Server) Diagnostics() []Diagnostic {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Diagnostic, len(s.diag))
+	for i, d := range s.diag {
+		out[i] = Diagnostic{At: d.At, Method: d.Method, Code: d.Code, ID: d.ID, Count: d.Count}
+	}
+	return out
+}
 
 // RPCError is a JSON-RPC error the host reads: code, message and `data.reason`.
 type RPCError struct {
@@ -275,6 +390,7 @@ const codeCallbackEndpointError = -32015
 // derived from the callback URL, the event name and canonical arguments, so a
 // repeated request refreshes instead of duplicating.
 func (s *Server) subscribe(ctx context.Context, p SubscribeParams) (Result, error) {
+	principal := s.principalOf(ctx)
 	if p.Name != TaskReady {
 		return Result{}, rpcErr(-32602, "unknown_event", fmt.Sprintf("no event %q; this server publishes %q", p.Name, TaskReady))
 	}
@@ -292,7 +408,7 @@ func (s *Server) subscribe(ctx context.Context, p SubscribeParams) (Result, erro
 	if err != nil {
 		return Result{}, rpcErr(-32602, "invalid_callback_url", err.Error())
 	}
-	id := subID(p.Delivery.URL, p.Name, args)
+	id := subID(principal, p.Delivery.URL, p.Name, args)
 
 	s.mu.Lock()
 	prev := s.subs[id]
@@ -305,7 +421,7 @@ func (s *Server) subscribe(ctx context.Context, p SubscribeParams) (Result, erro
 	}
 	now := time.Now().UTC()
 	sub := &Sub{
-		ID: id, Owner: u.Host, Name: p.Name, Arguments: args, URL: p.Delivery.URL,
+		ID: id, Owner: principal, Name: p.Name, Arguments: args, URL: p.Delivery.URL,
 		CreatedAt: now, ExpiresAt: now.Add(subscriptionTTL), VerifiedAt: now,
 	}
 	if prev != nil {
@@ -340,8 +456,13 @@ func (s *Server) Unsubscribe(id string) error {
 	}
 	s.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("no subscription %s", id)
+		// Idempotent: the documented request repeats on retry, and a
+		// subscription already gone is the state it asked for.
+		return nil
 	}
+	// A capability outlives its subscription only until the next delivery, and
+	// the host's retried unsubscribe must not leave it usable.
+	s.revokeSubscription(id)
 	_ = s.store.Delete("eventsub-" + id)
 	if err := s.save(); err != nil {
 		return err
@@ -353,9 +474,13 @@ func (s *Server) Unsubscribe(id string) error {
 // Publish queues one event to every live subscription whose filters match. The
 // caller supplies a deterministic event id, so publishing the same state twice
 // delivers once.
-func (s *Server) Publish(eventID, name string, data any) int {
-	raw, err := json.Marshal(data)
-	if err != nil || len(raw) > maxPayload {
+//
+// Each recipient gets its own copy with its own `turn` grant: the task id names
+// the task, but only a handle the task layer issued for this subscription
+// authorizes reading and finishing it. A copy that has no grant (turnOf is nil,
+// or the task ended) carries no `turn`, so it cannot act on the task.
+func (s *Server) Publish(eventID, name string, data map[string]any) int {
+	if raw, err := json.Marshal(data); err != nil || len(raw) > maxPayload {
 		return 0
 	}
 	now := time.Now().UTC()
@@ -364,11 +489,8 @@ func (s *Server) Publish(eventID, name string, data any) int {
 	if _, dup := s.sent[eventID]; dup {
 		return 0
 	}
-	var ws string
-	var fields map[string]any
-	if json.Unmarshal(raw, &fields) == nil {
-		ws, _ = fields["workspace"].(string)
-	}
+	ws, _ := data["workspace"].(string)
+	taskID, _ := data["task_id"].(string)
 	n := 0
 	for _, sub := range s.subs {
 		if sub.Name != name || now.After(sub.ExpiresAt) {
@@ -379,6 +501,27 @@ func (s *Server) Publish(eventID, name string, data any) int {
 		}
 		if len(s.queue) >= maxOutbox {
 			break
+		}
+		body := data
+		// Each recipient gets its own subscriber-bound, short-lived authorization
+		// for this task; the task id alone never authorizes, and the raw `turn`
+		// handle is never sent. A recipient with no live task gets no grant.
+		if s.turnOf != nil && taskID != "" {
+			if t, ok := s.turnOf(taskID); ok && t.Handle != "" {
+				// The capability carries the policy as a description only: the turn it
+				// resolves to still opens its workspace with that turn's own policy, so
+				// this never widens consent.
+				tok, _ := s.mintCapability(sub.Owner, sub, eventID, taskID, t.Workspace, t.Handle, t.Policy, false, false, false)
+				body = make(map[string]any, len(data)+1)
+				for k, v := range data {
+					body[k] = v
+				}
+				body[capabilityTokenField] = tok
+			}
+		}
+		raw, err := json.Marshal(body)
+		if err != nil || len(raw) > maxPayload {
+			continue
 		}
 		s.queue = append(s.queue, queued{SubID: sub.ID, NextAt: now, Event: Event{
 			EventID: eventID, Name: name, Timestamp: now.Format(time.RFC3339), Data: raw,
@@ -740,10 +883,12 @@ func canonicalArgs(raw json.RawMessage) (json.RawMessage, error) {
 	return out, nil
 }
 
-// subID derives a stable identity from the destination, name and arguments.
-func subID(target, name string, args json.RawMessage) string {
+// subID derives a stable identity from the authenticated principal, the
+// destination, name and arguments, so two principals that subscribe to the same
+// URL are two subscriptions and neither can cancel the other.
+func subID(principal, target, name string, args json.RawMessage) string {
 	h := sha256.New()
-	h.Write([]byte(target + "\x00" + name + "\x00"))
+	h.Write([]byte(principal + "\x00" + target + "\x00" + name + "\x00"))
 	h.Write(args)
 	return "sub_" + hex.EncodeToString(h.Sum(nil))[:24]
 }
@@ -831,4 +976,27 @@ func (s *Server) save() error {
 	}
 	s.mu.Unlock()
 	return writeFile(s.path, idx)
+}
+
+// principalOf names the authenticated caller that owns a subscription. The
+// bearer already authorized the request; this only distinguishes one owner from
+// another, so two principals never share or cancel each other's subscription.
+func (s *Server) principalOf(ctx context.Context) string {
+	if s.principal != nil {
+		if id := s.principal(ctx); id != "" {
+			return id
+		}
+	}
+	if id := mcpserver.PrincipalFromContext(ctx); id != "" {
+		return id
+	}
+	return "local"
+}
+
+// owns reports whether this principal owns the subscription id.
+func (s *Server) owns(id, principal string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subs[id]
+	return ok && sub.Owner == principal
 }

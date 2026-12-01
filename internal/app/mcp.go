@@ -69,17 +69,15 @@ func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	// One server, one catalog, one bearer for the whole process. A manual-policy
 	// turn asks the same approval queue the dashboard shows; a trusted one runs
 	// its saved policy.
-	srv := mcpserver.NewConnServer(r.harness, r.harness.Approvals(), m.opt.Version)
-	handler, err := mcpserver.Handler(nil, m.opt.Version, mcpserver.HTTPOptions{
-		Token: tok, Server: func() *mcp.Server { return srv },
-	})
-	if err != nil {
-		return err
-	}
-	// MCP Events lives on this same authenticated endpoint: `events/list`,
-	// `events/subscribe`, `events/unsubscribe` plus `capabilities.events` in
-	// discovery. Everything else is the tool server, unchanged.
-	handler = events.Wrap(handler, r.events)
+	srv := mcpserver.NewConnServer(r.harness, r.harness.Approvals(), m.opt.Version,
+		mcpserver.Trust{Remembered: r.harness.RememberedTool, Remember: r.harness.Remember}, eventCaps{srv: r.events})
+	tools := mcpserver.Streamable(nil, m.opt.Version, func() *mcp.Server { return srv })
+	// MCP Events lives on this same endpoint and behind the same bearer:
+	// `events/list`, `events/subscribe`, `events/unsubscribe` plus
+	// `capabilities.events` in discovery. The wrapper runs *inside* the bearer,
+	// so an unauthenticated caller can neither discover nor subscribe; tools are
+	// the same server it forwards to.
+	handler := mcpserver.Authenticated(tok, events.Wrap(tools, r.events))
 	bind, err := mcpserver.LoopbackListenAddr(mcpAddr(cfg.ProviderAddr()))
 	if err != nil {
 		return err
@@ -153,7 +151,7 @@ func (m *Manager) serveTunnel(ctx context.Context, r *providerRun) {
 		return
 	}
 	m.logf("tunnel: forwarding the tool endpoint as connection %q (id %s)", conn.Name, conn.TunnelID)
-	_ = sup.Run(ctx, func(st tunnel.Status) {
+	report := func(st tunnel.Status) {
 		m.mu.Lock()
 		if m.provider == r {
 			r.tunnel = st.State
@@ -161,7 +159,33 @@ func (m *Manager) serveTunnel(ctx context.Context, r *providerRun) {
 		}
 		m.mu.Unlock()
 		m.logf("tunnel %s%s", st.State, detailSuffix(st.Detail))
-	})
+	}
+	// FIX 5: maintain the tunnel while needed. The supervisor restarts a dead
+	// client with backoff; if it gives up after a burst, restart it again here
+	// rather than leaving the connector silently disconnected.
+	backoff := time.Second
+	for ctx.Err() == nil {
+		err := sup.Run(ctx, report)
+		if ctx.Err() != nil {
+			return
+		}
+		m.logf("tunnel: supervisor stopped (%s); restarting in %s", localapi.Redact(errString(err)), backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "stopped"
+	}
+	return err.Error()
 }
 
 // turnSource is the broker's view of the provider: one string out, one back, and

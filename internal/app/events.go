@@ -6,6 +6,7 @@ import (
 
 	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
+	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 )
 
 // startEvents opens the MCP Events store for this run and starts delivery.
@@ -23,6 +24,19 @@ func (m *Manager) startEvents(ctx context.Context, r *providerRun, prov *localap
 	m.mu.Lock()
 	r.events = srv
 	m.mu.Unlock()
+	// The recipient of task.ready gets this task's own handle: the task id
+	// names the task, the handle authorizes reading it and delivering its
+	// answer. The provider path mints it before the event is published.
+	srv.SetPrincipal(func(ctx context.Context) string { return mcpserver.PrincipalFromContext(ctx) })
+	srv.GrantFrom(func(taskID string) (events.TurnSnapshot, bool) {
+		t, ok := prov.Board().Task(taskID)
+		if !ok || t.TurnHandle == "" || !prov.Ready(taskID) {
+			// A task id names work; only a live task's own bound handle
+			// authorizes it. A cancelled, delivered or expired task grants nothing.
+			return events.TurnSnapshot{}, false
+		}
+		return events.TurnSnapshot{Handle: t.TurnHandle, Workspace: t.Workspace}, true
+	})
 	prov.Publisher = func(taskID, workspace string) int {
 		return srv.Publish("evt_"+taskID, events.TaskReady, map[string]any{
 			"task_id": taskID, "workspace": workspace, "state": "QUEUED",
@@ -43,6 +57,10 @@ type EventsInfo struct {
 	Active        bool         `json:"active"`
 	Subscriptions []events.Sub `json:"subscriptions,omitempty"`
 	Spec          string       `json:"spec,omitempty"`
+	// Observed is what the host actually sent this endpoint: discovery,
+	// subscription attempts and their codes. It is the difference between
+	// "we advertise Events" and "ChatGPT found them".
+	Observed []events.Diagnostic `json:"observed,omitempty"`
 }
 
 // EventsState reports the subscription store of the running provider.
@@ -61,7 +79,7 @@ func (m *Manager) EventsState() EventsInfo {
 		return EventsInfo{Active: len(subs) > 0, Subscriptions: subs, Spec: events.Spec}
 	}
 	subs := r.events.Subscriptions()
-	return EventsInfo{Active: len(subs) > 0, Subscriptions: subs, Spec: events.Spec}
+	return EventsInfo{Active: len(subs) > 0, Subscriptions: subs, Spec: events.Spec, Observed: r.events.Diagnostics()}
 }
 
 // Unsubscribe revokes one stored subscription (dashboard/CLI).

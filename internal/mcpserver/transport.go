@@ -248,8 +248,28 @@ func bearer(token string, next http.Handler) http.Handler {
 			http.Error(rw, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		// Authenticated: name the principal so subscription ownership compares
+		// against the caller that presented this bearer, never against params.
+		r = r.WithContext(WithPrincipal(r.Context(), PrincipalID(token)))
 		next.ServeHTTP(rw, r)
 	})
+}
+
+// Authenticated wraps any handler with this machine's bearer, so a caller can
+// mount MCP Events *inside* the gate the tool server already uses. One bearer,
+// one order: authentication first, protocol second.
+func Authenticated(token string, next http.Handler) http.Handler { return bearer(token, next) }
+
+// Streamable is the raw, unauthenticated Streamable HTTP MCP handler for one
+// server, so a caller can mount extra protocol methods inside its own bearer
+// and apply authentication before any dispatch. Stateless on purpose.
+func Streamable(w *workspace.Workspace, version string, srv func() *mcp.Server) http.Handler {
+	if srv == nil {
+		one := New(w, version, nil)
+		srv = func() *mcp.Server { return one }
+	}
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv() },
+		&mcp.StreamableHTTPOptions{Stateless: true})
 }
 
 // Handler is the guarded MCP endpoint alone, for a caller that mounts it in

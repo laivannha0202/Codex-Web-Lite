@@ -115,7 +115,31 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 | 10.5 | Một lượt Codex tự động đầu-cuối trên máy này | PASS | driver `.tmp/accept/driver.py`: verify → `task.ready` cho `D:\Code` → `task_context` → `task_deliver` → `codex-cli 0.172.0` in `CWL_WEB_TEST_OK`, một task, `DELIVERED` |
 | 10.6 | Tự động điều khiển trình duyệt chatgpt.com | BLOCKED | `AUTOMATIC_WEB_BACKEND_BLOCKED` — cần DOM/phiên đăng nhập, bị cấm có chủ đích |
 
-## 11. Cổng chất lượng (chạy sau thay đổi cuối)
+## 11. MCP Events — từ "có quảng cáo" đến "dùng được" (2026-12-01)
+
+Bốn lỗi thật, đọc trực tiếp từ đặc tả
+https://developers.openai.com/plugins/build/mcp-events, không phải sở thích.
+
+| # | Hạng mục | Kết quả | Bằng chứng |
+|---|---|---|---|
+| 11.1 | `events/*` và discovery nằm **sau** bearer | PASS | `mcp.go`: `mcpserver.Authenticated(tok, events.Wrap(tools, srv))`. Đo trên binary đã cài: `events/list` và `initialize` không token → **401**; có token → `200` và trả `task.ready` + `"events":{}`. `TestEventsRideBehindTheBearer` |
+| 11.2 | `task.ready` cấp quyền cho đúng task đó, không lộ `turn` | PASS | Payload mang capability `cwlcap_…` (32 byte ngẫu nhiên, lưu SHA-256), ràng buộc owner + subscription + callback + task + workspace + policy, TTL 10 phút. `TestTaskReadyCarriesTheTasksOwnGrant`, `TestCapabilityIsBoundOneShotAndRevocable` |
+| 11.3 | Tool nhận `authorization` và chỉ mở đúng task/workspace đã cấp | PASS | `mcpserver.CapabilityResolver`; turn phải báo cùng root; dùng một lần rồi thu hồi. `TestEventCapabilityDrivesOneTask`, `TestCapabilityForAForeignWorkspaceIsRefused` |
+| 11.4 | `events/unsubscribe` đúng dạng đặc tả, idempotent | PASS | Nhận `id` **hoặc** `{name,arguments,delivery.url}`; trả `{}` hai lần; xoá cả delivery đang chờ và capability. `TestUnsubscribeIsIdempotentAndSpecShaped` |
+| 11.5 | Một subscription thuộc về một principal | PASS | `subID(principal, url, name, args)`; `owns()` so với principal từ bearer; người khác không huỷ được. |
+| 11.6 | "Manual approval" đã trả lời thì không hỏi lại từng file | PASS | `NewConnServer` nhận `Trust{Remembered, Remember}` của broker; lệnh không có containment vẫn hỏi. |
+| 11.7 | Chẩn đoán: biết ChatGPT đã gọi gì | PASS | Vòng 64 dòng (`Diagnostics`) chỉ ghi method/mã/subscription, không ghi tham số; in qua `cwl connector` và `status.events.observed`. |
+| 11.8 | `cwl connector` đọc catalog sống bằng bearer của máy | PASS | Chạy thật: 18 tool, `events task.ready advertised`, tunnel id đã lưu. |
+| 11.9 | Chạy cùng phiên Windows (`cwl autostart`) | PASS | Ghi đúng một giá trị `HKCU\...\Run\cwl` = `"<install>\cwl.exe" provider`; thay tại chỗ, xoá sạch. `cwl autostart` hiện `off`. |
+| 11.10 | Một hội thoại Work chat ChatGPT thật đăng ký và trả lời tự động | BLOCKED | Cần chính tài khoản ChatGPT của người vận hành; phiên này không có. Không mô phỏng để gọi là PASS. |
+
+Điều kiện để 11.10 chuyển PASS, không cần thêm mã: cài lại bản mới
+(`cwl install`), mở một Work chat có connector `cwl`, dán hướng dẫn `cwl events
+show`, rồi chạy một lượt Codex. `cwl events list` phải hiện subscription và
+`cwl connector` phải hiện `events/subscribe` đã được gọi — đó là bằng chứng
+giao thức, không phải suy đoán.
+
+## 12. Cổng chất lượng (chạy sau thay đổi cuối)
 
 | Cổng | Kết quả |
 |---|---|
@@ -123,19 +147,21 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 | `go mod tidy -diff`, `go mod verify` | sạch / `all modules verified` |
 | `go vet ./...` | sạch |
 | `go test -count=1 ./...` | PASS toàn bộ |
-| `CGO_ENABLED=1 go test -race ./internal/{app,harness,proc,dashboard,mcpserver,integration,localapi}` | PASS |
-| `FuzzPatchPaths` 15 s (2.54 M execs), `FuzzReadFileWindow` | PASS, không có crasher |
-| `CGO_ENABLED=0` cross-build `linux/amd64`, `darwin/arm64` | PASS |
-| `cwl mcp-probe --invoke workspace_status` | PASS, 19 tool (14 read-only) |
-| `cwl install --check` | PASS 7/7 |
-| Provider smoke (CWL_HOME/CODEX_HOME riêng) | PASS, `codex exit=0` |
+| `CGO_ENABLED=1 go test -race ./internal/{events,mcpserver}` | PASS |
+| `FuzzReadFileWindow` 5 s | PASS, không có crasher |
+| `CGO_ENABLED=0 go build ./...`, `go build -trimpath ./cmd/cwl` | PASS |
+| `cwl mcp-probe --invoke workspace_status` | PASS |
+| `cwl connector` (bearer của máy, binary đã cài) | PASS — 18 tool, `task.ready advertised`, tunnel id |
+| `cwl autostart` | PASS — báo `off`, không ghi gì khi chưa yêu cầu |
+| Bearer trên endpoint thật (`events/list`, `initialize`) | PASS — không token **401**, có token **200** |
+| `cwl install --check` | PASS 7/7, sha256 `3956ee6b5a67` |
 
 ## Tổng kết
 
 | Kết quả | Số hạng mục |
 |---|---|
-| PASS | 44 |
-| BLOCKED | 4 (6.6 đọc-cô-lập, 9.3 poll tunnel thật, 10.6 điều khiển trình duyệt; 10.4/10.5 PASS) |
+| PASS | 53 (44 + 9 hạng mục MCP Events ở §11) |
+| BLOCKED | 5 (6.6 đọc-cô-lập, 9.3 poll tunnel thật, 10.6 điều khiển trình duyệt, 11.10 subscription trong Work chat thật; 10.4/10.5 PASS) |
 | NOT TESTED | 1 (4.2 Claim qua trình duyệt thật) |
 | NOT SUPPORTED | 1 (8.4 streaming WebSocket, theo thiết kế) |
 | FAIL | 0 |
