@@ -22,11 +22,11 @@ const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 // AutostartCommand is what logon starts: the installed binary, keeping the
 // provider and its tunnel alive. It never opens a browser and never prompts.
 func AutostartCommand() (string, error) {
-	exe := runtimeExe()
+	exe := launchExe()
 	if exe == "" {
 		return "", errors.New("cwl: no installed binary to start at logon")
 	}
-	return `"` + exe + `" up`, nil
+	return `"` + exe + `" provider`, nil
 }
 
 // AutostartStatus reports the command registered at logon, or "".
