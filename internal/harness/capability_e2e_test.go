@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
