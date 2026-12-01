@@ -60,6 +60,11 @@ type Provider struct {
 	// to migrate an existing install into Policy, and are never written again.
 	HarnessWrite bool `json:"harness_write,omitempty"`
 	HarnessExec  bool `json:"harness_exec,omitempty"`
+	// Events is the operator's opt-in for the ChatGPT Work/MCP Events path: a
+	// Work chat subscribes once and each waiting turn is announced with
+	// task.ready. Off by default, so the primary path stays the Codex provider
+	// and the labelled Web handoff; nothing subscribes unless asked here.
+	Events bool `json:"events,omitempty"`
 }
 
 // AllowWrite and AllowExec derive the broker's permission from the one policy,

@@ -352,7 +352,14 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	}
 	m.prov = prov
 	m.mu.Unlock()
-	m.startEvents(runCtx, r, prov)
+	if m.SettingsQuiet().Provider.Events {
+		m.startEvents(runCtx, r, prov)
+	} else {
+		// Default path: no subscription store, no event outbox. The provider
+		// still renders the turn and the labelled Web handoff or `cwl web`
+		// delivers the answer; nothing announces turns to a Work chat.
+		m.logf("events: off by default; enable on the provider page for the ChatGPT Work subscription path")
+	}
 	if r.harness != nil {
 		if err := m.serveTurnTools(runCtx, r); err != nil {
 			// The endpoint is what makes the task tools reachable; without it the

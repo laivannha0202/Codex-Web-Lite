@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
@@ -90,7 +91,25 @@ func (m *Manager) Unsubscribe(id string) error {
 	if r == nil || r.events == nil {
 		return errNoEvents
 	}
-	return r.events.Unsubscribe(id)
+	if err := r.events.Unsubscribe(id); err != nil {
+		return err
+	}
+	m.syncEventsOptIn(len(r.events.Subscriptions()) > 0)
+	return nil
+}
+
+// syncEventsOptIn keeps the saved opt-in equal to what the store holds, so a
+// revoke made from a CLI or a dashboard in another process cannot leave the
+// setting saying events are on when no subscription exists.
+func (m *Manager) syncEventsOptIn(active bool) {
+	st := m.SettingsQuiet()
+	if st.Provider.Events == active {
+		return
+	}
+	st.Provider.Events = active
+	if err := config.SaveSettings(m.paths, st); err != nil {
+		m.logf("settings: %v", err)
+	}
 }
 
 var errNoEvents = errStr("the provider is not running, so there is no subscription store")

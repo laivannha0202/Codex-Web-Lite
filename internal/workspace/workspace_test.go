@@ -304,3 +304,15 @@ func TestRunAsksWhenNothingContainsIt(t *testing.T) {
 		t.Fatalf("asked = %d, want 2", asked)
 	}
 }
+
+// TestUnattendedExecNeedsReadIsolation is the fail-closed half of requirement
+// 7: a session with no human never runs a command on a host whose sandbox only
+// bounds writes, because nobody answers for what it could read.
+func TestUnattendedExecNeedsReadIsolation(t *testing.T) {
+	w := newWS(t, Policy{Exec: true, ExecRequiresIsolation: true,
+		Sandbox: &proc.Sandbox{Codex: filepath.Join(t.TempDir(), "absent.exe"), Workdir: t.TempDir()}})
+	_, err := w.Run(context.Background(), "echo SHOULD_NOT_RUN", 5*time.Second)
+	if !errors.Is(err, ErrDenied) || !strings.Contains(err.Error(), "read isolation") {
+		t.Fatalf("err = %v, want a read-isolation refusal", err)
+	}
+}

@@ -28,8 +28,17 @@ func (b *Broker) sandboxAt(root string) *proc.Sandbox {
 	if v := os.Getenv("GOCACHE"); v != "" && !underRoot(v, root) {
 		cache = append(cache, v)
 	}
+	// What a contained command must not read: the operator's Codex home and
+	// this install's own state.
+	deny := []string{}
+	if home := integration.Home(); home != "" {
+		deny = append(deny, home)
+	}
+	if state := integration.StateDir(); state != "" {
+		deny = append(deny, state)
+	}
 	return &proc.Sandbox{
-		Codex: bin, Workdir: root, Roots: cache,
+		Codex: bin, Workdir: root, Roots: cache, Deny: deny,
 		Shell: workspace.ShellCommand,
 	}
 }

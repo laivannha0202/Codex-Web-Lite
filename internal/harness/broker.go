@@ -331,6 +331,10 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 		// root", so the workspace layer must not also wait for a human. A nil
 		// approver is the documented unattended behaviour.
 		pol.Approve = nil
+		// Unattended, so a command needs measured read isolation, not only a
+		// workspace-write boundary: nobody answers for a read of the operator's
+		// credentials if the sandbox allows one.
+		pol.ExecRequiresIsolation = true
 	} else {
 		// "Manual approval" asks once per kind of side effect and then remembers
 		// that answer for this session, so a 40-file refactor is one answer, not

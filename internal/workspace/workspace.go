@@ -60,6 +60,11 @@ type Policy struct {
 	// operator's own rights. Nil, or a host where Detect fails, means every
 	// command needs a human: nothing bounds what an uncontained command does.
 	Sandbox *proc.Sandbox
+	// ExecRequiresIsolation fails a command closed unless that sandbox also
+	// refuses reads outside the workspace. An unattended session has no human to
+	// catch what a merely write-confined process can read (this install's token,
+	// the operator's Codex credentials), so it never runs one.
+	ExecRequiresIsolation bool
 	// Home is the operator's home directory. It is unreadable to a contained
 	// command, so a command that still needs `$HOME`, and every command on a
 	// host without containment, runs with it redirected to a scratch directory
@@ -667,7 +672,12 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 	if exe == "" {
 		return CommandResult{}, errors.New("no shell available")
 	}
-	contained := w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect()
+	contained := w.Contained()
+	if w.Policy.ExecRequiresIsolation && !w.ReadIsolated() {
+		// An unattended session has nobody to answer for what an unconfined
+		// command could read, so it refuses rather than asking.
+		return CommandResult{}, fmt.Errorf("%w: command execution needs a sandbox that also refuses reads outside this workspace (MXC read isolation); this host has none", ErrDenied)
+	}
 	if !contained {
 		if err := w.approve(ctx, "run command", command); err != nil {
 			return CommandResult{}, err

@@ -11,9 +11,9 @@ import (
 
 // Sandbox is where a command runs when containment is available: the
 // operator's own Codex binary started as `codex sandbox`, which builds a
-// Windows restricted token around every process it spawns. Codex owns that
-// machinery (the legacy Windows sandbox provisions its own accounts and network
-// rules), so cwl reuses it instead of growing a second, weaker containment.
+// Windows restricted token (or an MXC container) around every process it
+// spawns. Codex owns that machinery, so cwl reuses it instead of growing a
+// second, weaker containment.
 //
 // The job object stays cwl's: it still bounds the tree's lifetime and kills
 // every descendant on timeout, cancel, or when the server dies.
@@ -24,15 +24,20 @@ type Sandbox struct {
 	Workdir string
 	// Roots are extra writable directories, so a build can write its cache.
 	Roots []string
+	// Deny are directories a contained command must not read: this install's
+	// state and the operator's Codex home. The read probe measures the result
+	// instead of trusting the request.
+	Deny []string
 	// Shell is the shell the command itself runs in.
 	Shell func(command string) (string, []string)
 }
 
 // facts are what a probe measured: the sandbox runs the command and confines its
-// writes, and whether it also hides the rest of the disk.
+// writes, whether it also hides the rest of the disk, and which backend did it.
 type facts struct {
 	contained    bool
 	readIsolated bool
+	backend      string
 }
 
 // detectCache bounds the one probe that decides what this host can contain.
@@ -49,9 +54,10 @@ func (s *Sandbox) Detect() bool { return s.facts().contained }
 // writes and network but still reads operator files, so deriving this from
 // Detect would describe a boundary this host does not have.
 //
-// Codex 0.172's `elevated` backend is the one that does hide the disk, but
-// `codex sandbox` cannot reach it: it refuses with "requires effective `:root`
-// read access" for every permissions profile shape accepted by config.toml.
+// Two backends can provide read isolation on Codex 0.172: `mxc` with a
+// permission profile that denies this install's state, and `elevated`, which
+// `codex sandbox` cannot reach here because it refuses with "requires effective
+// `:root` read access".
 func (s *Sandbox) ReadIsolated() bool { return s.facts().readIsolated }
 
 func (s *Sandbox) facts() facts {
@@ -69,12 +75,13 @@ func (s *Sandbox) facts() facts {
 
 // probe measures both halves of the contract. Exit status decides: the write
 // probe must succeed inside the workspace, the read probe must be refused
-// outside it.
+// outside it. A host whose MXC backend cannot run keeps the legacy sandbox and
+// honestly reports reads as unconfined.
 func (s *Sandbox) probe() facts {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	run := func(command string) bool {
-		exe, args, extra := s.Command(command)
+	run := func(backend, command string) bool {
+		exe, args, extra := s.commandFor(backend, command)
 		p, err := Start(ctx, exe, s.Workdir, args, append(ChildEnv(), extra...))
 		if err != nil {
 			return false
@@ -86,30 +93,38 @@ func (s *Sandbox) probe() facts {
 	}
 	// Raw command strings: the shell is cmd already, so a nested `cmd /c` would
 	// need two levels of quoting and the outer one does not survive it.
-	if !run(`echo cwl-sandbox-probe> probe.txt`) {
-		return facts{}
+	for _, backend := range []string{"mxc", "legacy"} {
+		if !run(backend, `echo cwl-sandbox-probe> probe.txt`) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.Workdir, "probe.txt"))
+		return facts{contained: true, backend: backend,
+			readIsolated: runRead(s, func(c string) bool { return run(backend, c) })}
 	}
-	_ = os.Remove(filepath.Join(s.Workdir, "probe.txt"))
-	return facts{contained: true, readIsolated: runRead(s, run)}
+	return facts{}
 }
 
-// runRead asks the sandbox to read a sentinel this process wrote outside the
-// workspace. The check is hermetic — no operator file is named — and exit 0
-// means the read was refused.
+// runRead asks the sandbox to read a sentinel this process wrote in a denied
+// directory. The check names no operator file, and exit 0 means the read was
+// refused. With nothing denied there is nothing to prove, so it is false.
 func runRead(s *Sandbox, run func(string) bool) bool {
-	dir, err := os.MkdirTemp("", "cwl-readprobe-")
-	if err != nil {
+	var dir string
+	for _, d := range s.Deny {
+		if outside(s.Workdir, d) {
+			if err := os.MkdirAll(d, 0o700); err == nil {
+				dir = d
+				break
+			}
+		}
+	}
+	if dir == "" {
 		return false
 	}
-	defer os.RemoveAll(dir)
-	if !outside(s.Workdir, dir) {
-		return false // a sentinel inside the workspace proves nothing
-	}
-	sentinel := filepath.Join(dir, "sentinel.txt")
+	sentinel := filepath.Join(dir, "cwl-readprobe.txt")
 	if err := os.WriteFile(sentinel, []byte("cwl"), 0o600); err != nil {
 		return false
 	}
-	// Exit 0 only when the read was refused: that is the containment proof.
+	defer os.Remove(sentinel)
 	return run(`type "` + sentinel + `" >nul 2>&1 & if errorlevel 1 (exit /b 0) else (exit /b 1)`)
 }
 
@@ -121,33 +136,64 @@ func outside(root, dir string) bool {
 
 // Command returns the argv that runs command under the operator's Codex
 // sandbox: write access to the workspace and the build caches, no network, and
-// unreadable credentials of this install. The third result is the environment
-// those caches need, so a build writes inside the workspace instead of the
-// operator's home.
+// the denied directories unreadable. The third result is the environment those
+// caches need, so a build writes inside the workspace instead of the operator's
+// home.
 func (s *Sandbox) Command(command string) (string, []string, []string) {
-	// `unelevated` is the backend `codex sandbox` actually runs here: measured on
-	// codex-cli 0.172, it confines writes and network. The `elevated` backend is
-	// the one that also hides the rest of the disk, but the CLI refuses it
-	// ("requires effective `:root` read access") for every permissions profile
-	// shape config.toml accepts, so read isolation is measured separately and
-	// stays false on this host.
-	args := []string{
-		"sandbox",
-		"-c", `sandbox_mode="workspace-write"`,
-		"-c", `windows.sandbox="unelevated"`,
-	}
-	if len(s.Roots) > 0 {
-		roots := make([]string, len(s.Roots))
-		for i, r := range s.Roots {
-			roots[i] = tomlQuote(r)
+	return s.commandFor(s.facts().backend, command)
+}
+
+// commandFor builds one backend's argv. `mxc` is the one that can also withhold
+// reads; `legacy` (unelevated) confines writes and network only.
+func (s *Sandbox) commandFor(backend, command string) (string, []string, []string) {
+	args := []string{"sandbox"}
+	if backend == "mxc" {
+		// One permission profile, spelled inline so no file outside this process
+		// decides what a contained command may read. `:root` keeps the toolchain
+		// and the shell usable; the deny entries are what the read probe proves.
+		entries := `":root"="read"`
+		writes := append([]string{s.Workdir}, s.Roots...)
+		for _, r := range writes {
+			entries += `,"` + filepath.ToSlash(r) + `"="write"`
 		}
-		args = append(args, "-c", "sandbox_workspace_write.writable_roots=["+strings.Join(roots, ",")+"]")
+		for _, d := range s.Deny {
+			if outside(s.Workdir, d) && !contains(writes, d) {
+				entries += `,"` + filepath.ToSlash(d) + `"="deny"`
+			}
+		}
+		args = append(args,
+			"-c", `windows.sandbox="mxc"`,
+			"-c", `windows.allow_mxc=true`,
+			"-c", `default_permissions="cwl"`,
+			"-c", "permissions.cwl.filesystem={"+entries+"}",
+		)
+	} else {
+		// The legacy backend confines writes and network; reads stay open, so no
+		// profile claims otherwise.
+		args = append(args,
+			"-c", `sandbox_mode="workspace-write"`,
+			"-c", `windows.sandbox="unelevated"`,
+		)
+		if len(s.Roots) > 0 {
+			roots := make([]string, len(s.Roots))
+			for i, r := range s.Roots {
+				roots[i] = tomlQuote(r)
+			}
+			args = append(args, "-c", "sandbox_workspace_write.writable_roots=["+strings.Join(roots, ",")+"]")
+		}
 	}
-	// permissions.filesystem.deny_read is deliberately not emitted: measured on
-	// this host it changed nothing (win.ini stayed readable with and without it),
-	// so sending it would describe a boundary the sandbox does not provide.
 	exe, rest := s.Shell(command)
 	return s.Codex, append(args, append([]string{exe}, rest...)...), s.Env()
+}
+
+// contains reports whether dir is one of the entries.
+func contains(entries []string, dir string) bool {
+	for _, e := range entries {
+		if e == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // Env is the build cache a contained command writes: the workspace's own
@@ -169,7 +215,7 @@ func (s *Sandbox) Env() []string {
 func tomlQuote(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		switch c := s[i]; c {
 		case '\\', '"':
 			b.WriteByte('\\')

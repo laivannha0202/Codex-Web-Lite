@@ -185,7 +185,12 @@ serving a request.
 - Commands: 110 s default / 115 s cap (under the tunnel's 120 s deadline), 64 KiB
   bounded output, process tree killed on timeout or cancel, child environment
   from an allowlist (no `CWL_*`, no provider keys, no proxies).
-- No OS sandbox: an approved command runs with the operator's rights.
+- OS sandbox: the operator's Codex `sandbox` subcommand. `mxc` is probed first
+  (inline `default_permissions="cwl"` profile: `:root` read, workspace and caches
+  write, `CODEX_HOME` and this install's state denied) and its read refusal is
+  measured, so `read_isolated` is `true` there; the legacy `unelevated`
+  restricted token is the fallback and reports reads as unconfined. A host with
+  neither never runs a command unattended.
 
 ## 7. Security acceptance
 
@@ -201,6 +206,7 @@ serving a request.
 | Provider refuses unknown model, missing/wrong bearer, claims nothing it cannot do | `internal/localapi/provider_test.go` |
 | Capability is the only tool gate; unadvertised tool, replayed mutation and unanswered write all refused | `internal/harness/broker_test.go` |
 | Install touches only the profile; remove refuses foreign files | `internal/integration/integrate_test.go` |
+| Command containment and read isolation, measured per host | `internal/proc/sandbox_test.go` (`TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`) |
 
 ## 8. Verification gates
 

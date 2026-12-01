@@ -20,6 +20,27 @@ except for the race gate.
 | CLI startup | `cwl version`, `cwl codex profile` — 5 runs, minimum | `time.perf_counter` around `subprocess.run` |
 
 ## Results (2026-11-29, audit cycle)
+## Comparison against upstream v6.2.1 (2026-12-01)
+
+Upstream `miuuyy/codex-chatgpt-web` v6.2.1 (`7e18e521`), cloned into
+`.bench/upstream` (removed after measuring), `bun install --frozen-lockfile`,
+same host. Only what both products actually answer is compared; the browser
+automation upstream ships has no cwl counterpart and is not scored.
+
+| Metric | cwl 0.6.1 (Go) | upstream v6.2.1 (Bun + Electron) | How |
+|---|---|---|---|
+| `--version` startup, 3 runs | 84 / 35 / 49 ms | 5151 / 454 / 456 ms | wall clock around the process |
+| Release binary, stripped | 12 068 864 B | no release binary from source; `node_modules` alone is 89 MB | `ls -l` |
+| Dependency install | none (stdlib + go-sdk) | `bun install`: 107 packages, 11.7 s | frozen lockfile |
+| Served without an account | yes, loopback Responses + MCP | **no**: `Configuration is missing … Run setup first`, and the browser session is the only backend | `serve` |
+| Tool surface | 19 MCP tools, measured by `mcp-probe` | Full harness over MCP, requires its own tunnel runtime key | not comparable |
+
+Not claimed: cwl does not start faster because it is better at the same job; it
+starts faster because it does no browser, no bundler and no Electron. The
+upstream product answers a question this one refuses to answer (automated Web
+execution), so the table measures the cost of that difference, not a winner.
+
+## Results (2026-11-29, audit cycle)
 
 | Metric | Value |
 |---|---|

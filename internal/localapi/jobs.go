@@ -239,6 +239,10 @@ type TurnView struct {
 	Workspace string // absolute directory Codex reported for this turn
 	Key       string // Codex's own turn id: a retried request reuses this task
 	Prompt    string
+	// Items is the same conversation the Prompt renders, kept as received so a
+	// later turn that names this response as its predecessor is rendered with it.
+	// Memory only, never persisted.
+	Items []map[string]any
 }
 
 // Board is the task registry. One per provider process.

@@ -25,7 +25,9 @@ func sandboxForTest(t *testing.T, root string) *proc.Sandbox {
 		t.Skip("no native Codex binary: no sandbox to test")
 	}
 	sb := &proc.Sandbox{Codex: bin, Workdir: root,
-		Roots: []string{filepath.Join(root, ".cwl-cache")}, Shell: workspace.ShellCommand}
+		Roots: []string{filepath.Join(root, ".cwl-cache")},
+		Deny:  []string{integration.Home(), integration.StateDir()},
+		Shell: workspace.ShellCommand}
 	if !sb.Detect() {
 		t.Skip("this host's Codex sandbox does not run here")
 	}
@@ -59,8 +61,9 @@ func runIn(t *testing.T, sb *proc.Sandbox, command string) (string, bool) {
 }
 
 // TestSandboxConfinesACommand is the containment contract: a command writes in
-// its workspace, cannot write outside it, cannot read this install's state, and
-// has no network. A job object still bounds its tree.
+// its workspace, cannot write outside it, cannot read this install's state or
+// the operator's Codex home, and has no network. A job object still bounds its
+// tree.
 func TestSandboxConfinesACommand(t *testing.T) {
 	root := t.TempDir()
 	sb := sandboxForTest(t, root)
@@ -78,14 +81,16 @@ func TestSandboxConfinesACommand(t *testing.T) {
 		t.Errorf("a contained command wrote outside its workspace: %s", outside)
 	}
 
-	state := integration.StateDir()
-	if state != "" {
-		secret := filepath.Join(state, "mcp-token")
-		if _, err := os.Stat(secret); err == nil {
-			out, _ := runIn(t, sb, `powershell -NoProfile -Command "try{(Get-Content '`+secret+`' -Raw).Length}catch{'CWL_READ_BLOCKED'}"`)
-			if !strings.Contains(out, "CWL_READ_BLOCKED") {
-				t.Errorf("a contained command read this install's state: %q", out)
-			}
+	if !sb.ReadIsolated() {
+		t.Errorf("the probe measured no read confinement, so this contract is unproven")
+	}
+	for _, secret := range []string{filepath.Join(integration.StateDir(), "mcp-token"), filepath.Join(integration.Home(), "config.toml")} {
+		if _, err := os.Stat(secret); err != nil {
+			continue
+		}
+		out, _ := runIn(t, sb, `powershell -NoProfile -Command "try{(Get-Content '`+secret+`' -Raw).Length}catch{'CWL_READ_BLOCKED'}"`)
+		if !strings.Contains(out, "CWL_READ_BLOCKED") {
+			t.Errorf("a contained command read %s: %q", secret, out)
 		}
 	}
 

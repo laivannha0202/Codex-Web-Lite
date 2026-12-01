@@ -66,8 +66,12 @@ type Provider struct {
 	// subscription, so the subscribed chat starts the turn with no paste. Nil
 	// publishes nothing and the labelled manual handoff stays available.
 	Publisher func(taskID, workspace string) int
-	board     *Board
-	once      sync.Once
+	// Store holds the conversation each response id answered, so a delta turn
+	// that names its predecessor still renders a complete paste. The zero value
+	// works: the map is created on first Record.
+	Store Store
+	board *Board
+	once  sync.Once
 }
 
 // Harness is the capability broker behind /harness/*. It is an interface so the
@@ -313,6 +317,9 @@ type request struct {
 	Instructions   string            `json:"instructions"`
 	Metadata       map[string]string `json:"metadata"`
 	ClientMetadata map[string]any    `json:"client_metadata"`
+	// PreviousResponseID is the Responses protocol's context continuation: this
+	// turn's input is a delta on the conversation that response id answered.
+	PreviousResponseID string `json:"previous_response_id"`
 }
 
 // responses hands one turn over and streams the Web answer back.
@@ -343,7 +350,10 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 	// the conversation, so the legacy text `tool_call` line is not advertised at
 	// all: a prompt that describes two protocols makes the Web model alternate
 	// between them and the Codex side sees calls it cannot dispatch.
-	view, err := turnViewWith(in, p.Harness != nil)
+	// A delta turn names the response it continues; the stored conversation is
+	// prepended so the paste still carries everything the Codex thread has, not
+	// only this turn's new messages.
+	view, err := turnViewWith(in, p.Harness != nil, p.Store.Previous)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -358,10 +368,14 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 
 	p.Dirs().Set(view.Session, view.Workspace)
 	id, created, err := p.Board().Register(Profile{Log: p.Log, Tools: in.Tools}, view)
+
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Remember what this response answered, so a later turn that names it as
+	// `previous_response_id` is rendered with this conversation in front.
+	p.Store.Record(id, view.Items, view.Session)
 	if created {
 		// The event recipient needs this task's own handle, so it can read the task
 		// and deliver its answer without a paste. The task id names the task; the
@@ -755,16 +769,21 @@ func (s *sink) drive(ctx context.Context, b *Board, id string) error {
 
 // turnViewWith builds what a conversation receives. harness selects which tool
 // protocol the prompt describes: the real MCP surface, or the labelled text
-// fallback for a session that has none.
-func turnViewWith(in request, harness bool) (TurnView, error) {
-	full, err := renderPrompt(in, harness)
+// fallback for a session that has none. prev resolves `previous_response_id` to
+// the conversation that response answered; nil keeps this turn self-contained.
+func turnViewWith(in request, harness bool, prev func(string) ([]map[string]any, bool)) (TurnView, error) {
+	var before []map[string]any
+	if prev != nil && in.PreviousResponseID != "" {
+		before, _ = prev(in.PreviousResponseID)
+	}
+	full, items, err := renderPrompt(in, harness, before)
 	if err != nil {
 		return TurnView{}, err
 	}
 	owner := ownerOf(in.Metadata)
 	return TurnView{
 		Owner: owner, Session: sessionOf(in), Workspace: workspaceOf(owner, in),
-		Key: turnKey(in), Prompt: full,
+		Key: turnKey(in), Prompt: full, Items: items,
 	}, nil
 }
 
@@ -907,7 +926,7 @@ func ownerOf(m map[string]string) string {
 // harness says whether this session has a native MCP surface. Exactly one tool
 // protocol is described: the connector's tools, or — when there is none — the
 // text `tool_call` line as a labelled fallback.
-func renderPrompt(in request, harness bool) (string, error) {
+func renderPrompt(in request, harness bool, before []map[string]any) (string, []map[string]any, error) {
 	var b strings.Builder
 	b.WriteString("You are my coding partner, continuing a Codex task in my own workspace.\n")
 	if harness {
@@ -926,14 +945,16 @@ func renderPrompt(in request, harness bool) (string, error) {
 		b.WriteString(strings.TrimSpace(in.Instructions))
 		b.WriteString("\n\n")
 	}
-	var items []map[string]any
+	items := before
 	if len(in.Input) > 0 {
 		var s string
+		var delta []map[string]any
 		if json.Unmarshal(in.Input, &s) == nil {
-			items = append(items, map[string]any{"role": "user", "content": s})
-		} else if err := json.Unmarshal(in.Input, &items); err != nil {
-			return "", errors.New("input must be a string or an array of items")
+			delta = append(delta, map[string]any{"role": "user", "content": s})
+		} else if err := json.Unmarshal(in.Input, &delta); err != nil {
+			return "", nil, errors.New("input must be a string or an array of items")
 		}
+		items = append(items, delta...)
 	}
 	b.WriteString("## Task\n")
 	for _, it := range items {
@@ -954,9 +975,9 @@ func renderPrompt(in request, harness bool) (string, error) {
 		}
 	}
 	if strings.TrimSpace(b.String()) == "" {
-		return "", errors.New("this turn carries no prompt text to hand over")
+		return "", nil, errors.New("this turn carries no prompt text to hand over")
 	}
-	return b.String(), nil
+	return b.String(), items, nil
 }
 
 func roleOr(role string) string {

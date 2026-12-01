@@ -11,6 +11,7 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/dashboard"
+	"github.com/laivannha0202/codex-web-lite/internal/host"
 )
 
 // runUI is the everyday entry: no flags, no PowerShell. It serves the dashboard
@@ -19,7 +20,7 @@ import (
 func runUI(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	addr := fs.String("addr", "", "loopback address for the dashboard (default: saved setting, 127.0.0.1:8788)")
-	open := fs.Bool("open", true, "open the dashboard in the default browser")
+	open := fs.Bool("open", true, "show the dashboard: a native window when WebView2 exists, otherwise the default browser")
 	console := fs.Bool("console", true, "also offer approvals on this terminal when one is attached")
 	firstRun := fs.Bool("first-run", false, "open the first-run wizard even if a connection is saved")
 	page := fs.String("page", "", "start on one page: overview, settings, logs")
@@ -62,9 +63,15 @@ func runUI(ctx context.Context, env Env, args []string) int {
 		Addr: listen, Version: Version, FirstRun: *firstRun, Page: *page,
 		OpenURL: func(u string) {
 			fmt.Fprintf(env.Stderr, "dashboard: %s\n", u)
-			if *open {
-				openBrowser(u, env)
+			if !*open {
+				return
 			}
+			// The window is the everyday surface; the browser is the fallback
+			// and the honest report when this machine has no WebView2 runtime.
+			if host.Window() && host.Open(ctx, u, "cwl "+Version) {
+				return
+			}
+			openBrowser(u, env)
 		},
 	})
 	if err != nil {

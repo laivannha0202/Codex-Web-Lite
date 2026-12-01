@@ -39,11 +39,17 @@ func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideE
 	// authorized this root and these flags. The workspace layer applies the same
 	// policy, so nothing here widens what a tool may touch.
 	if b.trust.Trusted && (!commandTool(e.tool) || b.trust.Contained) {
+		if err := isolationGate(b, e); err != nil {
+			return denyResult(err)
+		}
 		return nil, true
 	}
 	// "Manual approval" policy: the first call of a tool kind asks, and the
 	// operator's yes then covers the rest of that kind in this run.
 	if t := b.trust; t.Remembered != nil && t.Remembered(e.tool) {
+		if err := isolationGate(b, e); err != nil {
+			return denyResult(err)
+		}
 		return nil, true
 	}
 	if !elicitable(req) {
@@ -130,6 +136,20 @@ func elicitable(req *mcp.CallToolRequest) bool {
 	}
 	p := req.Session.InitializeParams()
 	return p != nil && p.Capabilities != nil && p.Capabilities.Elicitation != nil
+}
+
+// isolationGate refuses a command about to run with no human in the loop on a
+// host whose sandbox still allows reads outside the workspace. A write-only
+// confinement bounds where a process writes, not what it reads: this install's
+// token and the operator's Codex credentials stay reachable, and nobody is
+// there to see it. Unattended execution needs measured read isolation (MXC) and
+// fails closed without it. An interactive approval is the other path, so this
+// gate covers the two standing-consent branches.
+func isolationGate(b *bindings, e sideEffect) error {
+	if !commandTool(e.tool) || b.w == nil || b.w.ReadIsolated() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s needs a sandbox that also refuses reads outside this workspace (MXC read isolation); this host has none, so it is refused here rather than run unattended", workspace.ErrDenied, e.action)
 }
 
 // awaitLocal submits the request to the operator console and blocks, bounded,

@@ -71,8 +71,8 @@ sửa lại (đã kiểm bằng `install --check` 7/7).
 | 6.3 | Mạng bị chặn | PASS | `Invoke-WebRequest` → `WebException` |
 | 6.4 | Tiến trình con bị chặn theo cây | PASS | job object + probe con |
 | 6.5 | `go build`/`go test` chạy trong sandbox | PASS | `TestSandboxBuildsAndTests` (12.0 s), cache trong workspace |
-| 6.6 | Cô lập đọc (deny_read) | BLOCKED | đo được: lệnh trong sandbox vẫn đọc `auth.json` và state của cwl. `elevated` cần admin và không gọi được từ `codex sandbox` 0.172 (mọi dạng `[permissions.*]` đều báo `elevated Windows sandbox requires effective ':root' read access`) |
-| 6.7 | cwl không còn tuyên bố "read-only elsewhere" | PASS | `proc.Sandbox.ReadIsolated()` đo riêng; `deny_read` không còn được phát ra; `workspace_status` báo `confinement` chỉ cho phần ghi |
+| 6.6 | Cô lập đọc (deny_read) | PASS | backend `mxc` + profile `{":root"="read",<workspace>="write",<deny>="deny"}`: lệnh trong sandbox bị từ chối đọc `~/.codex/config.toml`, `%APPDATA%\cwl\*` và sentinel trong thư mục deny; `go build`/`go test` vẫn chạy. `proc.Sandbox.ReadIsolated()` đo được ⇒ `true` trên máy này; khi `mxc` không chạy được thì báo `false`, không tuyên bố sai |
+| 6.7 | cwl không còn tuyên bố "read-only elsewhere" khi chưa đo | PASS | `proc.Sandbox.ReadIsolated()` đo riêng từng backend; `deny_read` chỉ được phát ra trong profile `mxc`; `workspace_status`/`connector_status` báo `confinement` theo kết quả đo |
 
 Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh unattended
 (`Trusted && (!command || Contained)`), tức fail-closed.

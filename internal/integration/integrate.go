@@ -66,7 +66,11 @@ func Discover(home string) Info {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, info.Bin, "--version").Output()
+	// WaitDelay: a shim that leaves a pipe open (cwl's own codex.cmd forwards to
+	// a supervisor) must not hold this probe past its deadline.
+	cmd := exec.CommandContext(ctx, info.Bin, "--version")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		info.Err = "codex --version failed: " + oneLine(err)
 		return info

@@ -30,6 +30,13 @@ The execution policy collapsed to one setting (`read-only`, `manual`,
 the dashboard cannot show one thing while another enforces a different one.
 The dashboard is three pages: overview, settings, logs.
 
+**Update 2026-12-01 (STABILIZE-2):** read isolation is enforced, not blocked.
+`proc.Sandbox` probes the `mxc` backend first (`windows.sandbox="mxc"`,
+`windows.allow_mxc=true`, one inline `default_permissions="cwl"` profile with
+`:root` read, workspace/cache write and `Deny` entries) and measures a refused
+read of a sentinel written there. Rows that describe reads as unconfined belong
+to the legacy `unelevated` backend, which remains the fallback.
+
 ## Resume instructions
 
 Read `AGENTS.md`, `PROJECT_SPEC.md` (v7.0), `docs/COMPATIBILITY.md` §B/§B3, then
@@ -616,7 +623,7 @@ must be re-listed; the token is written into each turn's prompt for that reason.
 | Lifecycle | `sink.drive`: `done` with no undelivered text falls back to `task.Answer`; `delivered` re-emits the recorded answer instead of nothing. |
 | Claim | `dashboard.providerTaskClaim` decodes the JSON `{id}` body the dashboard actually POSTs (query fallback), instead of reading a query parameter it never got. |
 | Tunnel | `Settings.Tunnel` feeds `StatusReport.Tunnel`/`TunnelWhy` (`tunnel`, `tunnel_detail`); `Manager.Status` probes a provider owned by another process (`/healthz`, `/status`, 2 s) instead of reporting zeros. |
-| Containment | `proc.Sandbox` measures two halves: `Detect()` (write confinement) and `ReadIsolated()` (a hermetic read probe). `ReadIsolated` is false here, so `deny_read` is no longer emitted and `mcpserver`/`workspace` report reads as unconfined. |
+| Containment | `proc.Sandbox` measures two halves, `Detect()` and `ReadIsolated()`, from one backend probe (`mxc` first, `legacy` fallback). With `Deny` roots (`CODEX_HOME`, this install's state) the `mxc` profile refuses those reads, so `ReadIsolated` is true on this host and `workspace_status.confinement` says so. |
 | Prompt | `renderPrompt(in, harness)` describes one protocol: the MCP connector in harness mode, a labelled "no tool connector" fallback otherwise. |
 
 ### Gates (after the last edit)
@@ -636,14 +643,13 @@ must be re-listed; the token is written into each turn's prompt for that reason.
 
 ### Residual
 
-- Read isolation: **BLOCKED**. `unelevated` accepts `deny_read` and does not
-  enforce it (measured: a contained command read `%USERPROFILE%\.codex\auth.json`
-  and this install's state). `elevated` cannot be reached from `codex sandbox`
-  0.172 on this host: every `[permissions.*]` shape that `config.toml` accepts
-  yields `windows sandbox failed: elevated Windows sandbox requires effective
-  ':root' read access`, `--sandbox-state-json` rejects `--cd`, and `-P <builtin>`
-  is always "undefined profile". cwl therefore reports reads as unconfined rather
-  than claiming containment it cannot measure.
+- Read isolation: **PASS on `mxc`** (2026-12-01). `mxc` with a profile that
+  denies `~/.codex` and `%APPDATA%\cwl` refuses those reads (measured by
+  `TestSandboxConfinesACommand`), and the probe reports `read_isolated: true`.
+  The legacy `unelevated` fallback accepts `deny_read` and does not enforce it,
+  and `elevated` cannot be reached from `codex sandbox` 0.172 here
+  (`requires effective ':root' read access`), so a host without `mxc` still
+  reports reads as unconfined rather than claiming containment it cannot measure.
 - Dashboard Claim is covered by the handler test; the browser path (cookie +
   CSRF) was not exercised live in this slice.
 - Approval asked once per kind, but the answer was never remembered:
@@ -693,7 +699,7 @@ middle. That is now the documented route, proven end to end on this host.
   refused. `cwl events show` prints the exact instruction.
 - Delivery is an event, not API streaming: latency is the webhook hop plus the
   chat's own turn, typically seconds.
-- Windows read isolation is unchanged: **BLOCKED** (see STABILIZE-1).
+- Windows read isolation: **PASS** on the `mxc` backend (see STABILIZE-2); the legacy `unelevated` fallback still reports it unconfined.
 
 ## EVENTS-2 — the defects between "advertised" and "usable" (2026-12-01)
 
@@ -736,7 +742,7 @@ gate the harness already had. Each item below is a defect read off the spec
 - The plugin catalog is cached by ChatGPT; a changed tool list needs the operator
   to rescan the plugin (the connector command prints that reminder).
 
-## CWL 0.6.1 � FIX REAL MCP EVENTS INTEGRATION END TO END
+## CWL 0.6.1 -- FIX REAL MCP EVENTS INTEGRATION END TO END
 
 Implemented against the official MCP Events spec (https://developers.openai.com/plugins/build/mcp-events, protocol 2026-07-28, mcp-events/2026-07-28):
 

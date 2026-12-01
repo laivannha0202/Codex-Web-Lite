@@ -623,7 +623,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			"event_names":     []string{"task.ready"},
 			"turn_required":   "connector_status needs none; workspace and task tools require a live turn or a task-bound event capability",
 			"approval_source": approvalSource(approvals, trust),
-			"containment":     "workspace-confined; protected filesystem reads may remain unconfined on this host; never claims unrestricted safe autonomy",
+			"containment":     "workspace-confined; whether command reads are also confined is measured per host and reported by workspace_status.confinement",
 			"inference":       "none", "credentials": "none",
 		})
 	})
