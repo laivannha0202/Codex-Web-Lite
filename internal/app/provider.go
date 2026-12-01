@@ -36,6 +36,9 @@ type providerRun struct {
 	tunnelState func() (state, detail string)
 	// events is the MCP Events subscription store and outbox this run owns.
 	events *events.Server
+	// eventsOff records that the operator has the MCP Events path off, so a
+	// subscription stored by an earlier build is reported dormant, not active.
+	eventsOff bool
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -359,6 +362,9 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		// still renders the turn and the labelled Web handoff or `cwl web`
 		// delivers the answer; nothing announces turns to a Work chat.
 		m.logf("events: off by default; enable on the provider page for the ChatGPT Work subscription path")
+		// The report must match what actually runs: with the store off, a stored
+		// subscription from an earlier build is dormant, not "automatic".
+		r.eventsOff = true
 	}
 	if r.harness != nil {
 		if err := m.serveTurnTools(runCtx, r); err != nil {

@@ -114,6 +114,11 @@ unproven and is reported as `starting`, never as `ready`.
 | One install, one command | `cwl install` → `where cwl`, `where codex`, `where codex-native` resolve in a fresh PowerShell 5.1 and a fresh `cmd.exe`; `cwl version`/`cwl help` exit `0`, an unknown subcommand exits `2`, `codex-native --version` prints `codex-cli 0.172.0`, `cwl install --check` reports 7/7 checks PASS after the installed exe was repaired | PASS (this host) |
 | Retried Codex turn | `TestRetriedTurnReturnsTheRecordedAnswer` + `TestRegisterIsIdempotentPerTurn`: one turn id yields one task, and a delivered turn answers its retry with the recorded text instead of an empty completion | PASS |
 | Start at login, tray icon | no scheduled task created by cwl, no tray process | NOT SUPPORTED |
+| Delta turn continuity | `TestDeltaTurnCarriesPriorConversation`: the turn naming `previous_response_id` renders the conversation that response answered; an unknown id renders its own input (`TestStoreDropsAConversationItNeverAnswered`) | PASS |
+| Unattended exec needs read isolation | `TestUnattendedExecNeedsReadIsolation`: `ExecRequiresIsolation` + `isolationGate` refuse on a host whose sandbox bounds writes only | PASS |
+| MCP Events off by default | `provider.events` unset ⇒ no store, no outbox, `events: off by default` logged, dormant subscription reported `off:true` | PASS |
+| Dashboard window | `cwl ui` printed the loopback link and started; the page answered `401` without its one-time `?t=` token. WebView2 runtime `158.0.4370.45` is installed; a manual run of the window itself is left to the operator | PASS (link) / manual (window) |
+| Cross-build | `GOOS=linux CGO_ENABLED=0 go build ./...` and `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` both succeed after the `loopnet` split | PASS |
 
 ## C. Deliberately absent
 

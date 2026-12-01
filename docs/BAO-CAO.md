@@ -147,27 +147,38 @@ giao thức, không phải suy đoán.
 | `go mod tidy -diff`, `go mod verify` | sạch / `all modules verified` |
 | `go vet ./...` | sạch |
 | `go test -count=1 ./...` | PASS toàn bộ |
-| `CGO_ENABLED=1 go test -race ./internal/{events,mcpserver}` | PASS |
+| `CGO_ENABLED=1 go test -race ./internal/{events,localapi,workspace,mcpserver,app,loopnet}` | PASS cả sáu gói sau thay đổi cuối |
 | `FuzzReadFileWindow` 5 s | PASS, không có crasher |
-| `CGO_ENABLED=0 go build ./...`, `go build -trimpath ./cmd/cwl` | PASS |
+| `CGO_ENABLED=0 go build ./...`, `GOOS=linux`/`GOOS=darwin` cross-build, `go build -trimpath ./cmd/cwl` | PASS cả ba; `loopnet` tách `SO_EXCLUSIVEADDRUSE` sang file `windows` |
 | `cwl mcp-probe --invoke workspace_status` | PASS |
 | `cwl connector` (bearer của máy, binary đã cài) | PASS — 18 tool, `task.ready advertised`, tunnel id |
 | `cwl autostart` | PASS — báo `off`, không ghi gì khi chưa yêu cầu |
 | Bearer trên endpoint thật (`events/list`, `initialize`) | PASS — không token **401**, có token **200** |
-| `cwl install --check` | PASS 7/7, sha256 `3956ee6b5a67` |
+| `cwl install --check` | PASS 7/7, sha256 `89c89a2a403e` (bản cài khớp `bin/cwl.exe`) |
+
+## 13. Ổn định sau khi đọc lại đặc tả (STABILIZE-3, 2026-12-01)
+
+| # | Hạng mục | Kết quả | Bằng chứng |
+|---|---|---|---|
+| 13.1 | Lượt Codex gửi delta (`previous_response_id`) vẫn hiện đủ mạch hội thoại trong prompt | PASS | `internal/localapi/store.go` (64 luồng / 400 item / 8 MiB, trong RAM); `TestDeltaTurnCarriesPriorConversation` thấy cả `FIRST-TURN-CONTEXT` lẫn `SECOND-TURN-DELTA`; id lạ ⇒ không ngữ cảnh, không lỗi (`TestStoreDropsAConversationItNeverAnswered`) |
+| 13.2 | Lệnh unattended bị từ chối khi sandbox không cô lập đọc | PASS | `workspace.Policy.ExecRequiresIsolation` + `mcpserver.isolationGate`; `TestUnattendedExecNeedsReadIsolation` |
+| 13.3 | MCP Events không nằm trên đường mặc định | PASS | `provider.events` mặc định `false`: không store, không outbox, log `events: off by default`; subscription cũ báo `off:true` thay vì `active` |
+| 13.4 | Dashboard mở bằng cửa sổ WebView2 | PASS (liên kết) / thủ công (cửa sổ) | `internal/host` (Windows: `go-webview2`; nền khác: trình duyệt). Chạy thật: in `http://127.0.0.1:8799/?t=…`, trang trả **401** khi thiếu token; runtime WebView2 `158.0.4370.45` có trên máy. Không tự nhận đã thấy cửa sổ |
+| 13.5 | Build chéo Linux/macOS | PASS | `GOOS=linux CGO_ENABLED=0 go build ./...`, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` |
+| 13.6 | Đo lại so với upstream | PASS | `docs/BENCHMARK.md`: upstream v6.2.1 `7e18e521`, khởi động 5151/454/456 ms so với cwl 84/35/49 ms; upstream không `serve` được khi chưa cấu hình. Không chấm phần tự động hoá trình duyệt vì cwl cố ý không có |
 
 ## Tổng kết
 
 | Kết quả | Số hạng mục |
 |---|---|
-| PASS | 53 (44 + 9 hạng mục MCP Events ở §11) |
-| BLOCKED | 5 (6.6 đọc-cô-lập, 9.3 poll tunnel thật, 10.6 điều khiển trình duyệt, 11.10 subscription trong Work chat thật; 10.4/10.5 PASS) |
-| NOT TESTED | 1 (4.2 Claim qua trình duyệt thật) |
+| PASS | 59 (53 + 6 hạng mục ở §13) |
+| BLOCKED | 3 (9.3 poll tunnel thật, 10.6 điều khiển trình duyệt, 11.10 subscription trong Work chat thật) |
+| NOT TESTED | 1 (4.2 Claim qua trình duyệt thật; cửa sổ WebView2 chưa được quan sát thủ công) |
 | NOT SUPPORTED | 1 (8.4 streaming WebSocket, theo thiết kế) |
 | FAIL | 0 |
 
 Không hạng mục nào được gọi là PASS khi chưa có lần chạy thật trong phiên này.
-Phần chưa đạt nằm ở quyền quản trị (sandbox `elevated`), khoá runtime
-control-plane, và phần điều khiển trình duyệt mà đề bài nghiêm cấm thực hiện.
-Đường tự động thật là **MCP Events**: hội thoại ChatGPT Work đăng ký một lần,
-mỗi lượt Codex được thông báo `task.ready` và tự trả lời qua `task_deliver`.
+Ba mục còn chặn không phải lỗi mã: khoá runtime control-plane, tài khoản ChatGPT
+của người vận hành, và phần điều khiển trình duyệt mà đề bài nghiêm cấm thực hiện.
+Đường tự động thật vẫn là **MCP Events**, nay phải bật có chủ đích
+(`provider.events`); mặc định là bàn giao dán nhãn rõ.

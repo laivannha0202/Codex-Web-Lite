@@ -36,6 +36,24 @@ The dashboard is three pages: overview, settings, logs.
 `:root` read, workspace/cache write and `Deny` entries) and measures a refused
 read of a sentinel written there. Rows that describe reads as unconfined belong
 to the legacy `unelevated` backend, which remains the fallback.
+**Update 2026-12-01 (STABILIZE-3):** the resume path and the automatic path
+stopped contradicting each other.
+- Continuity: a turn carrying `previous_response_id` is rendered with the
+  conversation that response answered (`internal/localapi/store.go`, bounded
+  in-memory, 64 threads / 400 items / 8 MiB), so Codex's delta turns no longer
+  reach ChatGPT as an orphan message. Unknown id = no context, never an error.
+  `TestDeltaTurnCarriesPriorConversation`.
+- Unattended exec is fail-closed: `workspace.Policy.ExecRequiresIsolation` plus
+  `mcpserver.isolationGate` refuse a trusted or remembered command on a host
+  whose sandbox has no read isolation. `TestUnattendedExecNeedsReadIsolation`.
+- `provider.events` is opt-in. The default Codex turn is the labelled handoff;
+  with the flag off a stored subscription is reported dormant
+  (`EventsInfo{Off:true}`) instead of "active".
+- `cwl ui` opens a WebView2 window (`internal/host`, Windows) and falls back to
+  the browser elsewhere; either way the one-time `?t=` link and the bearer are
+  unchanged.
+- `loopnet` splits `SO_EXCLUSIVEADDRUSE` behind `//go:build windows`, so
+  `GOOS=linux` and `GOOS=darwin` builds compile.
 
 ## Resume instructions
 

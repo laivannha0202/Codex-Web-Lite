@@ -62,6 +62,9 @@ type EventsInfo struct {
 	// subscription attempts and their codes. It is the difference between
 	// "we advertise Events" and "ChatGPT found them".
 	Observed []events.Diagnostic `json:"observed,omitempty"`
+	// Off reports that the operator has the MCP Events path off: a stored
+	// subscription is then dormant and no turn is announced automatically.
+	Off bool `json:"off,omitempty"`
 }
 
 // EventsState reports the subscription store of the running provider.
@@ -77,10 +80,14 @@ func (m *Manager) EventsState() EventsInfo {
 			return EventsInfo{}
 		}
 		subs := srv.Subscriptions()
-		return EventsInfo{Active: len(subs) > 0, Subscriptions: subs, Spec: events.Spec}
+		// Active means "a turn is announced automatically". With the path off, a
+		// stored subscription is inert, so the page says that instead of
+		// promising an automatic route nothing runs.
+		off := !m.SettingsQuiet().Provider.Events
+		return EventsInfo{Active: len(subs) > 0 && !off, Subscriptions: subs, Spec: events.Spec, Off: off}
 	}
 	subs := r.events.Subscriptions()
-	return EventsInfo{Active: len(subs) > 0, Subscriptions: subs, Spec: events.Spec, Observed: r.events.Diagnostics()}
+	return EventsInfo{Active: len(subs) > 0 && !r.eventsOff, Subscriptions: subs, Spec: events.Spec, Observed: r.events.Diagnostics(), Off: r.eventsOff}
 }
 
 // Unsubscribe revokes one stored subscription (dashboard/CLI).

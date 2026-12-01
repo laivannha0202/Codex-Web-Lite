@@ -131,6 +131,16 @@ private dir, or `CWL_MCP_TOKEN`). Tunnel identity (`CWL_TUNNEL_ID`,
 name: `env:` reference for the key, `file:` reference for the bearer token, so
 neither appears in argv or logs.
 
+
+- **A delta turn still carries its thread.** When Codex sends only the new
+  message plus `previous_response_id`, cwl renders the conversation it answered
+  with in front of it (`internal/localapi/store.go`: in-memory, 64 threads, 400
+  items, 8 MiB). An unknown id means no context, never an error, because a
+  backend that does no inference cannot invent turns it never saw.
+- **MCP Events is opt-in.** `provider.events` defaults to off: no subscription
+  store, no outbox, and a stored subscription reports `off: true`. The labelled
+  handoff is the default route; nothing else claims to be automatic.
+
 ## 4. Tool surface
 
 Read-only (14): `list_files`, `read_file`, `search_files`, `glob_files`,
@@ -191,6 +201,10 @@ serving a request.
   measured, so `read_isolated` is `true` there; the legacy `unelevated`
   restricted token is the fallback and reports reads as unconfined. A host with
   neither never runs a command unattended.
+- Unattended commands need read isolation, not just write containment:
+  `Policy.ExecRequiresIsolation` and `mcpserver.isolationGate` refuse a trusted
+  or remembered command on a host whose sandbox bounds writes only. Interactive
+  approval stays the path there.
 
 ## 7. Security acceptance
 
@@ -207,6 +221,8 @@ serving a request.
 | Capability is the only tool gate; unadvertised tool, replayed mutation and unanswered write all refused | `internal/harness/broker_test.go` |
 | Install touches only the profile; remove refuses foreign files | `internal/integration/integrate_test.go` |
 | Command containment and read isolation, measured per host | `internal/proc/sandbox_test.go` (`TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`) |
+| Delta turn continuity bounded and honest | `internal/localapi/store_test.go` (`TestDeltaTurnCarriesPriorConversation`, `TestStoreDropsAConversationItNeverAnswered`) |
+| Unattended exec refused without read isolation | `internal/workspace/workspace_test.go` (`TestUnattendedExecNeedsReadIsolation`) |
 
 ## 8. Verification gates
 
