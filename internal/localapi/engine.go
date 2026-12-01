@@ -28,11 +28,6 @@ const Version = "0.6.1"
 // DefaultTimeout bounds one turn's wait for the operator.
 const DefaultTimeout = 15 * time.Minute
 
-// manualDispatchGrace is how long a turn waits for a paste before saying that
-// nothing will arrive automatically. A variable so a test pins the behaviour
-// without sleeping a minute.
-var manualDispatchGrace = 60 * time.Second
-
 // Provider serves the Responses protocol for the ChatGPT Web handoff. It holds
 // its own loopback bearer — never a ChatGPT or Codex credential — and performs
 // no inference: every turn waits for the operator's real Web conversation.
@@ -62,10 +57,10 @@ type Provider struct {
 	// CreatedAt is when this process started, so the dashboard can tell a live
 	// provider from a stale record.
 	CreatedAt time.Time
-	// Publisher announces a waiting task through an active MCP Events
-	// subscription, so the subscribed chat starts the turn with no paste. Nil
-	// publishes nothing and the labelled manual handoff stays available.
-	Publisher func(taskID, workspace string) int
+	// Shutdown, when set, is called once a control request has proven it comes
+	// from the operator's own control bearer. The manager uses it so `cwl down`
+	// cannot be a guess: it closes this listener only after that proof.
+	Shutdown func()
 	// Store holds the conversation each response id answered, so a delta turn
 	// that names its predecessor still renders a complete paste. The zero value
 	// works: the map is created on first Record.
@@ -159,6 +154,9 @@ type StatusReport struct {
 	Tasks     []Task            `json:"tasks"`
 	Sessions  map[string]string `json:"sessions"`
 	Inference string            `json:"inference"`
+	// Backend is what this process was built to serve, so a supervisor can
+	// tell a live provider of this release from another install's.
+	Backend string `json:"backend,omitempty"`
 }
 
 // Dirs returns the session table, creating it on first use.
@@ -225,6 +223,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("/harness/approvals", p.control(p.harnessApprovals))
 	mux.HandleFunc("/harness/approval", p.control(p.harnessApproval))
 	mux.HandleFunc("/status", p.control(p.status))
+	mux.HandleFunc("/control/shutdown", p.control(p.shutdown))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "provider": "codex-web-lite", "version": Version,
@@ -277,6 +276,17 @@ func headerToken(r *http.Request) string {
 
 // status is the one runtime truth: the dashboard, the CLI and the tray all read
 // this instead of guessing from local fields.
+func (p *Provider) shutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopping": true})
+	if p.Shutdown != nil {
+		go p.Shutdown()
+	}
+}
+
 func (p *Provider) status(w http.ResponseWriter, r *http.Request) {
 	s := Settings{}
 	if p.Settings != nil {
@@ -287,7 +297,7 @@ func (p *Provider) status(w http.ResponseWriter, r *http.Request) {
 		tunnel, why = s.Tunnel()
 	}
 	writeJSON(w, http.StatusOK, StatusReport{
-		OK: true, Version: Version, Addr: r.Host, StartedAt: p.CreatedAt,
+		OK: true, Version: Version, Addr: r.Host, StartedAt: p.CreatedAt, Backend: BackendName,
 		UptimeS: int64(time.Since(p.CreatedAt).Seconds()),
 		Harness: p.Harness != nil, Policy: s.Policy, Roots: s.Roots, Write: s.Write, Exec: s.Exec,
 		Tunnel: tunnel, TunnelWhy: why,
@@ -400,21 +410,6 @@ func (p *Provider) serveTurn(w http.ResponseWriter, r *http.Request, compact boo
 			} else {
 				p.Board().SetTurn(id, handle, root, turnBlock(p.toolsEndpoint(), handle))
 			}
-		}
-		if p.Publisher != nil {
-			// The subscribed chat starts this turn by itself: it receives
-			// task.ready, reads the task with task_context and answers with
-			// task_deliver. A failure here is recorded, never swallowed into a
-			// silent wait.
-			reached := p.Publisher(id, view.Workspace)
-			p.Board().Dispatch(id, reached)
-			if reached > 0 {
-				p.logf("turn %s: task.ready published to %d subscription(s) (%s)", id, reached, view.Workspace)
-			} else {
-				p.logf("turn %s: no MCP Events subscription received task.ready; the labelled manual handoff is the only path for this turn", id)
-			}
-		} else {
-			p.Board().NoteDispatch(id, "MCP Events is off in this provider")
 		}
 	}
 
@@ -717,8 +712,8 @@ func (s *sink) driveTurn(ctx context.Context, b *Board, id string) error {
 	// be changed from a prompt, and the operator installed it once.
 	auto := false
 	if s.turn != nil {
-		// A handle minted before the event was published already names this turn;
-		// re-minting would replace the grant the recipient holds.
+		// A handle minted before the prompt is rendered is reused, never
+		// re-minted: a fresh one would not be the one the prompt already carried.
 		if t, ok := b.Task(id); ok && t.TurnHandle != "" {
 			auto = s.toolsURL != ""
 		} else if handle, root, err := s.turn.MintTurn(id, b.WorkspaceOf(id)); err != nil {
@@ -729,23 +724,10 @@ func (s *sink) driveTurn(ctx context.Context, b *Board, id string) error {
 		}
 	}
 	deadline := time.Now().Add(ClaimTTL)
-	// manualGrace bounds the wait when no subscription was ever handed this
-	// task. Waiting the full claim window in that state is the silent hang the
-	// operator reported, so the blocker is named inside Codex instead.
-	manualGrace := time.Now().Add(manualDispatchGrace)
 	for {
 		t, ok := b.Task(id)
 		if !ok {
 			return errors.New("the task disappeared before the Web conversation answered")
-		}
-		// PROCESSING means the recipient already read the task: its grant works,
-		// so a delivery this provider cannot prove is not a stall.
-		if !t.Dispatched && t.State == "new" && t.Answer == "" && time.Now().After(manualGrace) {
-			note := t.DispatchNote
-			if note == "" {
-				note = "no live MCP Events subscription"
-			}
-			return fmt.Errorf("automatic Web dispatch is unavailable for this turn: %s. Subscribe once from a ChatGPT Work chat (`cwl events show` prints the steps), or use `cwl web claim %s`", note, id)
 		}
 		if !auto && t.State == "new" && t.Answer == "" && time.Now().After(deadline) {
 			return fmt.Errorf("nothing claimed task %s in %s: in a terminal run `cwl web claim %s`, or open the dashboard", id, ClaimTTL, id)
@@ -777,12 +759,6 @@ func (s *sink) driveTurn(ctx context.Context, b *Board, id string) error {
 				out := s.runCall(ctx, b, id, c)
 				b.Push(id, Piece{Kind: "text", Text: out})
 			}
-			continue
-		}
-		if auto && task.State != "done" && task.State != "delivered" {
-			// The conversation runs its own tools over its own capability; a round
-			// with nothing queued is not the end. Only task_deliver, or the
-			// operator's finish, completes the turn.
 			continue
 		}
 		if task.State == "done" {
@@ -817,9 +793,6 @@ func (s *sink) driveTurn(ctx context.Context, b *Board, id string) error {
 		}
 		select {
 		case <-ctx.Done():
-			if t.DispatchNote != "" && t.State == "new" {
-				return fmt.Errorf("the Codex turn timed out waiting for the Web conversation; automatic dispatch: %s", t.DispatchNote)
-			}
 			return errors.New("the Codex turn was cancelled while waiting for the Web conversation")
 		case <-time.After(100 * time.Millisecond):
 		}

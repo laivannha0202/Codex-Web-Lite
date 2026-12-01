@@ -43,7 +43,7 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Provider handoff: catalog 2 slug, 401 thiếu/sai bearer, 400 model lạ, lượt văn bản, `tool_call` ⇒ `function_call`, trả lời rỗng ⇒ failed, cancel, push sau khi kết thúc ⇒ 409 | PASS (test thuần Go) |
 | Full Harness: capability là cổng duy nhất, tool lạ bị từ chối, mutation lặp lại bị từ chối, ghi cần duyệt | PASS (test thuần Go) |
 | Full Harness chạy tool trong provider (không đẩy `function_call` về Codex) | PASS — `cwl_` prefix, kết quả quay lại task, nhiều vòng trong một lượt |
-| Tự động điều phối qua MCP Events (`task.ready` → `task_context` → `task_deliver`) | PASS — `capabilities.events` ở cả `initialize` và `server/discover`; subscribe có chữ ký `whsec_`; `task.ready` ký, lọc theo workspace, chống trùng; outbox sống qua restart |
+| MCP Events | **ĐÃ GỠ** — `internal/events`, `cwl events`, `cwl connector` bị xoá; server không quảng cáo `capabilities.events`; không còn đường tự động nào |
 | Một lượt Codex tự động đầu-cuối trên máy này (driver đóng vai phía ChatGPT) | PASS — `codex-cli 0.172.0` in `CWL_WEB_TEST_OK`, đúng **một** task, pha `DELIVERED`, không dán gì; lượt bị Codex retry vẫn là một task |
 | Tự động gửi prompt vào chatgpt.com + đọc câu trả lời (DOM/cookie) | **AUTOMATIC_WEB_BACKEND_BLOCKED** — từ chối có chủ đích |
 | Cài một lần: nhấp đúp `cwl.exe` / `cwl install`; `cwl`, `codex` + `codex-native` trên PATH | PASS — chép vào `%LOCALAPPDATA%\Programs\CodexWebLite`, PATH HKCU có broadcast, gỡ trả `config.toml` byte-identical |
@@ -90,14 +90,17 @@ Sau khi cài, **lệnh duy nhất bạn cần** là `codex`, chạy trong thư m
 | `cwl web tasks` | task đang chờ câu trả lời của bạn |
 | `task_context` (tool, tự động) | trả lại đúng lượt Codex + mọi kết quả tool cho hội thoại |
 | `task_deliver` (tool, tự động) | đưa câu trả lời cuối về đúng task Codex và kết thúc lượt |
-| `cwl events show` | chỉ một lần: in câu lệnh để dán vào một hội thoại ChatGPT Work và bật đăng ký `task.ready` |
-| `cwl events list` / `remove <id>` | đăng ký đang lưu / thu hồi một đăng ký |
-| `cwl web claim <id>` | **đường phục hồi** khi chưa đăng ký Events: in prompt để dán |
+| `cwl up` / `cwl down` | chạy và giám sát runtime / dừng runtime qua control bearer |
+| `cwl status` / `cwl --json` | endpoint, backend (đã kiểm chứng), release, thư mục tin cậy |
+| `cwl backend list|check|set` | backend thay thế được; id lạ bị từ chối |
+| `cwl versions` / `cwl rollback` | release đã lưu (hiện tại + bản lùi) / quay lại bản trước khi nó chạy được |
+| `cwl web claim <id>` | **đường thủ công** có nhãn: in prompt để dán |
 | `cwl web push <id> --text "..."` | đường thủ công: trả câu trả lời về đúng task đó |
 | `cwl web finish <id>` | đường thủ công: kết thúc lượt khi không còn gì để gửi |
 
-`codex` không phải bản sao binary: nó là shim `.cmd` gọi
-`cwl codex launch %*`, giữ nguyên Codex gốc, thư mục hiện tại, biến môi trường
+`codex` không phải bản sao binary: nó là `.cmd` trỏ **thẳng** vào Codex gốc
+(binary đã ghi nhận), chạy trong thư mục hiện tại, không qua shim; runtime
+(`cwl up`) là tiến trình riêng, nên một bên chết không kéo bên kia
 và mã thoát. `Discover` bỏ qua chính shim đó khi tìm Codex, nên không có đệ quy.
 
 ## Dashboard (ba trang)
@@ -196,11 +199,12 @@ trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên t�
   trong sandbox vẫn đọc được file của người dùng (kể cả state của cwl). Cách đọc
   bị chặn cần backend `elevated` — cần quyền admin một lần và chưa được kiểm chứng.
   Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh unattended.
-- Đăng ký `task.ready` được cấp **một lần bên trong ChatGPT**: `cwl` không tạo
-  được nó (cần tài khoản + DOM automation, cả hai đều bị từ chối). `cwl events
-  show` in đúng câu lệnh để dán. Sau đó mọi lượt Codex tự chạy, không dán gì.
-- Đây là sự kiện, không phải streaming API: độ trễ là một vòng webhook + lượt của
-  chính hội thoại, thường vài giây.
+- Không có đường tự động: MCP Events đã bị gỡ, và việc tự động dán vào
+  chatgpt.com vẫn bị từ chối (`AUTOMATIC_WEB_BACKEND_BLOCKED`). Mỗi lượt là bàn
+  giao có nhãn — bật harness thì hội thoại tự gọi `task_context`/`task_deliver`,
+  không thì `cwl web claim|push|finish`.
+- Quản lý phiên bản chỉ lùi **một** bản (`state.json.previous`); rollback chỉ xảy
+  ra khi bản mới đã qua kiểm chứng khởi động thất bại hoặc runtime lỗi ba lần.
 - Chưa có phiên ChatGPT thật nào gọi vào server từ máy này. Tunnel id đã có;
   runtime key chưa nằm trong vault, nên trạng thái tunnel dừng ở `starting` và
   được báo đúng như vậy, không bao giờ giả `ready`.

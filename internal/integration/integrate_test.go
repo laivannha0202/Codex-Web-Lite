@@ -164,11 +164,12 @@ func TestRestoreConfigPutsTheOriginalBack(t *testing.T) {
 	}
 }
 
-// TestLauncherRunsTheOperatorsCodex: the script names an absolute cwl, forwards
-// every argument, carries no bearer, and says how to remove itself.
+// TestLauncherRunsTheOperatorsCodex: the everyday `codex` starts the operator's
+// own Codex directly — no cwl hop in the path — forwards every argument, carries
+// no bearer, and says how to remove itself.
 func TestLauncherRunsTheOperatorsCodex(t *testing.T) {
-	s := launcherScript(`C:\tools\cwl.exe`)
-	for _, want := range []string{`"C:\tools\cwl.exe" codex launch %*`, launcherMark, "cwl uninstall"} {
+	s := launcherScript(`C:\Program Files\OpenAI\Codex\bin\codex.exe`)
+	for _, want := range []string{`"C:\Program Files\OpenAI\Codex\bin\codex.exe" %*`, launcherMark, "cwl uninstall"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("launcher lacks %q:\n%s", want, s)
 		}
@@ -176,8 +177,8 @@ func TestLauncherRunsTheOperatorsCodex(t *testing.T) {
 	if strings.Contains(s, "CWL_LOCAL_TOKEN") {
 		t.Error("the launcher script would carry the bearer; it must only pass the command")
 	}
-	if strings.Contains(s, `-p cwl`) {
-		t.Error("the launcher pins a profile instead of letting cwl codex launch choose")
+	if strings.Contains(s, `-p cwl`) || strings.Contains(s, "codex launch") {
+		t.Error("the launcher pins a profile instead of Codex's own configuration")
 	}
 }
 

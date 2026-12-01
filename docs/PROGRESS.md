@@ -8,22 +8,27 @@ compares the installed file with the binary it is running. The same install writ
 the `cwl` profile and model
 catalog, creates `cwl`, `codex` and `codex-native` launchers, and prepends its `bin` to
 the user PATH with a `WM_SETTINGCHANGE` broadcast. In any project directory
-`codex` starts native Codex on the cwl provider; `codex-native` stays the
-untouched original. Every Codex turn is a ChatGPT Web handoff: cwl renders the
+`codex` starts native Codex directly on the cwl profile — no shim between the
+shell and Codex — and `codex-native` stays the untouched original; the runtime
+(`cwl up`) is a separate supervised process, so a crash in one is not a crash in
+the other. Every Codex turn is a ChatGPT Web handoff: cwl renders the
 turn, the operator pastes it into their own conversation, and the conversation
 finishes the turn itself — `task_context` reads the exact turn and
-`task_deliver` pushes the answer back into the same Codex task, so with an MCP Events subscription no
-`cwl web claim/push/finish` is required. The `cwl` connector is installed once:
+`task_deliver` pushes the answer back into the same Codex task, so no
+`cwl web claim/push/finish` is needed with the harness on. The `cwl` connector is installed once:
 its tool catalog (`ToolCatalogVersion = "1"`) and its bearer are fixed for the
 whole process, and each turn is named by the secret `turn` argument printed in
 that turn's own prompt. A ChatGPT connector cannot set `Authorization` from a
 prompt, so a per-turn bearer was the defect this replaces. No inference, no OpenAI or Codex
-credential, no browser automation. The automatic route is **MCP Events**
-(`internal/events`, spec `mcp-events/2026-07-28`): the server advertises an
-`events` capability, a ChatGPT Work chat subscribes once with a signed webhook
-callback, and every waiting Codex task is announced as `task.ready`. Driving a
-browser into chatgpt.com is still refused
-(`AUTOMATIC_WEB_BACKEND_BLOCKED`), and a paste remains the labelled recovery.
+credential, no browser automation.
+
+**MCP Events is removed, not switched off.** `internal/events`, `cwl events`,
+`cwl connector`, the per-turn capability grant and the `task.ready` publication
+no longer exist in this build: the server advertises no `events` capability and
+no Work chat can subscribe. The supported Web route is the handoff the operator
+pastes into their own conversation, and `cwl web claim|push|finish` stays the
+labelled manual fallback. Driving a browser into chatgpt.com is still refused
+(`AUTOMATIC_WEB_BACKEND_BLOCKED`).
 
 The execution policy collapsed to one setting (`read-only`, `manual`,
 `autonomous`) shared by the provider, the harness broker and the workspace, so
@@ -46,9 +51,9 @@ stopped contradicting each other.
 - Unattended exec is fail-closed: `workspace.Policy.ExecRequiresIsolation` plus
   `mcpserver.isolationGate` refuse a trusted or remembered command on a host
   whose sandbox has no read isolation. `TestUnattendedExecNeedsReadIsolation`.
-- `provider.events` is opt-in. The default Codex turn is the labelled handoff;
-  with the flag off a stored subscription is reported dormant
-  (`EventsInfo{Off:true}`) instead of "active".
+- MCP Events is gone (2026-12-01): the package, both CLI commands and the
+  capability grant are deleted, so there is no flag left to leave in the wrong
+  state. `PROVIDER-4` still describes the turn itself, which is unchanged.
 - `cwl ui` opens a WebView2 window (`internal/host`, Windows) and falls back to
   the browser elsewhere; either way the one-time `?t=` link and the bearer are
   unchanged.
@@ -678,97 +683,71 @@ must be re-listed; the token is written into each turn's prompt for that reason.
 - Acceptance report: `docs/BAO-CAO.md` (Vietnamese, per-section PASS/FAIL/PARTIAL/
   BLOCKED/NOT TESTED with the command that proves each row).
 
-## EVENTS-1 — automatic dispatch through MCP Events (2026-11-30)
+## MANAGER-1 — the runtime is a supervised process (2026-12-01)
 
-The user's goal was `cd project → codex → prompt → answer`, with no paste in the
-middle. That is now the documented route, proven end to end on this host.
+The everyday route is now a manager, not a dashboard that happens to serve.
+`cwl up` verifies the configured backend, starts the provider, supervises it
+(backoff restart), and after a release fails three times rolls back once to
+`state.json.previous` and reports instead of looping. `cwl down` stops the
+provider only after a control-bearer `/control/shutdown` proves the request is
+the operator's; nothing is killed by port guesswork (`waitDown` waits for the
+health route to stop). `cwl status` prints endpoint, backend verdict, release and
+trusted roots, as text or `--json`.
 
-| Area | Change |
-|---|---|
-| Root cause: duplicate tasks | Codex 0.172 sends `client_metadata.turn_id` flat **and** the same id inside `client_metadata["x-codex-turn-metadata"]`; `turnKey` read only the nested copy, so every retry registered a new task. Captured a real request with a throwaway server before changing it. `turnKey` now reads the flat keys first. |
-| Root cause: retry after failure | A failed turn's retry carries a **fresh `turn` handle** in the prompt, so prompt text is not identity. `Board.Register` replays a failed turn by Codex turn id whatever the prompt says, and replays a finished turn only for the same prompt. `TestOneCodexTurnIsOneTaskAcrossRetries` pins it. |
-| Root cause: "tunnel degraded" | `settings.json` stores the health listener as `127.0.0.1:8790` (no scheme); used verbatim it built an unparseable URL, so every probe failed while `curl /healthz` answered `live`. `tunnel.healthURL` normalises it in `NewSupervisor`; `TestHealthURLNormalisesSavedAddress` pins it. |
-| Root cause: empty session table | `renderOverview` printed the **task** count under "sessions" and `renderSessions` read only `p.live.sessions`. New `sessionDirs(p)` merges both shapes, a task card was added, and a provider owned by this process now reports `StatusReport.Live`. For a provider in another process the tunnel fields are folded from its own `/status`. |
-| New package | `internal/events`: `events/list`, `events/subscribe`, `events/unsubscribe`; signed challenge verification; Standard Webhooks `v1,` HMAC delivery; workspace filter; event-id dedupe; durable outbox (`events.json`, 5 attempts, backoff to 30 s) surviving restart; secrets in the OS keystore as `eventsub-<subid>`. |
-| Discovery | go-sdk v1.8.0 has no Events type, so `events.Wrap` splices `"events":{}` into `capabilities` for both `initialize` and `server/discover`, and intercepts only the three `events/*` methods. `ponytail:` delete the shim when the SDK ships Events. |
-| Task state machine | `Phase()`: `CREATED/QUEUED/EVENT_SENT/PROCESSING/DELIVERED/COMPLETED/CANCELLED/FAILED/EXPIRED`, exported as `phase`. `PROCESSING` comes from a real `task_context`, never from a 2xx webhook. |
-| Fail fast | A turn nobody announced waits `manualDispatchGrace` (60 s) and then returns 503 naming the blocker and `cwl web claim`; it no longer hangs for the full claim window. |
-| CLI | `cwl events show|list|remove` prints the endpoint, the stored subscriptions, and the one-time instruction to paste into a Work chat. |
-| Test seam | Production refuses non-public callback destinations. `CWL_EVENTS_LOCAL_CALLBACK=1` relaxes that for a labelled local self-test only; it is unset in every shipped install. |
-
-### Gates (after the last edit)
-
-| # | Check | Result |
+| Item | State | Evidence |
 |---|---|---|
-| 1 | `gofmt -l .`, `go vet ./...`, `go mod tidy -diff`, `go mod verify` | clean |
-| 2 | `go test -count=1 ./...` | PASS (all packages) |
-| 3 | `CGO_ENABLED=1 go test -race -count=3 ./internal/{events,localapi,app}` | PASS |
-| 4 | `FuzzPatchPaths` / `FuzzReadFileWindow` 5 s each | PASS, no crasher |
-| 5 | `GOOS=linux CGO_ENABLED=0 go build`, `-ldflags -H windowsgui` | PASS |
-| 6 | `cwl mcp-probe --invoke workspace_status` | PASS — 19 tools, `exec: false`, `inference: none` |
-| 7 | Live discovery: `initialize` and `server/discover` both list `capabilities.events`; `events/list` returns `task.ready` with input and payload schemas | PASS |
-| 8 | Acceptance driver (plays the ChatGPT side, throwaway `.tmp/accept/driver.py`): verified subscription (`whsec_`, signed challenge) → one signed `task.ready` for `D:\Code` → `task_context` → `task_deliver` → real `codex-cli 0.172.0` printed `CWL_WEB_TEST_OK`, one task, phase `DELIVERED` | PASS |
-| 9 | Duplicate-task root cause: a real `codex exec` retried the turn (`Reconnecting…`), and the turn stayed **one** task | PASS |
+| `cwl up` starts and supervises | DONE | `internal/app/runtime.go` `Run`, `Manager.servable` |
+| `cwl up --detach` survives the shell | DONE | `Manager.Spawn` → one detached `cwl up`, waits on `/health` |
+| `cwl down` uses the control route | DONE | `localapi` `/control/shutdown`, `Manager.Shutdown`, `waitDown` |
+| `cwl status` | DONE | `cwl status [--json]` |
+| Backend refusal before listen | DONE | `TestStartProviderRefusesAnUnverifiableBackend`, `StartProvider` calls `requireBackend` |
+| Supervisor refuses and stops | DONE | `TestRunStopsWhenTheBackendCannotBeVerified` |
 
-### Residual
+## BACKEND-1 — replaceable backend with measured capabilities (2026-12-01)
 
-- The subscription itself is granted inside ChatGPT (one Work chat, pasted once).
-  cwl cannot create it: that would need the account and DOM automation, both
-  refused. `cwl events show` prints the exact instruction.
-- Delivery is an event, not API streaming: latency is the webhook hop plus the
-  chat's own turn, typically seconds.
-- Windows read isolation: **PASS** on the `mxc` backend (see STABILIZE-2); the legacy `unelevated` fallback still reports it unconfined.
+`internal/backend` is the interface (`Backend{ID, Title, Verify, Manual}`,
+`Capability{Name, Holds, Why}`, `Report.Check`). `internal/app/backend.go` builds
+a registry with exactly one entry, `chatgpt-web`, whose capabilities are measured
+on this host each time: the discovered Codex binary, and the loopback endpoint
+(answering, or held by a process that does not answer its health route). The
+error names the failing capability, and `cwl backend set` refuses an id this
+build cannot serve, so no silent switch to another provider is possible.
 
-## EVENTS-2 — the defects between "advertised" and "usable" (2026-12-01)
-
-The MCP Events surface answered the documented methods but a real Work chat
-still could not act: the endpoint leaked the discovery surface unauthenticated,
-a `task.ready` payload named a task without authorizing it, unsubscribe did not
-accept the documented request shape, and the connector catalog did not carry the
-gate the harness already had. Each item below is a defect read off the spec
-(https://developers.openai.com/plugins/build/mcp-events), not a preference.
-
-| Area | Fix |
-|---|---|
-| Authentication order | `events.Wrap` now runs **inside** the bearer (`mcpserver.Authenticated(tok, events.Wrap(tools, srv))`). Discovery, `events/list`, `events/subscribe` and `events/unsubscribe` all require the machine bearer; an unauthenticated caller gets 401 and creates no subscription. `TestEventsRideBehindTheBearer` pins it. |
-| Authorization of a task | A delivery carries a **capability**, never the raw `turn` handle: `cwlcap_` + 32 random bytes, stored only as SHA-256, bound to owner, subscription id, callback URL, task, workspace, policy and a 10-minute TTL. `capabilities.Tool` resolves it through `mcpserver.CapabilityResolver`; the turn it names must still report the same root. Rejected when expired, revoked, task ended, unsubscribed, or minted for another workspace. Tests: `TestTaskReadyCarriesTheTasksOwnGrant`, `TestCapabilityIsBoundOneShotAndRevocable`, `TestEventCapabilityDrivesOneTask`, `TestCapabilityForAForeignWorkspaceIsRefused`. |
-| Tool argument | `turn` and `authorization` are both accepted; a call from an event passes `authorization`, and the first tool that consumes it revokes it (one-shot). The connector instructions say so in the model's own words. |
-| Unsubscribe | Accepts `id` **or** the documented `{name, arguments, delivery.url}` identity, deletes the stored subscription, its queued deliveries and its capabilities, and is idempotent (`{}` twice). `TestUnsubscribeIsIdempotentAndSpecShaped`. |
-| Standing consent in the connector | `NewConnServer` takes `mcpserver.Trust{Remembered, Remember}` from the broker, so the operator's "manual approval" answer for a tool kind covers every later turn instead of asking per file; commands without OS containment still ask (`Contained` gates it). |
-| Diagnostics | A bounded ring (`events.Server.Diagnostics`, 64 lines, method/code/subscription only, no arguments) records what the host actually sent. `cwl connector` and `ProviderStatus.events.observed` print it, so "ChatGPT found Events" is evidence rather than a claim. |
-| Operator commands | `cwl connector [--json]` lists the live catalog (18 tools), whether `task.ready` is advertised, the tunnel and the saved tunnel id, against this runtime's own bearer. `cwl autostart on|off|status` registers `"<install>\cwl.exe" provider` under `HKCU\...\Run` — one value, replaced in place, removed cleanly. |
-| Layout | `internal/mcpserver` now imports `internal/events` for the grant type (`CapabilityResolver`); `internal/events` does not import the endpoint, so the bearer order stays owned by the server. Capability mints carry the task's policy as a description; the resolved turn still opens its workspace with that turn's own policy, so nothing widens. |
-
-### Gates (after the last edit)
-
-| # | Check | Result |
+| Item | State | Evidence |
 |---|---|---|
-| 1 | `gofmt -l internal cmd`, `go vet ./...`, `go mod tidy -diff`, `go mod verify` | clean |
-| 2 | `go test -count=1 ./...` | PASS (all packages) |
-| 3 | `CGO_ENABLED=1 go test -race ./internal/{events,mcpserver}` | PASS |
-| 4 | `FuzzReadFileWindow` 5 s | PASS, no crasher |
-| 5 | `CGO_ENABLED=0 go build ./...`, `go build -trimpath ./cmd/cwl` | PASS |
-| 6 | `cwl connector` against the installed runtime | PASS — 18 tools, `task.ready advertised`, saved tunnel id printed |
-| 7 | `cwl autostart` | PASS — reports off, writes nothing until asked |
-| 8 | Live Work-chat subscription and an end-to-end `CWL_WEB_TEST_OK` | BLOCKED — needs the operator's own ChatGPT account; see `docs/BAO-CAO.md` |
+| Unknown id refused | DONE | `TestRegistryRefusesAnUnknownBackend` |
+| Capabilities carry reasons | DONE | `TestRegistryReportsAFailedCapability` |
+| CLI `backend list|check|set` | DONE | `internal/cli/manager.go` |
 
-### Residual
+## VERSION-1 — release store, verification and rollback (2026-12-01)
 
-- The capability TTL (10 min) is renewable only by a new event; a chat that
-  stalls past it must wait for the next turn. Deliberate: a long-lived token in
-  a conversation is the credential this design removes.
-- The plugin catalog is cached by ChatGPT; a changed tool list needs the operator
-  to rescan the plugin (the connector command prints that reminder).
+`<CWL_HOME>/dist/ver-<v>/cwl.exe` + `running/cwl.exe` + `state.json{current,previous}`.
+`install` copies this build, runs the copy's own `version` as proof, and only
+then makes it current (`InstallAndVerify`); a candidate that does not start
+leaves the working release current and says so. `Collect` keeps the current and
+one rollback target and never deletes a directory another process runs
+(rename probe, portable on Windows). `Reconcile` adopts an existing install,
+repairs `running`, and completes an interrupted swap; `cwl rollback` returns to
+`previous` after the same launch proof.
 
-## CWL 0.6.1 -- FIX REAL MCP EVENTS INTEGRATION END TO END
+| Item | State | Evidence |
+|---|---|---|
+| Install → activate → rollback | DONE | `TestVersionStoreActivatesAndRollsBack` |
+| `Collect` keeps two | DONE | `TestCollectKeepsCurrentAndPrevious` |
+| Broken candidate cannot replace current | DONE | `TestInstallAndVerifyLeavesCurrentOnAFailedCandidate` |
+| Start repairs the tree | DONE | `TestReconcileRestoresTheRunningCopy` |
 
-Implemented against the official MCP Events spec (https://developers.openai.com/plugins/build/mcp-events, protocol 2026-07-28, mcp-events/2026-07-28):
+## EVENTS-1 — MCP Events removed from the default path (2026-12-01)
 
-- FIX 1 real protocol discovery: capabilities.events, initialize, server/discover (esultType=complete, supportedVersions), events/list returns 	ask.ready, events/subscribe, events/unsubscribe, correct Content-Type/sessionless Streamable HTTP (JSON + SSE), callback verification + Standard Webhooks signing + SSRF; sanitized diagnostics ring (initialize, server/discover, 	ools/list, events/list, events/subscribe, events/unsubscribe, events capability add), no payload/secret; cwl connector + connector_status + cwl events.
-- FIX 2 event?task authorization: secure short-lived (10m) task-bound uthorization capability minted per authenticated subscriber + subscription + callback, bound to workspace + task + permission policy snapshot; rejects expired/cancelled/replayed/cross-subscriber/cross-workspace; raw 	urn handle never sent in events; task id alone never authorizes; 	urn validation NOT removed; connector instructions + 	ask.ready schema updated.
-- FIX 3 authentication: mcpserver.Authenticated applied before events.Wrap and all dispatch; constant-time bearer; principal-derived owner; deterministic subscription id from authenticated principal + callback + name + canonical args; ownership on subscribe/unsubscribe/cancel; regression tests for unauthenticated discovery/subscription/cancellation + cross-owner; callback verification + webhook signing + SSRF preserved.
-- FIX 4 connector catalog: connector_status (read-only, no active turn, no secret); cwl connector (live tools + events + tunnel + tunnel id match); stale-catalog + mismatched-connector detection; ToolCatalogVersion.
-- FIX 5 automatic runtime: EnsureProvider + spawnProvider, serveTunnel + 	unnel.Supervisor restart-with-backoff + outer reconnect loop, cwl provider, native codex launcher, cwl autostart on (opt-in HKCU logon start with operator consent).
-- FIX 6 approvals: mcpserver.Trust, contained+trusted autonomous policy removes redundant CWL confirmations; RememberedTool per-kind; mandatory host confirmations preserved; pprovalSource; not claiming unrestricted safe autonomy while protected reads may be unconfined.
+`internal/events` (7 files), `cwl events`, `cwl connector`, the capability
+resolver, `task.ready` publication and the dashboard's events card are deleted,
+not disabled. The server advertises no `events` capability. The labelled handoff
+(`task_context`/`task_deliver` with the harness on, `cwl web claim|push|finish`
+otherwise) is the whole Web route; `AUTOMATIC_WEB_BACKEND_BLOCKED` still holds.
 
-REAL ACCEPTANCE: protocol-level tests prove the chain 	ask.ready ? uthorization ? 	ask_context ? workspace_status ? 	ask_deliver. Full live acceptance against an actual ChatGPT Work host + Secure MCP Tunnel cannot run here (no ChatGPT account / no tunnel credentials on this host); exactly where discovery would fail and the protocol evidence are in the final report. Baseline host gates unrelated to this change remain (short-name 8.3 temp, Windows sandbox read confinement, long integration suite).
+| Item | State | Evidence |
+|---|---|---|
+| Package and commands gone | DONE | `git rm internal/events`, `internal/cli/events.go`, `internal/cli/connector.go` |
+| No capability advertised | DONE | `mcpserver.Streamable` with the plain server; `TestEventsRideBehindTheBearer` deleted with the feature |
+| Provider state has no events | DONE | `ProviderState` has no `Events` field |
+| Turn still finishes itself | PASS (harness path) | `internal/localapi` turn tests, `docs/UPSTREAM.md` |

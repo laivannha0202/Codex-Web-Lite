@@ -28,14 +28,13 @@ Two halves, deliberately separate:
   reported as `AUTOMATIC_WEB_BACKEND_BLOCKED`. It never reads a browser session
   or cookie, never extracts Codex credentials, never rotates accounts and never
   substitutes another model.
-- Automatic dispatch is **MCP Events**, not browser automation: the server
-  advertises an `events` capability (spec `mcp-events/2026-07-28`) and a ChatGPT
-  Work chat subscribes once to `task.ready` with a signed webhook callback. Each
-  waiting Codex task reaches that conversation through the host's own subscriber,
-  and the answer returns through `task_deliver` into the same task. The one-time
-  subscription is granted inside ChatGPT by the operator; `cwl` cannot and does
-  not create it. A paste (`cwl web claim`) is the labelled recovery when no
-  subscription exists, and a turn with none fails fast instead of hanging.
+- No automatic dispatch exists. MCP Events was removed with `internal/events`:
+  the server advertises no `events` capability, no Work chat subscribes, and
+  `cwl events`/`cwl connector` are gone. The Web route is the handoff the
+  operator pastes into their own conversation — with the harness on, that
+  conversation calls `task_context`/`task_deliver` and finishes the turn itself;
+  otherwise `cwl web claim|push|finish` is the labelled fallback. A turn nobody
+  claims fails fast instead of hanging.
 - `cwl` serves MCP over stdio (local clients, offline checks) and Streamable HTTP
   for ChatGPT web, reached through the operator's public HTTPS endpoint or the
   official OpenAI Secure MCP Tunnel. `cwl` never opens a public interface.
@@ -137,9 +136,14 @@ neither appears in argv or logs.
   with in front of it (`internal/localapi/store.go`: in-memory, 64 threads, 400
   items, 8 MiB). An unknown id means no context, never an error, because a
   backend that does no inference cannot invent turns it never saw.
-- **MCP Events is opt-in.** `provider.events` defaults to off: no subscription
-  store, no outbox, and a stored subscription reports `off: true`. The labelled
-  handoff is the default route; nothing else claims to be automatic.
+- **The manager is the default entry point.** `cwl up` verifies the configured
+  backend (`internal/backend`), starts the provider and supervises it; `cwl
+  down` stops it through the control bearer; `cwl status` reports endpoint,
+  backend verdict, release and roots. `cwl install` stores a verified release
+  (`<CWL_HOME>/dist`, current + previous) and `cwl rollback` returns to the
+  previous one after the same launch proof. One backend ships (`chatgpt-web`);
+  an unverifiable backend refuses to start rather than falling back to another
+  provider.
 
 ## 4. Tool surface
 
@@ -236,10 +240,12 @@ Plus the provider gates: `internal/localapi/provider_test.go` (catalog, bearer,
 unknown model, text round trip, tool round trip, empty answer, cancel, stale
 push), `internal/harness/broker_test.go` (capability gate, unadvertised tool,
 replayed mutation, operator-approved write), and one real `codex -p cwl exec`
-turn with a handoff driven by `cwl web`, plus the Events gates:
-`events_test.go` (signed challenge, signed delivery, workspace filter, dedupe,
-unsubscribe), `TestDiscoveryAdvertisesEvents`, `TestUndispatchedTurnFailsFast`
-and the `task.ready → task_context → task_deliver` driver run on this host.
+turn with a handoff driven by `cwl web`, plus the manager gates:
+`TestRegistryRefusesAnUnknownBackend`, `TestStartProviderRefusesAnUnverifiableBackend`,
+`TestRunStopsWhenTheBackendCannotBeVerified`, the release-store tests
+(`TestVersionStoreActivatesAndRollsBack`, `TestInstallAndVerifyLeavesCurrentOnAFailedCandidate`,
+`TestCollectKeepsCurrentAndPrevious`, `TestReconcileRestoresTheRunningCopy`) and the
+`cwl up --detach` → `cwl down` smoke on this host.
 Browser-driven submission stays `AUTOMATIC_WEB_BACKEND_BLOCKED`, not attempted.
 
 Live gates need the operator's account and are reported `BLOCKED`, never `PASS`:
@@ -255,5 +261,5 @@ second agent engine, reimplementation of the tunnel protocol.
 
 The provider is **not** a hosted-API proxy: it holds no OpenAI credential and
 calls no model endpoint. Browser-driven submission to chatgpt.com is NOT
-SUPPORTED and is reported `AUTOMATIC_WEB_BACKEND_BLOCKED`. Automatic dispatch
-exists only as MCP Events, which the ChatGPT conversation itself subscribes to.
+SUPPORTED and is reported `AUTOMATIC_WEB_BACKEND_BLOCKED`. No automatic dispatch
+route exists: the operator's paste is the route, labelled as such everywhere.

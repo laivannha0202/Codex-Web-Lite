@@ -473,49 +473,50 @@ func TestRetriedTurnReturnsTheRecordedAnswer(t *testing.T) {
 	}
 }
 
-// TestUndispatchedTurnFailsFast: with no MCP Events subscription the turn must
-// name that blocker instead of hanging for the whole claim window. The grace
-// window is one constant so this test pins the behaviour, not a sleep.
-func TestUndispatchedTurnFailsFast(t *testing.T) {
-	prev := manualDispatchGrace
-	manualDispatchGrace = 50 * time.Millisecond
-	t.Cleanup(func() { manualDispatchGrace = prev })
+// TestUnclaimedTurnWaitsForTheOperator: with no automatic dispatch in the
+// product, a turn nobody answers must stay QUEUED for the operator's own claim
+// and then end when the claim window closes.
+func TestUnclaimedTurnWaitsForTheOperator(t *testing.T) {
+	prev := ClaimTTL
+	ClaimTTL = 60 * time.Millisecond
+	t.Cleanup(func() { ClaimTTL = prev })
 	p := newProvider(t)
-	if p.Publisher != nil {
-		t.Fatal("publisher must be off for this test")
-	}
 	rec := do(t, p.Handler(), http.MethodPost, "/v1/responses", p.Token, map[string]any{
-		"model": SlugWeb, "input": "an unsubscribed turn", "stream": false,
+		"model": SlugWeb, "input": "an unclaimed turn", "stream": false,
 	})
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("code = %d, want 503; body %s", rec.Code, rec.Body)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "automatic Web dispatch is unavailable") || !strings.Contains(body, "cwl web claim") {
-		t.Fatalf("the blocker was not reported: %s", body)
+	if !strings.Contains(body, "cwl web claim") || !strings.Contains(body, "nothing claimed task") {
+		t.Fatalf("the operator's claim was not named: %s", body)
 	}
 }
 
-// TestPublishedTaskReachesTheSubscription is the dispatch contract: a created
-// task is announced once, with its own workspace, and the board records it.
-func TestPublishedTaskReachesTheSubscription(t *testing.T) {
+// TestCreatedTaskKeepsItsWorkspace: a created task is announced once with its
+// own workspace and phase, which is what the dashboard lists.
+func TestCreatedTaskKeepsItsWorkspace(t *testing.T) {
 	p := newProvider(t)
-	var got []string
-	p.Publisher = func(id, ws string) int { got = append(got, id+"|"+ws); return 1 }
 	go func() {
 		_ = do(t, p.Handler(), http.MethodPost, "/v1/responses", p.Token, map[string]any{
-			"model": SlugWeb, "input": "a dispatched turn", "stream": false,
+			"model": SlugWeb, "input": "a queued turn", "stream": false,
 		})
 	}()
 	id := waitForTask(t, p)
 	if _, err := p.Board().Claim(id); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	if len(got) != 1 || !strings.HasPrefix(got[0], id+"|") {
-		t.Fatalf("published %v, want exactly this task", got)
+	if task, ok := p.Board().Task(id); !ok || task.ID != id || task.Phase() != PhaseQueued {
+		t.Fatalf("task = %+v, want this task queued for the operator", task)
 	}
-	if t2, _ := p.Board().Task(id); !t2.Dispatched || t2.Phase() != PhaseEventSent {
-		t.Fatalf("task = %+v, want dispatched/EVENT_SENT", t2)
+	if _, err := p.Board().Push(id, Piece{Kind: "text", Text: "the answer"}); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if _, err := p.Board().Finish(id, "operator finished"); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if task, _ := p.Board().Task(id); task.Phase() != PhaseCompleted {
+		t.Fatalf("phase = %s, want COMPLETED", task.Phase())
 	}
 }
 
@@ -523,9 +524,9 @@ func TestPublishedTaskReachesTheSubscription(t *testing.T) {
 // `turn` handle in its prompt, so identity must come from Codex's turn id, not
 // from prompt text. Two requests with one turn id are one task.
 func TestOneCodexTurnIsOneTaskAcrossRetries(t *testing.T) {
-	prev := manualDispatchGrace
-	manualDispatchGrace = 30 * time.Millisecond
-	t.Cleanup(func() { manualDispatchGrace = prev })
+	prev := ClaimTTL
+	ClaimTTL = 30 * time.Millisecond
+	t.Cleanup(func() { ClaimTTL = prev })
 	p := newProvider(t)
 	h := p.Handler()
 	ask := func(input string) *httptest.ResponseRecorder {

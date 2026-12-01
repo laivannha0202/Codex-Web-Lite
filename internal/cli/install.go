@@ -64,6 +64,18 @@ func runInstall(ctx context.Context, env Env, args []string) int {
 	}
 	defer mgr.Close()
 
+	// The release store is what `cwl up`, `cwl versions` and the rollback path
+	// read. It is verified by starting that copy once, so a build that cannot
+	// run is never made current over a working runtime.
+	if err := mgr.InstallAndVerify(Version); err != nil {
+		fmt.Fprintf(env.Stderr, "cwl install: release: %s\n", oneLine(err))
+		return 1
+	}
+	fmt.Fprintf(out, "  release   %s → %s\n", Version, mgr.RunningExe())
+	if err := mgr.SelfCheck(); err != nil {
+		fmt.Fprintf(env.Stderr, "cwl install: %s\n", oneLine(err))
+		return 1
+	}
 	info, err := mgr.InstallCodex(ctx)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl install: profile: %s\n", oneLine(err))

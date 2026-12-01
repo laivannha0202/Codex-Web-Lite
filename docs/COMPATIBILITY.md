@@ -119,7 +119,9 @@ unproven and is reported as `starting`, never as `ready`.
 | Start at login, tray icon | no scheduled task created by cwl, no tray process | NOT SUPPORTED |
 | Delta turn continuity | `TestDeltaTurnCarriesPriorConversation`: the turn naming `previous_response_id` renders the conversation that response answered; an unknown id renders its own input (`TestStoreDropsAConversationItNeverAnswered`) | PASS |
 | Unattended exec needs read isolation | `TestUnattendedExecNeedsReadIsolation`: `ExecRequiresIsolation` + `isolationGate` refuse on a host whose sandbox bounds writes only | PASS |
-| MCP Events off by default | `provider.events` unset ⇒ no store, no outbox, `events: off by default` logged, dormant subscription reported `off:true` | PASS |
+| MCP Events removed | `internal/events`, `cwl events`, `cwl connector` and the capability resolver are gone; no `capabilities.events` is advertised | REMOVED |
+| Manager lifecycle | `cwl up --detach` → `/healthz` 200 → `cwl down` releases the port; `cwl status --json` reports backend/release/roots | PASS (smoke on this host) |
+| Release store and rollback | `TestVersionStoreActivatesAndRollsBack`, `TestInstallAndVerifyLeavesCurrentOnAFailedCandidate`, `TestCollectKeepsCurrentAndPrevious`, `TestReconcileRestoresTheRunningCopy` | PASS |
 | Dashboard window | `cwl ui` printed the loopback link and started; the page answered `401` without its one-time `?t=` token. WebView2 runtime `158.0.4370.45` is installed; a manual run of the window itself is left to the operator | PASS (link) / manual (window) |
 \| Remote compaction (`POST /v1/responses/compact`) \| `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success \| PASS \|
 | Replayed compaction item \| `TestCompactionItemIsTextForTheConversation`: an `ocx1:` summary is read back, an OpenAI-only blob is named as opaque \| PASS \|

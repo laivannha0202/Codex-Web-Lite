@@ -79,7 +79,7 @@ func InstallGlobal(home, base, catalog string) (Global, error) {
 	if err := writeAtomic(g.CWL, []byte(cwlLauncherScript(g.Exe))); err != nil {
 		return g, err
 	}
-	if err := writeAtomic(g.Launcher, []byte(launcherScript(g.Exe))); err != nil {
+	if err := writeAtomic(g.Launcher, []byte(launcherScript(g.NativeBin))); err != nil {
 		return g, err
 	}
 	if err := writeAtomic(g.Native, []byte(nativeLauncherScript())); err != nil {
@@ -178,16 +178,16 @@ func cwlLauncherScript(exe string) string {
 		"\"" + exe + "\" %*\r\n"
 }
 
-// launcherScript is the everyday `codex`: the operator's own Codex with the cwl
-// profile layered on it. The bearer is read from the OS keystore by `cwl codex
-// launch` and reaches the child's environment only. `%*` forwards every
-// argument, the working directory is inherited, and the exit code is the
-// child's, so redirection, piping, Ctrl-C and `codex exec …` all behave.
-func launcherScript(exe string) string {
+// launcherScript is the everyday `codex`: the operator's own Codex started
+// directly in the current project directory, with no shim, no supervisor and no
+// extra process in the path. Codex selects the cwl backend from the profile the
+// installer wrote and the runtime is started by whatever serves it, so a crash
+// in this launcher is not a crash in the thing that answers turns.
+func launcherScript(nativeBin string) string {
 	return "@echo off\r\n" +
 		"rem " + launcherMark + " (Codex Web Lite). Remove with: cwl uninstall\r\n" +
 		"rem Your own Codex with the cwl profile; plain Codex is `codex-native`.\r\n" +
-		"\"" + exe + "\" codex launch %*\r\n"
+		"\"" + nativeBin + "\" %*\r\n"
 }
 
 // nativeLauncherScript runs the operator's Codex exactly as installed: the

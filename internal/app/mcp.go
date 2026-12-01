@@ -11,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
-	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
 	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
@@ -70,14 +69,8 @@ func (m *Manager) serveTurnTools(ctx context.Context, r *providerRun) error {
 	// turn asks the same approval queue the dashboard shows; a trusted one runs
 	// its saved policy.
 	srv := mcpserver.NewConnServer(r.harness, r.harness.Approvals(), m.opt.Version,
-		mcpserver.Trust{Remembered: r.harness.RememberedTool, Remember: r.harness.Remember}, eventCaps{srv: r.events})
-	tools := mcpserver.Streamable(nil, m.opt.Version, func() *mcp.Server { return srv })
-	// MCP Events lives on this same endpoint and behind the same bearer:
-	// `events/list`, `events/subscribe`, `events/unsubscribe` plus
-	// `capabilities.events` in discovery. The wrapper runs *inside* the bearer,
-	// so an unauthenticated caller can neither discover nor subscribe; tools are
-	// the same server it forwards to.
-	handler := mcpserver.Authenticated(tok, events.Wrap(tools, r.events))
+		mcpserver.Trust{Remembered: r.harness.RememberedTool, Remember: r.harness.Remember})
+	handler := mcpserver.Authenticated(tok, mcpserver.Streamable(nil, m.opt.Version, func() *mcp.Server { return srv }))
 	bind, err := mcpserver.LoopbackListenAddr(mcpAddr(cfg.ProviderAddr()))
 	if err != nil {
 		return err

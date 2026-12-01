@@ -111,33 +111,24 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 | 10.1 | Không gọi endpoint model | PASS | `TestProductPathHasNoInferenceOrCredentials` |
 | 10.2 | Không có khoá OpenAI/Codex | PASS | `/healthz` → `inference:"none"` |
 | 10.3 | Gói tool không chạm được provider | PASS | `TestToolServerCannotReachTheModelProvider` |
-| 10.4 | Tự động điều phối lượt qua MCP Events | PASS | `internal/events`; `capabilities.events` ở `initialize` và `server/discover`; `task.ready` có chữ ký, lọc workspace, chống trùng, outbox qua restart |
+| 10.4 | Tự động điều phối lượt qua MCP Events | **ĐÃ GỠ** | `internal/events`, `cwl events`, `cwl connector` bị xoá cùng capability resolver; server không quảng cáo `capabilities.events`; không còn đường tự động |
 | 10.5 | Một lượt Codex tự động đầu-cuối trên máy này | PASS | driver `.tmp/accept/driver.py`: verify → `task.ready` cho `D:\Code` → `task_context` → `task_deliver` → `codex-cli 0.172.0` in `CWL_WEB_TEST_OK`, một task, `DELIVERED` |
 | 10.6 | Tự động điều khiển trình duyệt chatgpt.com | BLOCKED | `AUTOMATIC_WEB_BACKEND_BLOCKED` — cần DOM/phiên đăng nhập, bị cấm có chủ đích |
 
-## 11. MCP Events — từ "có quảng cáo" đến "dùng được" (2026-12-01)
+## 11. MCP Events — đã gỡ (2026-12-01)
 
-Bốn lỗi thật, đọc trực tiếp từ đặc tả
-https://developers.openai.com/plugins/build/mcp-events, không phải sở thích.
+Không còn `internal/events`, `cwl events`, `cwl connector`, capability resolver
+hay `task.ready`. Server không quảng cáo `capabilities.events`, `ProviderState`
+không còn trường `Events`, và không còn cờ `provider.events` để cấu hình sai.
 
 | # | Hạng mục | Kết quả | Bằng chứng |
 |---|---|---|---|
-| 11.1 | `events/*` và discovery nằm **sau** bearer | PASS | `mcp.go`: `mcpserver.Authenticated(tok, events.Wrap(tools, srv))`. Đo trên binary đã cài: `events/list` và `initialize` không token → **401**; có token → `200` và trả `task.ready` + `"events":{}`. `TestEventsRideBehindTheBearer` |
-| 11.2 | `task.ready` cấp quyền cho đúng task đó, không lộ `turn` | PASS | Payload mang capability `cwlcap_…` (32 byte ngẫu nhiên, lưu SHA-256), ràng buộc owner + subscription + callback + task + workspace + policy, TTL 10 phút. `TestTaskReadyCarriesTheTasksOwnGrant`, `TestCapabilityIsBoundOneShotAndRevocable` |
-| 11.3 | Tool nhận `authorization` và chỉ mở đúng task/workspace đã cấp | PASS | `mcpserver.CapabilityResolver`; turn phải báo cùng root; dùng một lần rồi thu hồi. `TestEventCapabilityDrivesOneTask`, `TestCapabilityForAForeignWorkspaceIsRefused` |
-| 11.4 | `events/unsubscribe` đúng dạng đặc tả, idempotent | PASS | Nhận `id` **hoặc** `{name,arguments,delivery.url}`; trả `{}` hai lần; xoá cả delivery đang chờ và capability. `TestUnsubscribeIsIdempotentAndSpecShaped` |
-| 11.5 | Một subscription thuộc về một principal | PASS | `subID(principal, url, name, args)`; `owns()` so với principal từ bearer; người khác không huỷ được. |
-| 11.6 | "Manual approval" đã trả lời thì không hỏi lại từng file | PASS | `NewConnServer` nhận `Trust{Remembered, Remember}` của broker; lệnh không có containment vẫn hỏi. |
-| 11.7 | Chẩn đoán: biết ChatGPT đã gọi gì | PASS | Vòng 64 dòng (`Diagnostics`) chỉ ghi method/mã/subscription, không ghi tham số; in qua `cwl connector` và `status.events.observed`. |
-| 11.8 | `cwl connector` đọc catalog sống bằng bearer của máy | PASS | Chạy thật: 18 tool, `events task.ready advertised`, tunnel id đã lưu. |
-| 11.9 | Chạy cùng phiên Windows (`cwl autostart`) | PASS | Ghi đúng một giá trị `HKCU\...\Run\cwl` = `"<install>\cwl.exe" provider`; thay tại chỗ, xoá sạch. `cwl autostart` hiện `off`. |
-| 11.10 | Một hội thoại Work chat ChatGPT thật đăng ký và trả lời tự động | BLOCKED | Cần chính tài khoản ChatGPT của người vận hành; phiên này không có. Không mô phỏng để gọi là PASS. |
-
-Điều kiện để 11.10 chuyển PASS, không cần thêm mã: cài lại bản mới
-(`cwl install`), mở một Work chat có connector `cwl`, dán hướng dẫn `cwl events
-show`, rồi chạy một lượt Codex. `cwl events list` phải hiện subscription và
-`cwl connector` phải hiện `events/subscribe` đã được gọi — đó là bằng chứng
-giao thức, không phải suy đoán.
+| 11.1 | Gói và lệnh bị xoá | DONE | `git rm -r internal/events internal/cli/events.go internal/cli/connector.go internal/app/events.go` |
+| 11.2 | Không quảng cáo `events` | DONE | `mcpserver.Streamable(nil, …)` trả server thuần; `grep -r "capabilities.*events" internal/mcpserver` rỗng |
+| 11.3 | Turn vẫn tự hoàn tất với harness | PASS | `internal/localapi` turn tests (`TestDeltaTurnCarriesPriorConversation`, `TestOneCodexTurnIsOneTaskAcrossRetries`) |
+| 11.4 | Duyệt thủ công không hỏi lại từng file | PASS | `mcpserver.Trust{Remembered, Remember}` + `TestManualApprovalIsAskedOncePerToolKind` |
+| 11.5 | Chạy cùng phiên Windows (`cwl autostart`) | PASS | `HKCU\...\Run\cwl` = `"<install>\cwl.exe" up`; thay tại chỗ, xoá sạch |
+| 11.6 | Một hội thoại Work chat thật trả lời tự động | **NOT SUPPORTED** | Đường tự động đã bị gỡ; không còn mã nào để kiểm chứng. Bàn giao dán nhãn là toàn bộ route Web |
 
 ## 12. Cổng chất lượng (chạy sau thay đổi cuối)
 
@@ -147,13 +138,14 @@ giao thức, không phải suy đoán.
 | `go mod tidy -diff`, `go mod verify` | sạch / `all modules verified` |
 | `go vet ./...` | sạch |
 | `go test -count=1 ./...` | PASS toàn bộ |
-| `CGO_ENABLED=1 go test -race ./internal/{events,localapi,workspace,mcpserver,app,loopnet}` | PASS cả sáu gói sau thay đổi cuối |
+| `CGO_ENABLED=1 go test -race ./internal/{localapi,workspace,mcpserver,app,loopnet}` | PASS các gói sau thay đổi cuối |
 | `FuzzReadFileWindow` 5 s | PASS, không có crasher |
 | `CGO_ENABLED=0 go build ./...`, `GOOS=linux`/`GOOS=darwin` cross-build, `go build -trimpath ./cmd/cwl` | PASS cả ba; `loopnet` tách `SO_EXCLUSIVEADDRUSE` sang file `windows` |
 | `cwl mcp-probe --invoke workspace_status` | PASS |
-| `cwl connector` (bearer của máy, binary đã cài) | PASS — 18 tool, `task.ready advertised`, tunnel id |
+| `cwl backend check` | PASS — `chatgpt-web` đo capability trên máy này |
+| `cwl versions` / `cwl rollback` | PASS — bản hiện tại + bản lùi, được kiểm chứng khởi động trước khi đổi |
+| `cwl status --json` | PASS — endpoint, backend, release, roots |
 | `cwl autostart` | PASS — báo `off`, không ghi gì khi chưa yêu cầu |
-| Bearer trên endpoint thật (`events/list`, `initialize`) | PASS — không token **401**, có token **200** |
 | `cwl install --check` | PASS 7/7, sha256 `89c89a2a403e` (bản cài khớp `bin/cwl.exe`) |
 
 ## 13. Ổn định sau khi đọc lại đặc tả (STABILIZE-3, 2026-12-01)
@@ -162,7 +154,7 @@ giao thức, không phải suy đoán.
 |---|---|---|---|
 | 13.1 | Lượt Codex gửi delta (`previous_response_id`) vẫn hiện đủ mạch hội thoại trong prompt | PASS | `internal/localapi/store.go` (64 luồng / 400 item / 8 MiB, trong RAM); `TestDeltaTurnCarriesPriorConversation` thấy cả `FIRST-TURN-CONTEXT` lẫn `SECOND-TURN-DELTA`; id lạ ⇒ không ngữ cảnh, không lỗi (`TestStoreDropsAConversationItNeverAnswered`) |
 | 13.2 | Lệnh unattended bị từ chối khi sandbox không cô lập đọc | PASS | `workspace.Policy.ExecRequiresIsolation` + `mcpserver.isolationGate`; `TestUnattendedExecNeedsReadIsolation` |
-| 13.3 | MCP Events không nằm trên đường mặc định | PASS | `provider.events` mặc định `false`: không store, không outbox, log `events: off by default`; subscription cũ báo `off:true` thay vì `active` |
+| 13.3 | MCP Events không nằm trên đường mặc định | PASS (gỡ hẳn) | Package, hai lệnh CLI và capability resolver đã xoá; `ProviderState` không còn trường `Events`; không có cờ nào để cấu hình sai |
 | 13.4 | Dashboard mở bằng cửa sổ WebView2 | PASS (liên kết) / thủ công (cửa sổ) | `internal/host` (Windows: `go-webview2`; nền khác: trình duyệt). Chạy thật: in `http://127.0.0.1:8799/?t=…`, trang trả **401** khi thiếu token; runtime WebView2 `158.0.4370.45` có trên máy. Không tự nhận đã thấy cửa sổ |
 | 13.5 | Build chéo Linux/macOS | PASS | `GOOS=linux CGO_ENABLED=0 go build ./...`, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` |
 | 13.6 | Đo lại so với upstream | PASS | `docs/BENCHMARK.md`: upstream v6.2.1 `7e18e521`, khởi động 5151/454/456 ms so với cwl 84/35/49 ms; upstream không `serve` được khi chưa cấu hình. Không chấm phần tự động hoá trình duyệt vì cwl cố ý không có |
@@ -200,5 +192,5 @@ Chromium dùng lại phiên đăng nhập (`launchPersistentContext`, CDP
 Bearer của Codex. Cả hai bị `AGENTS.md` cấm, và không có API Web hợp lệ nào
 khác tồn tại. Vì thế cwl giữ nguyên nguyên tắc: nó không tự trả lời một lượt
 Codex. Đường thật là bàn giao dán nhãn, `cwl web claim/push/finish`, hoặc
-`task_context`/`task_deliver` qua MCP — và chỉ MCP Events (nay opt-in) mới được
-gọi là tự động ở phía ChatGPT.
+`task_context`/`task_deliver` qua MCP. Không đường nào được gọi là tự động: MCP
+Events đã bị gỡ khỏi bản này.

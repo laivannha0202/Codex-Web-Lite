@@ -18,6 +18,9 @@ except for the race gate.
 | Provider relay cost | 5 sequential `POST /v1/responses` (SSE drained) against a loopback stub standing in for the account; minimum and mean | Python `urllib` against `127.0.0.1:8766` with the bearer |
 | Provider catalog cost | 10 sequential `GET /v1/models` (account list cached) | same loop |
 | CLI startup | `cwl version`, `cwl codex profile` — 5 runs, minimum | `time.perf_counter` around `subprocess.run` |
+| Runtime start (`cwl up`) | detached start until `/control/status` answers 200, fresh `CWL_HOME`, 3 runs | `cwl up --detach` + poll |
+| Runtime stop (`cwl down`) | POST `/control/shutdown` to the health route gone, 3 runs | timestamped `cwl down` |
+| Release switch (`cwl rollback`) | wall clock of the rename-over plus stored proof, 3 runs | timestamped `cwl rollback` |
 
 ## Results (2026-11-29, audit cycle)
 ## Comparison against upstream v6.2.1 (2026-12-01)
@@ -64,6 +67,23 @@ execution), so the table measures the cost of that difference, not a winner.
 | `cwl version` / `cwl codex profile` | 12 ms / 16 ms |
 | `cwl mcp-probe --invoke` | 19 ms |
 | Codex turn overhead (historical: earlier local-backend build, labelled stub) | 2.05 s wall for a tool round trip, provider share ~2 ms; kept as the previous build's record, not a claim about the handoff |
+
+## Manager lifecycle (2026-12-01, manager build)
+
+Fresh `CWL_HOME` under the repo, one free loopback port per run, release binary
+built with `-trimpath -ldflags="-s -w"`.
+
+| Metric | Runs | Result |
+|---|---|---|
+| `cwl up --detach` to `/healthz` 200 | 3 | 571 / 2692 / 791 ms, min 571 ms (first run includes copying the release into the store) |
+| `cwl down` to the port released | 3 | 629 / 227 / 377 ms, min 227 ms |
+| `cwl status` | 3 | 78 ms (one health probe, no listener opened) |
+| `cwl backend check` | 3 | 577–1594 ms; the spread is Codex's own `--version` probe |
+| `cwl rollback` with no previous release | 1 | refused in 60 ms, `no previous release is stored` |
+| `cwl autostart` (logon value) | 1 | `"<install>\cwl.exe" up` |
+
+The manager adds no per-turn cost: it is not on the turn path, and a turn still
+costs one 100 ms poll tick in the provider (`TestTextHandoffRoundTrip`).
 
 ## Notes
 

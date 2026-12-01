@@ -75,9 +75,9 @@ func (m *Manager) RunCodex(ctx context.Context, dir string, args []string) (int,
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return 1, fmt.Errorf("codex: %s is not a directory", dir)
 	}
-	// Only a session needs the provider; `codex --version` must not start one.
+	// Only a session needs the runtime; `codex --version` must not start one.
 	if !metaCommand(args) {
-		if err := m.EnsureProvider(ctx); err != nil {
+		if err := m.EnsureRuntime(ctx); err != nil {
 			return 1, err
 		}
 	}

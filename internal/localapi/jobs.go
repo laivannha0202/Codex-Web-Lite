@@ -17,8 +17,9 @@ import (
 	"time"
 )
 
-// ClaimTTL bounds how long an unclaimed task waits for the operator.
-const ClaimTTL = 10 * time.Minute
+// ClaimTTL bounds how long an unclaimed task waits for the operator. A
+// variable so a test pins the behaviour without waiting ten minutes.
+var ClaimTTL = 10 * time.Minute
 
 // TaskTTL bounds one finished task's record.
 const TaskTTL = 40 * time.Minute
@@ -119,13 +120,6 @@ type Task struct {
 	ToolRoot   string    `json:"-"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
-	// Dispatched records whether an MCP Events subscription was actually handed
-	// this task. False with a live subscription means the delivery is still in
-	// the outbox, and the dashboard says so instead of claiming a dispatch.
-	Dispatched bool `json:"dispatched,omitempty"`
-	// DispatchNote is the one reason a dispatch did not happen, so a failure is
-	// reported inside Codex instead of waiting silently for a paste.
-	DispatchNote string `json:"dispatch_note,omitempty"`
 	// Stage is Phase() as JSON, written by view() so every client shows the
 	// same named state without re-deriving it from the storage string.
 	Stage string `json:"phase,omitempty"`
@@ -136,16 +130,13 @@ type Task struct {
 // `delivered`, `failed`) are their storage form and stay stable so a restart
 // resumes a task it never saw finish.
 //
-//	CREATED → QUEUED → EVENT_SENT → PROCESSING → DELIVERED → COMPLETED
+//	QUEUED → PROCESSING → DELIVERED → COMPLETED
 //
 // CANCELLED, FAILED and EXPIRED are terminal and reachable from any live phase.
 // PROCESSING is set only by a real read of the task through the connector
-// (`task_context`/`task_deliver`), never by a webhook response: a 2xx from the
-// callback says "received", not "a model is working on it".
+// (`task_context`/`task_deliver`).
 const (
-	PhaseCreated    = "CREATED"
 	PhaseQueued     = "QUEUED"
-	PhaseEventSent  = "EVENT_SENT"
 	PhaseProcessing = "PROCESSING"
 	PhaseDelivered  = "DELIVERED"
 	PhaseCompleted  = "COMPLETED"
@@ -158,9 +149,6 @@ const (
 func (t Task) Phase() string {
 	switch t.State {
 	case "new":
-		if t.Dispatched {
-			return PhaseEventSent
-		}
 		return PhaseQueued
 	case "running":
 		return PhaseProcessing
@@ -175,34 +163,6 @@ func (t Task) Phase() string {
 	default:
 		return PhaseFailed
 	}
-}
-
-// Dispatch records the outcome of announcing a task: how many subscriptions it
-// reached, and — when none did — the reason the Codex turn must report.
-func (b *Board) Dispatch(id string, reached int) {
-	t := b.find(id)
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.job.Dispatched = reached > 0
-	if reached == 0 {
-		t.job.DispatchNote = "no live MCP Events subscription"
-	} else {
-		t.job.DispatchNote = ""
-	}
-	t.mu.Unlock()
-}
-
-// NoteDispatch records a dispatch failure the caller explains.
-func (b *Board) NoteDispatch(id, note string) {
-	t := b.find(id)
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.job.DispatchNote = note
-	t.mu.Unlock()
 }
 
 // call is one native tool call waiting for Codex to run it.

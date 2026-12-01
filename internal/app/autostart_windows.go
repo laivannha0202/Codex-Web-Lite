@@ -26,7 +26,7 @@ func AutostartCommand() (string, error) {
 	if exe == "" {
 		return "", errors.New("cwl: no installed binary to start at logon")
 	}
-	return `"` + exe + `" provider`, nil
+	return `"` + exe + `" up`, nil
 }
 
 // AutostartStatus reports the command registered at logon, or "".

@@ -78,13 +78,11 @@ func turnBlock(endpoint, handle string) string {
 	var sb strings.Builder
 	sb.WriteString("## Your turn\n")
 	sb.WriteString("Handle: " + handle + "\n")
-	// The automatic path is an event, not a paste: this turn is announced as
-	// `task.ready` on any MCP Events subscription, and the subscribed
-	// conversation does the work. A paste is only the documented recovery.
+	// This prompt is the handoff itself: whoever acts on it holds the handle,
+	// and the tools resolve that handle to this turn on every call.
 	sb.WriteString("Use your existing `cwl` MCP connector (the one you installed once); do not\n")
-	sb.WriteString("reconfigure it, and there is no new token to add. If you arrived here from\n")
-	sb.WriteString("the `task.ready` event, act as that subscription: call the tools with the\n")
-	sb.WriteString("`task_id` the event carried, and the handle below as `turn`. Call\n")
+	sb.WriteString("reconfigure it, and there is no new token to add. Call the tools with the\n")
+	sb.WriteString("handle below as `turn`. Call\n")
 	sb.WriteString("`task_context` to read this turn again and `task_deliver` once, with the\n")
 	sb.WriteString("complete verified answer, to send it into the Codex task and end it.")
 	if endpoint != "" {

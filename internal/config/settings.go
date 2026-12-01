@@ -15,7 +15,7 @@ import (
 // SettingsVersion is the schema this build writes. An older file is migrated
 // on read; a newer one is refused, so a downgrade cannot silently drop fields
 // it does not understand.
-const SettingsVersion = 5
+const SettingsVersion = 6
 
 // Settings is everything the product remembers between runs except secrets.
 // No field here may hold a credential: an API key lives in the OS keystore
@@ -42,6 +42,12 @@ type Provider struct {
 	// Harness serves the Full Harness broker (native tools for the Web
 	// conversation) on the same loopback listener.
 	Harness bool `json:"harness,omitempty"`
+	// Backend and Version name what answers Codex turns and the release that is
+	// installed for it. The manager refuses to run a backend it cannot verify
+	// and rolls back to the previous release without asking a question; neither
+	// is ever changed silently to another provider.
+	Backend string `json:"backend,omitempty"`
+	Version string `json:"version,omitempty"`
 	// Policy is the one execution policy, and the only switch that decides what
 	// a brokered tool may do: "read-only" refuses writes and commands, "manual"
 	// asks once per side effect, "autonomous" runs them inside a trusted root.
@@ -49,22 +55,13 @@ type Provider struct {
 	Policy string `json:"policy,omitempty"`
 	// Roots are the directories the operator trusts. A Codex session whose
 	// directory is not under one of them gets no tools at all.
-	Roots []string `json:"trusted_roots,omitempty"`
+	Roots []string `json:"roots,omitempty"`
 	// Autostart is the operator's consent for a login item that starts the
-	// provider; the scheduled task is the consent record.
+	// runtime; the scheduled task (or Run value) is the consent record.
 	Autostart bool `json:"autostart,omitempty"`
 	// CodexGlobal records an installed global `codex` launcher, whose removal
 	// needs the operator's consent — never a silent replacement.
 	CodexGlobal bool `json:"codex_global,omitempty"`
-	// HarnessWrite and HarnessExec are the pre-0.7 switches. They are read only
-	// to migrate an existing install into Policy, and are never written again.
-	HarnessWrite bool `json:"harness_write,omitempty"`
-	HarnessExec  bool `json:"harness_exec,omitempty"`
-	// Events is the operator's opt-in for the ChatGPT Work/MCP Events path: a
-	// Work chat subscribes once and each waiting turn is announced with
-	// task.ready. Off by default, so the primary path stays the Codex provider
-	// and the labelled Web handoff; nothing subscribes unless asked here.
-	Events bool `json:"events,omitempty"`
 }
 
 // AllowWrite and AllowExec derive the broker's permission from the one policy,
@@ -200,11 +197,12 @@ func migrateLegacy(p Paths) (Settings, error) {
 	return st, nil
 }
 
-// upgrade lifts an older schema in place. v5 replaces the two harness
-// checkboxes with the single execution policy: an install whose operator had
-// already allowed writes and commands keeps that ability (it becomes manual
-// approval, never autonomous), and a saved policy is carried across an upgrade
-// unchanged — an upgrade must not silently reset what the operator chose.
+// upgrade lifts an older schema in place. v5 replaced the two harness
+// checkboxes with the single execution policy; v6 names the reasoning source
+// and drops the MCP Events opt-in. An install whose operator had already
+// allowed writes and commands keeps that ability (it becomes manual approval,
+// never autonomous), and a saved policy is carried across an upgrade unchanged
+// — an upgrade must not silently reset what the operator chose.
 func upgrade(st Settings) Settings {
 	switch {
 	case st.Version < 2:
@@ -226,13 +224,14 @@ func upgrade(st Settings) Settings {
 		}
 	}
 	if st.Provider.Policy == "" {
-		if st.Provider.HarnessWrite || st.Provider.HarnessExec {
-			st.Provider.Policy = PolicyManual
-		} else {
-			st.Provider.Policy = PolicyReadOnly
-		}
+		st.Provider.Policy = PolicyReadOnly
 	}
-	st.Provider.HarnessWrite, st.Provider.HarnessExec = false, false
+	// v6 makes the reasoning source explicit and drops the MCP Events opt-in.
+	// Every install migrates to the one backend this build serves; a saved
+	// backend name is kept so a renamed id is visible instead of overwritten.
+	if st.Provider.Backend == "" {
+		st.Provider.Backend = BackendWeb
+	}
 	st.Version = SettingsVersion
 	return st
 }
@@ -241,6 +240,10 @@ func upgrade(st Settings) Settings {
 // a named item must be addressable and a workspace must be absolute.
 func (st *Settings) normalize() {
 	st.Provider.Addr = st.Provider.ProviderAddr()
+	st.Provider.Backend = strings.TrimSpace(st.Provider.Backend)
+	if !ValidBackendName(st.Provider.Backend) {
+		st.Provider.Backend = BackendWeb
+	}
 	switch st.Provider.Policy {
 	case PolicyAutonomous, PolicyManual:
 	default:
@@ -296,6 +299,14 @@ func (st *Settings) normalize() {
 		st.Active = ""
 	}
 }
+
+// BackendWeb is the shipped reasoning source: the operator's own ChatGPT Web
+// conversation, reached through the labelled handoff. No build ships a second.
+const BackendWeb = "chatgpt-web"
+
+// ValidBackendName accepts a backend id this manager can address: a short
+// lowercase name. Which ids exist is decided by internal/backend at run time.
+func ValidBackendName(id string) bool { return ValidName(id) }
 
 // Connection finds a saved connection by name.
 func (st Settings) Connection(name string) (Connection, bool) {

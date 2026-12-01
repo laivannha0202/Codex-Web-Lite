@@ -100,13 +100,9 @@ function renderStatus(st) {
 function renderOverview(p) {
   const running = p.running === true;
   $('#ov-provider').textContent = running ? 'đang chạy ' + p.base_url : 'chưa chạy';
-  // What answers the Web half is an event when a conversation subscribed once,
-  // and a paste only when nothing did. Printing "manual" over an active
-  // subscription is the dashboard lying about the product's main route.
-  const ev = p.events || {};
-  $('#ov-web').textContent = ev.active
-    ? 'MCP Events · ' + (ev.subscriptions || []).length + ' đăng ký tự động'
-    : 'chưa đăng ký — bàn giao thủ công (cwl events show)';
+  // The Web half is always the labelled handoff: a conversation answers the
+  // turn the operator pastes. No automatic route ships, so the page says so.
+  $('#ov-web').textContent = 'bàn giao thủ công (cwl web claim)';
   $('#ov-codex').textContent = p.codex && p.codex.bin
     ? (p.codex.version || 'đã cài') + (p.codex.installed ? ' · profile OK' : ' · thiếu profile')
     : 'chưa tìm thấy Codex';

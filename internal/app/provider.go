@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
-	"github.com/laivannha0202/codex-web-lite/internal/events"
 	"github.com/laivannha0202/codex-web-lite/internal/harness"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
 	"github.com/laivannha0202/codex-web-lite/internal/localapi"
@@ -34,11 +33,6 @@ type providerRun struct {
 	// tunnelState reads those two under the manager lock, for the provider's own
 	// status report.
 	tunnelState func() (state, detail string)
-	// events is the MCP Events subscription store and outbox this run owns.
-	events *events.Server
-	// eventsOff records that the operator has the MCP Events path off, so a
-	// subscription stored by an earlier build is reported dormant, not active.
-	eventsOff bool
 }
 
 // ProviderAddr is the loopback endpoint Codex calls.
@@ -78,16 +72,12 @@ type ProviderState struct {
 	Policy      string           `json:"policy"`
 	Roots       []string         `json:"roots,omitempty"`
 	Control     bool             `json:"control_token_set"`
-	// Tools is the loopback endpoint each turn's capability is served on, and
-	// Tunnel is the Secure MCP Tunnel forwarding it (`stopped` when none runs).
+	// Tools is the loopback endpoint a turn's tools are served on, and Tunnel is
+	// the Secure MCP Tunnel forwarding it (`stopped` when none runs).
 	Tools        string            `json:"tools_url,omitempty"`
 	Tunnel       string            `json:"tunnel,omitempty"`
 	TunnelDetail string            `json:"tunnel_detail,omitempty"`
 	Launcher     integration.State `json:"launcher"`
-	// Events is the stored MCP Events subscriptions: non-empty means a ChatGPT
-	// Work chat is told `task.ready` automatically, so the page must not label
-	// this route "manual".
-	Events EventsInfo `json:"events"`
 	// Live echoes the running process's own report. When it is present the page
 	// shows that, because a local struct cannot know what another process does.
 	Live *localapi.StatusReport `json:"live,omitempty"`
@@ -105,7 +95,6 @@ func (m *Manager) Provider(ctx context.Context) ProviderState {
 	st.Control = m.secrets.Has("control-token")
 	st.Policy = cfg.Policy
 	st.Roots = m.harnessRoots()
-	st.Events = m.EventsState()
 	st.Launcher = integration.Status()
 	m.mu.Lock()
 	r := m.provider
@@ -281,7 +270,9 @@ func (m *Manager) harnessRoots() []string {
 	return m.SettingsQuiet().Provider.Roots
 }
 
-// StartProvider launches the loopback provider with its own bearer.
+// StartProvider launches the loopback provider with its own bearer. It refuses
+// to serve a backend that failed its capability check, so the manager never
+// answers Codex with an unverified reasoning source.
 func (m *Manager) StartProvider(ctx context.Context) error {
 	m.mu.Lock()
 	if m.provider != nil {
@@ -289,6 +280,9 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 		return errors.New("app: the model provider is already running")
 	}
 	m.mu.Unlock()
+	if err := m.requireBackend(); err != nil {
+		return err
+	}
 	cfg := m.SettingsQuiet().Provider
 	tok, err := m.ProviderToken()
 	if err != nil {
@@ -336,6 +330,7 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	m.mu.Lock()
 	m.provider = r
 	prov := &localapi.Provider{Token: tok, ControlToken: control, CreatedAt: time.Now()}
+	prov.Shutdown = cancel
 	prov.Log = func(s string) { m.logf("provider: %s", localapi.Redact(s)) }
 	prov.Settings = func() localapi.Settings {
 		st := m.SettingsQuiet().Provider
@@ -355,17 +350,6 @@ func (m *Manager) StartProvider(ctx context.Context) error {
 	}
 	m.prov = prov
 	m.mu.Unlock()
-	if m.SettingsQuiet().Provider.Events {
-		m.startEvents(runCtx, r, prov)
-	} else {
-		// Default path: no subscription store, no event outbox. The provider
-		// still renders the turn and the labelled Web handoff or `cwl web`
-		// delivers the answer; nothing announces turns to a Work chat.
-		m.logf("events: off by default; enable on the provider page for the ChatGPT Work subscription path")
-		// The report must match what actually runs: with the store off, a stored
-		// subscription from an earlier build is dormant, not "automatic".
-		r.eventsOff = true
-	}
 	if r.harness != nil {
 		if err := m.serveTurnTools(runCtx, r); err != nil {
 			// The endpoint is what makes the task tools reachable; without it the
@@ -478,7 +462,7 @@ func (m *Manager) LaunchCodex(ctx context.Context, dir string) (string, error) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("codex: workspace %s is not a directory", dir)
 	}
-	if err := m.EnsureProvider(ctx); err != nil {
+	if err := m.EnsureRuntime(ctx); err != nil {
 		return "", err
 	}
 	tok, err := m.ProviderToken()
@@ -487,7 +471,7 @@ func (m *Manager) LaunchCodex(ctx context.Context, dir string) (string, error) {
 	}
 	cmd := codexCommand(info.Bin, dir, nil, tok)
 	// The connector address the prompt names, for an MCP client the operator
-	// already runs. The turn's own capability arrives inside the prompt.
+	// already runs.
 	cmd.Env = append(cmd.Env, "CWL_MCP_URL="+m.MCPURL())
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("codex: launch: %w", err)

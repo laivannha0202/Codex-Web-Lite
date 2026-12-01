@@ -43,14 +43,20 @@ dùng hằng ngày
   codex-native    Codex gốc, không qua cwl
   cwl web         nhận / trả lượt Codex cho hội thoại ChatGPT Web của bạn
 
+quản lý runtime (không suy luận)
+  cwl up          chạy và giám sát runtime; [--detach] chạy nền rồi trả về
+  cwl down        dừng runtime đang chạy
+  cwl status      endpoint, backend và release đang phục vụ
+  cwl backend     list | check [id] | set <id>: backend thay thế được
+  cwl versions    bản đã cài, bản hiện tại và bản rollback
+  cwl rollback    quay lại bản trước (chỉ sau khi bản đó chạy được)
+
 dịch vụ và chẩn đoán
   cwl provider    phục vụ endpoint Responses loopback cho Codex
   cwl mcp         phục vụ MCP tool (stdio) hoặc qua tunnel (http)
   cwl mcp-probe   liệt kê và gọi thử một tool
   cwl tunnel      chạy tunnel-client chính thức
   cwl codex       profile, diagnose, launch, status của tích hợp Codex
-  cwl connector   đọc thử connector ChatGPT: tool, events, tunnel ngay lúc này
-  cwl events      subscription MCP Events và hàng đợi giao task.ready
   cwl autostart   bật/tắt chạy provider cùng phiên Windows (on|off|status)
   cwl doctor      kiểm tra điều kiện máy, offline
   cwl version     in phiên bản
@@ -97,14 +103,22 @@ func Run(ctx context.Context, env Env, args []string) int {
 		return runProvider(ctx, env, args[1:])
 	case "web":
 		return runWeb(ctx, env, args[1:])
-	case "events":
-		return runEvents(ctx, env, args[1:])
-	case "connector":
-		return runConnector(ctx, env, args[1:])
 	case "autostart":
 		return runAutostart(ctx, env, args[1:])
 	case "codex":
 		return runCodex(ctx, env, args[1:])
+	case "up":
+		return runUp(ctx, env, args[1:])
+	case "down":
+		return runDown(ctx, env, args[1:])
+	case "status":
+		return runStatus(ctx, env, args[1:])
+	case "backend":
+		return runBackend(ctx, env, args[1:])
+	case "versions":
+		return runVersions(env, args[1:])
+	case "rollback":
+		return runRollback(env, args[1:])
 	default:
 		fmt.Fprintf(env.Stderr, "cwl: unknown command %q\n\n"+usage, args[0], Version)
 		return 2

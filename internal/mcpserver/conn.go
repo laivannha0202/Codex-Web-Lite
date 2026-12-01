@@ -32,13 +32,9 @@ const ToolCatalogVersion = "1"
 // consent and the answer delivery — is resolved from the secret `turn` argument
 // every call carries. A handle is the only way to name a turn, so no argument
 // can reach another task, and a task id on its own authorizes nothing.
-func NewConnServer(src TurnSource, approvals *approval.Engine, version string, trust Trust, caps ...CapabilityResolver) *mcp.Server {
+func NewConnServer(src TurnSource, approvals *approval.Engine, version string, trust Trust) *mcp.Server {
 	if version == "" {
 		version = Version
-	}
-	var capResolver CapabilityResolver
-	if len(caps) > 0 {
-		capResolver = caps[0]
 	}
 	var seq atomic.Int64
 	s := mcp.NewServer(&mcp.Implementation{Name: "codex-web-lite", Version: version}, &mcp.ServerOptions{
@@ -49,40 +45,20 @@ func NewConnServer(src TurnSource, approvals *approval.Engine, version string, t
 	// the Web conversation is asked once per tool instead of once per file.
 	// A call that carries a handle is stamped with that handle, so every
 	// handler reads one resolved turn instead of asking a second time. The
-	// catalog lists its tools and nothing else: `events/list` and
-	// `events/subscribe` are protocol methods, not model-callable tools, and
-	// no tool can create a subscription for the host.
+	// catalog lists its tools and nothing else: no tool can invent a turn.
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			ct, ok := req.(*mcp.CallToolRequest)
 			if method != "tools/call" || !ok || ct.Params == nil {
 				return next(ctx, method, req)
 			}
-			handle, _ := argument(ct.Params.Arguments, "turn")
-			capToken := ""
-			if ct.Params != nil {
-				if a, _ := argument(ct.Params.Arguments, "authorization"); a != "" {
-					capToken = a
-				}
-			}
-			if handle == "" && capToken != "" && capResolver != nil {
-				// An event recipient presents the capability minted for its
-				// subscription; it resolves to this turn only, nothing else.
-				if g, ok := capResolver.ResolveCapability(ctx, capToken); ok {
-					// The capability names the task and workspace it was minted
-					// for; the turn it resolves to must be that same binding.
-					if t, ok := src.Bind(ctx, g.Turn); ok && sameWorkspace(t.Root, g.Workspace) && (g.Task == "" || t.Task == g.Task) {
-						handle = g.Turn
-					}
-				}
-			}
-			if handle != "" {
-				ctx = context.WithValue(ctx, turnKey{}, &turnCtx{handle: handle, n: seq.Add(1), capToken: capToken})
+			if handle, _ := argument(ct.Params.Arguments, "turn"); handle != "" {
+				ctx = context.WithValue(ctx, turnKey{}, &turnCtx{handle: handle, n: seq.Add(1)})
 			}
 			return next(ctx, method, req)
 		}
 	})
-	registerConnTools(s, src, approvals, trust, capResolver)
+	registerConnTools(s, src, approvals, trust)
 	return s
 }
 
@@ -91,7 +67,6 @@ func NewConnServer(src TurnSource, approvals *approval.Engine, version string, t
 const connectorInstructions = "cwl is the local coding tool server for the Codex turn you are answering. " +
 	"Every tool takes `turn`: the handle printed in that turn's prompt under `Your turn`. " +
 	"Pass it verbatim; it is the only thing that says which project and which consent apply, and it stops working once the answer is delivered. " +
-	"When a `task.ready` event announced this turn, call these tools with that event's `authorization` (pass it as `authorization`, not `turn`): it is a secure short-lived capability minted for THIS subscriber and this task, bound to the workspace and permission policy; a task id alone does not authorize, it expires, is not replayable, and is not transferable. " +
 	"Read `task_context` first if the task text is not already in this chat, and end with `task_deliver`. " +
 	"Nothing here runs model inference: reasoning happens in this conversation."
 
@@ -99,12 +74,11 @@ const connectorInstructions = "cwl is the local coding tool server for the Codex
 type turnKey struct{}
 
 type turnCtx struct {
-	handle   string
-	n        int64
-	trusted  bool
-	write    bool
-	exec     bool
-	capToken string // event capability used for this call, if any
+	handle  string
+	n       int64
+	trusted bool
+	write   bool
+	exec    bool
 }
 
 // turnOf returns the turn this call is bound to, or the refusal the model reads.
@@ -137,8 +111,7 @@ func argument(args any, key string) (string, bool) {
 }
 
 type turnArgs struct {
-	Turn          string `json:"turn,omitempty" jsonschema:"the handle from this turn's prompt, when you were given the prompt itself"`
-	Authorization string `json:"authorization,omitempty" jsonschema:"the task-bound authorization a task.ready event carried; use it instead of turn when you arrived from an event"`
+	Turn string `json:"turn,omitempty" jsonschema:"the handle from this turn's prompt; the server resolves it to the live turn every call needs"`
 }
 
 // live is the one check the task tools need: the handle still names a waiting
@@ -230,7 +203,7 @@ type connDeliverIn struct {
 }
 
 // registerConnTools adds the fixed catalog.
-func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine, trust Trust, capResolver CapabilityResolver) {
+func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine, trust Trust) {
 	// open resolves the call's turn and opens its workspace for this call only.
 	// done closes it, so a finished turn never keeps a directory handle alive.
 	open := func(ctx context.Context) (*workspace.Workspace, *turnCtx, *mcp.CallToolResult, func()) {
@@ -613,15 +586,13 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "connector_status", Title: "Connector status",
-		Description: "Read-only diagnostic: which connector this is, its tool catalog version and surface, event support, and approval policy. Needs no active Codex turn and exposes no secret, credential, workspace content or task.",
+		Description: "Read-only diagnostic: which connector this is, its tool catalog version and surface, and approval policy. Needs no active Codex turn and exposes no secret, credential, workspace content or task.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in connDiagIn) (*mcp.CallToolResult, any, error) {
 		return structured(map[string]any{
 			"server": "codex-web-lite", "version": Version,
-			"catalog":           ToolCatalogVersion,
-			"events_advertised": true, "event_methods": []string{"events/list", "events/subscribe", "events/unsubscribe"},
-			"event_names":     []string{"task.ready"},
-			"turn_required":   "connector_status needs none; workspace and task tools require a live turn or a task-bound event capability",
+			"catalog":         ToolCatalogVersion,
+			"turn_required":   "connector_status needs none; workspace and task tools require a live turn",
 			"approval_source": approvalSource(approvals, trust),
 			"containment":     "workspace-confined; whether command reads are also confined is measured per host and reported by workspace_status.confinement",
 			"inference":       "none", "credentials": "none",
@@ -666,9 +637,6 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		}
 		if err := src.Deliver(t.handle, in.Text); err != nil {
 			return toolError(err)
-		}
-		if capResolver != nil && t.capToken != "" {
-			capResolver.RevokeCapability(t.capToken) // one-shot: a replayed capability is rejected
 		}
 		return textResult("delivered to the Codex task; the turn is finished and Codex already has the answer")
 	})
