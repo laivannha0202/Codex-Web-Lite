@@ -167,18 +167,38 @@ giao thức, không phải suy đoán.
 | 13.5 | Build chéo Linux/macOS | PASS | `GOOS=linux CGO_ENABLED=0 go build ./...`, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` |
 | 13.6 | Đo lại so với upstream | PASS | `docs/BENCHMARK.md`: upstream v6.2.1 `7e18e521`, khởi động 5151/454/456 ms so với cwl 84/35/49 ms; upstream không `serve` được khi chưa cấu hình. Không chấm phần tự động hoá trình duyệt vì cwl cố ý không có |
 
+## 14. Parity backend upstream v6.2.1 (2026-12-01)
+
+Phân tích từng tệp trong `src/**/*.ts` của `miuuyy/codex-chatgpt-web` @
+`7e18e521`; bản đồ đầy đủ ở `docs/MIGRATION-UPSTREAM.md`.
+
+| # | Hạng mục | Kết quả | Bằng chứng |
+|---|---|---|---|
+| 14.1 | Backend Web thật của upstream dùng gì | BLOCKED | `playwright-core` mở Chromium, `launchPersistentContext(profileDir)` dùng lại phiên đăng nhập, `Page.navigate`/`Network.enable`/`Network.getResponseBody` để đọc câu trả lời. Đây đúng là "browser automation + cookie session reuse" bị `AGENTS.md` cấm. Hoặc đường thứ hai `chatgpt.com/backend-api/codex` với Bearer của Codex — cũng bị cấm ("no model endpoint, no Codex credential") |
+| 14.2 | Đường thay thế không cần phiên/credential | BLOCKED | Không tồn tại: ChatGPT không có API Responses công khai cho gói Web, `api.openai.com` là API trả phí. Không thay thế ngầm (§0 của bản đồ) |
+| 14.3 | Tool compaction `/v1/responses/compact` + `compaction_trigger` | PASS | `internal/localapi/compact.go`; `TestCompactInstallsASummaryAsHistory` (lịch sử thay thế = tóm tắt + tin nhắn người dùng gần nhất, transcript tool cũ bị bỏ), `TestCompactWithoutASummaryFailsLoudly` (503, không giả nhận đã nén) |
+| 14.4 | Item `compaction`/`context_compaction` khi replay | PASS | `internal/localapi/items.go` `compactionText`: envelope `ocx1:` đọc được thì đưa nguyên văn, blob chỉ OpenAI đọc được thì ghi rõ "không đọc được" thay vì lặng lẽ bỏ. `TestCompactionItemIsTextForTheConversation` |
+| 14.5 | Attachment `input_image` | PASS (text-only, có kiểm soát) | `itemText`: ảnh inline hợp lệ ≤1 MiB đúng chữ ký PNG/JPEG/GIF/RIFF được chép vào prompt; ảnh remote/quá lớn và `input_file` được **nêu tên** chứ không bỏ im lặng. `TestImagesRideTheTurnOnlyWhenCarryable` |
+| 14.6 | Streaming / cancel / retry | PASS (đã có) | `sink.emit` + `TestTextHandoffRoundTrip`, `TestCancelEndsTheTurn`, `TestRetriedTurnReturnsTheRecordedAnswer` |
+| 14.7 | Native capability broker + approval | PASS (đã có) | `internal/harness` (`AcquireIn`/`Invoke`), `mcpserver` approval + `isolationGate`; `TestUnattendedExecNeedsReadIsolation` |
+| 14.8 | Một lượt Codex thật nhận câu trả lời backend thật tự động | BLOCKED | phụ thuộc 14.1/14.2; không có đường hợp lệ nào để tự trả lời. Bàn giao dán nhãn và `task_deliver` vẫn là đường thật, không gọi là tự động |
+
 ## Tổng kết
 
 | Kết quả | Số hạng mục |
 |---|---|
-| PASS | 59 (53 + 6 hạng mục ở §13) |
-| BLOCKED | 3 (9.3 poll tunnel thật, 10.6 điều khiển trình duyệt, 11.10 subscription trong Work chat thật) |
+| PASS | 64 (53 + 6 ở §13 + 5 ở §14) |
+| BLOCKED | 6 (9.3 poll tunnel thật, 10.6 điều khiển trình duyệt, 11.10 subscription trong Work chat thật, 14.1 backend Web của upstream, 14.2 đường thay thế, 14.8 một lượt Codex thật tự động) |
 | NOT TESTED | 1 (4.2 Claim qua trình duyệt thật; cửa sổ WebView2 chưa được quan sát thủ công) |
 | NOT SUPPORTED | 1 (8.4 streaming WebSocket, theo thiết kế) |
 | FAIL | 0 |
 
 Không hạng mục nào được gọi là PASS khi chưa có lần chạy thật trong phiên này.
-Ba mục còn chặn không phải lỗi mã: khoá runtime control-plane, tài khoản ChatGPT
-của người vận hành, và phần điều khiển trình duyệt mà đề bài nghiêm cấm thực hiện.
-Đường tự động thật vẫn là **MCP Events**, nay phải bật có chủ đích
-(`provider.events`); mặc định là bàn giao dán nhãn rõ.
+Chặn lớn nhất là cấu trúc, không phải lỗi mã: backend tự động của upstream là
+Chromium dùng lại phiên đăng nhập (`launchPersistentContext`, CDP
+`Network.getResponseBody`) hoặc gọi thẳng `chatgpt.com/backend-api/codex` bằng
+Bearer của Codex. Cả hai bị `AGENTS.md` cấm, và không có API Web hợp lệ nào
+khác tồn tại. Vì thế cwl giữ nguyên nguyên tắc: nó không tự trả lời một lượt
+Codex. Đường thật là bàn giao dán nhãn, `cwl web claim/push/finish`, hoặc
+`task_context`/`task_deliver` qua MCP — và chỉ MCP Events (nay opt-in) mới được
+gọi là tự động ở phía ChatGPT.

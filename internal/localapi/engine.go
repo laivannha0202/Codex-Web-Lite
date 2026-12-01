@@ -208,6 +208,9 @@ func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", p.auth(p.models))
 	mux.HandleFunc("/v1/responses", p.auth(p.responses))
+	// Codex's remote compaction. Same handoff; the answer becomes the retained
+	// history, so it is routed before the "/v1/responses/" prefix handler.
+	mux.HandleFunc("/v1/responses/compact", p.auth(p.compaction))
 	mux.HandleFunc("/v1/responses/", p.auth(p.cancelRoute))
 	mux.HandleFunc("/control/tasks", p.control(p.tasks))
 	mux.HandleFunc("/control/claim", p.control(p.claim))
@@ -320,10 +323,20 @@ type request struct {
 	// PreviousResponseID is the Responses protocol's context continuation: this
 	// turn's input is a delta on the conversation that response id answered.
 	PreviousResponseID string `json:"previous_response_id"`
+	// Compact marks the answer as the post-compaction history rather than a task
+	// answer; the summary itself still comes from the Web conversation.
+	Compact bool `json:"-"`
 }
 
 // responses hands one turn over and streams the Web answer back.
-func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
+func (p *Provider) responses(w http.ResponseWriter, r *http.Request) { p.serveTurn(w, r, false) }
+
+// compaction serves Codex's /responses/compact: same handoff, but the answer is
+// installed as the thread's replacement history instead of being returned as
+// an assistant message.
+func (p *Provider) compaction(w http.ResponseWriter, r *http.Request) { p.serveTurn(w, r, true) }
+
+func (p *Provider) serveTurn(w http.ResponseWriter, r *http.Request, compact bool) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
@@ -342,6 +355,7 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "malformed request body: "+err.Error())
 		return
 	}
+	in.Compact = compact || isCompactionRequest(in, inputItems(in))
 	if _, err := p.Catalog(r.Context()).Resolve(in.Model); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error()+"; run `cwl codex install` then restart Codex")
 		return
@@ -404,7 +418,8 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, turn: p.Turns, toolsURL: p.toolsEndpoint()}
+	s := &sink{w: w, stream: in.Stream, model: in.Model, id: id, broker: p.Harness, turn: p.Turns, toolsURL: p.toolsEndpoint(),
+		compact: in.Compact, conversation: view.Items}
 	// The harness path (native tools for the Web conversation) or a turn that
 	// declared no tools: either way Codex must not be told it has a tool
 	// surface this backend will never dispatch.
@@ -447,6 +462,13 @@ type sink struct {
 	grant  string
 	turn   TurnBridge
 	notes  []string
+	// compact turns the answer into replacement history; conversation is the
+	// thread it was rendered from, so the retained messages match the summary.
+	compact bool
+	// summary keeps the compaction answer across closeText, which clears the
+	// message builder every round.
+	summary      strings.Builder
+	conversation []map[string]any
 	// toolsURL is where this provider serves a turn's tools, or "".
 	toolsURL string
 }
@@ -511,6 +533,9 @@ func (s *sink) textOut(add string) {
 		s.items[s.textIdx]["content"] = []any{map[string]any{"type": "output_text", "text": s.text.String() + add, "annotations": []any{}}}
 	}
 	s.text.WriteString(add)
+	if s.compact {
+		s.summary.WriteString(add)
+	}
 	s.emit("response.output_text.delta", map[string]any{
 		"item_id": s.msgID, "output_index": s.textIdx, "content_index": 0, "delta": add,
 	})
@@ -611,6 +636,13 @@ func renderToolResult(res *ToolResult) string {
 }
 
 func (s *sink) complete(status string) {
+	if s.compact {
+		// A compaction answer is written after the history is rebuilt; sending it
+		// now would report the raw summary as the turn's output.
+		s.closeText()
+		s.ending = status
+		return
+	}
 	s.closeText()
 	s.ending = status
 	if !s.stream {
@@ -650,8 +682,35 @@ func (s *sink) fail(msg string) {
 }
 
 // drive mirrors the task into the Codex response until the Web conversation
-// answers, asks for a tool, or ends.
+// answers, asks for a tool, or ends. A compaction turn keeps only the summary
+// and the recent user messages: that is the history Codex installs next.
 func (s *sink) drive(ctx context.Context, b *Board, id string) error {
+	if err := s.driveTurn(ctx, b, id); err != nil {
+		return err
+	}
+	if s.compact {
+		s.closeText()
+		summary := strings.TrimSpace(s.summary.String())
+		if summary == "" {
+			return errors.New("the Web conversation returned no summary, so the thread was not compacted")
+		}
+		s.items = compactOutput(s.conversation, summary)
+		// The raw summary is scaffolding for the rebuilt history, not output.
+		s.closeText()
+		s.text.Reset()
+		s.textSeen = false
+		if !s.stream {
+			writeJSON(s.w, http.StatusOK, s.response("completed"))
+			return nil
+		}
+		s.emit("response.completed", map[string]any{"response": s.response("completed")})
+		return nil
+	}
+	return nil
+}
+
+// driveTurn is the round loop: drain prose, run or forward tool calls, and wait.
+func (s *sink) driveTurn(ctx context.Context, b *Board, id string) error {
 	// The handle exists before the prompt is rendered, so the first request the
 	// conversation makes already names its own turn and its own workspace. It is
 	// a tool argument, not a bearer: the connector's Authorization header cannot
@@ -956,10 +1015,23 @@ func renderPrompt(in request, harness bool, before []map[string]any) (string, []
 		}
 		items = append(items, delta...)
 	}
+	if in.Compact {
+		// A compaction turn asks for a checkpoint, not for the task.
+		b.WriteString("## Context checkpoint\n")
+		b.WriteString(compactTaskText + "\n")
+	}
 	b.WriteString("## Task\n")
 	for _, it := range items {
 		typ, _ := it["type"].(string)
 		switch typ {
+		case "compaction", "compaction_summary", "context_compaction":
+			// A replayed summary is the thread's only memory after compaction; an
+			// empty one is codex-rs's local marker and carries no text.
+			enc, _ := it["encrypted_content"].(string)
+			if typ == "context_compaction" && enc == "" {
+				continue
+			}
+			b.WriteString("\n### summary of the earlier conversation\n" + compactionText(enc) + "\n")
 		case "function_call":
 			name, _ := it["name"].(string)
 			args, _ := it["arguments"].(string)
@@ -1006,8 +1078,24 @@ func itemText(it map[string]any) string {
 			continue
 		}
 		switch t, _ := m["type"].(string); t {
+		case "input_file":
+			ref, _ := m["file_id"].(string)
+			if ref == "" {
+				ref, _ = m["filename"].(string)
+			}
+			if ref == "" {
+				ref = "?"
+			}
+			parts = append(parts, "[a file was attached: "+ref+"; cwl does not copy its bytes]")
 		case "input_image", "image":
-			parts = append(parts, "[an image was attached to this turn; cwl does not copy image bytes — attach it in the Web chat yourself if the answer needs it]")
+			// Attachments are part of the turn. cwl copies only small, well-formed
+			// images it can name honestly; anything else is stated, not guessed.
+			if u, _ := m["image_url"].(string); inlineImageOK(u) {
+				parts = append(parts, u)
+				continue
+			}
+			parts = append(parts, "[an image was attached but its bytes were not copied; attach it in the Web chat]")
+
 		case "refusal":
 			if s, _ := m["refusal"].(string); s != "" {
 				parts = append(parts, s)

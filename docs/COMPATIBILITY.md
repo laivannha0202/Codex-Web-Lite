@@ -41,6 +41,9 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | No inference in the binary | `go list -deps ./cmd/cwl` contains no `internal/{auth,session,rpc,codex}`; no inference endpoint text in the product packages (`TestProductPathHasNoInferenceOrCredentials`) | PASS |
 | Race detector | `go test -race ./internal/...` with mingw-w64 gcc | PASS |
 | Fuzz | `FuzzPatchPaths` 1.7 M execs / 10 s, `FuzzReadFileWindow` 321 k execs / 10 s, no crashers | PASS |
+| Remote compaction (`POST /v1/responses/compact`) | `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success | PASS |
+| Replayed compaction item | `TestCompactionItemIsTextForTheConversation`: an `ocx1:` summary is read back, an OpenAI-only blob is named as opaque | PASS |
+| Attachments on a handoff turn | `TestImagesRideTheTurnOnlyWhenCarryable`: small inline PNG/JPEG/GIF/RIFF is carried, remote/oversized images and files are named, never silently dropped | PASS (text-only) |
 | Cross-build | `CGO_ENABLED=0` linux/amd64, darwin/arm64, windows/arm64 | PASS |
 | First-run setup | fresh `CWL_HOME`: wizard names the three missing pieces (workspace, connection, key); sample workspace `<CWL_HOME>\workspace` seeded so nothing personal is touched (`seedSampleWorkspace`) | PASS |
 | Dashboard end-to-end (real browser) | Chromium: workspace create (unicode + space path), relative path refused, connection save/edit/delete guards (409 while running), key saved via DPAPI with the input cleared, start/stop/reconnect, log filters, diagnostics, dark/light, 390 px viewport without horizontal overflow | PASS |
@@ -118,12 +121,16 @@ unproven and is reported as `starting`, never as `ready`.
 | Unattended exec needs read isolation | `TestUnattendedExecNeedsReadIsolation`: `ExecRequiresIsolation` + `isolationGate` refuse on a host whose sandbox bounds writes only | PASS |
 | MCP Events off by default | `provider.events` unset ⇒ no store, no outbox, `events: off by default` logged, dormant subscription reported `off:true` | PASS |
 | Dashboard window | `cwl ui` printed the loopback link and started; the page answered `401` without its one-time `?t=` token. WebView2 runtime `158.0.4370.45` is installed; a manual run of the window itself is left to the operator | PASS (link) / manual (window) |
-| Cross-build | `GOOS=linux CGO_ENABLED=0 go build ./...` and `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` both succeed after the `loopnet` split | PASS |
+\| Remote compaction (`POST /v1/responses/compact`) \| `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success \| PASS \|
+| Replayed compaction item \| `TestCompactionItemIsTextForTheConversation`: an `ocx1:` summary is read back, an OpenAI-only blob is named as opaque \| PASS \|
+| Attachments on a handoff turn \| `TestImagesRideTheTurnOnlyWhenCarryable`: small inline PNG/JPEG/GIF/RIFF is carried, remote/oversized images and files are named, never silently dropped \| PASS (text-only) \|
+ GOARCH=arm64 CGO_ENABLED=0 go build ./...` both succeed after the `loopnet` split | PASS |
 
 ## C. Deliberately absent
 
 | Not implemented | Why |
 |---|---|
+| Browser-driven Web backend (upstream `v6.2.1`) | Its adapter drives Chromium with the operator's signed-in profile (`chromium.launchPersistentContext`, CDP `Network.getResponseBody`) or calls `chatgpt.com/backend-api/codex` with Codex's bearer. Both are browser automation / credential reuse / model endpoints, refused by `AGENTS.md`; see `docs/MIGRATION-UPSTREAM.md` §0 |
 | Local inference inside the MCP binary | ChatGPT is the model there; the provider is a separate endpoint package (`internal/localapi`) that `cmd/cwl`'s tool packages cannot import (`TestToolServerCannotReachTheModelProvider`) |
 | Hosted inference of any kind | cwl calls no model endpoint; the reasoning happens in the operator's own ChatGPT Web conversation, and nothing is substituted when that conversation is absent |
 | Codex binary patching / `auth.json` editing | The integration is one profile file plus a catalog; Codex does its own auth for its own providers |
