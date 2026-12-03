@@ -144,12 +144,15 @@ chính task Web ở lượt sau, nên một lượt Codex đi được nhiều v
 Tool đã được gọi từng có duyệt theo chính sách; văn bản kèm một `tool_call` được
 bỏ để lượt sau không lặp lại.
 
-## Hai nửa giao thức
+## Ba đường giao thức
 
 - **Provider Responses** (`cwl provider`, mặc định `127.0.0.1:8766`) — Codex
   chọn `cwl-web`; mỗi lượt thành một task bàn giao cho hội thoại Web của bạn.
 - **MCP tool server** (`cwl mcp`, `cwl tunnel`) — đường MCP trực tiếp cho
   ChatGPT khi bạn có Secure MCP Tunnel; độc lập với provider.
+- **ChatGPT Plan** (`cwl plan`, proxy mặc định `127.0.0.1:8768`) — OAuth chính
+  thức (SIWC), model thật của tài khoản, Codex native giữ nguyên harness,
+  sandbox, approval và subagent.
 
 Ba khoá riêng biệt, không khoá nào thay được khoá kia:
 
@@ -166,7 +169,48 @@ cwl doctor                                :: kiểm tra máy, không gọi mạn
 
 Khi chạy `cwl tunnel`, key lẫn token MCP chỉ đi vào tiến trình con bằng biến môi
 trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên tắt
-`cwl.exe` là `tunnel-client` chết theo.
+`cwl.exe` là `tunnel-client` chết theo. Runtime API key có thể lưu trong keystore
+của tài khoản đang đăng nhập:
+
+```bat
+cwl tunnel key set       :: đọc key từ stdin, không đưa lên argv
+cwl tunnel key status    :: chỉ in nguồn key, không in giá trị
+cwl tunnel key forget
+```
+
+## ChatGPT Plan (SIWC)
+
+Đây là đường **chính thức** để dùng quyền lợi ChatGPT Plan làm nguồn suy luận cho
+Codex, không phải điều khiển chatgpt.com. `cwl` đăng ký OAuth động + PKCE, xác
+minh ID token bằng JWKS/issuer/audience/nonce/subject, lưu grant theo từng tài
+khoản trong keystore HĐH, tự refresh trước khi hết hạn và thu hồi qua
+`revocation_endpoint` khi đăng xuất.
+
+```bat
+cwl plan login                 :: mở trình duyệt hệ thống để bạn tự đồng ý
+cwl plan status                :: tài khoản, model, proxy, profile (không in token)
+cwl plan models                :: danh sách model thật của tài khoản
+cwl plan install               :: ghi profile cwl-plan + catalog + 3 subagent
+cwl plan codex                 :: chạy Codex native qua proxy loopback
+cwl plan infer MODEL < prompt.txt
+cwl plan logout                :: thu hồi từ xa rồi xoá credential cục bộ
+```
+
+Ở đường mặc định (`cwl plan codex`/`serve`), Codex chỉ nhận bearer loopback
+`CWL_PLAN_LOCAL_TOKEN`; access token, refresh token và ID token không đi vào argv,
+log, biến môi trường của Codex hay tool shell. Riêng `cwl plan app-server` (đường
+nâng cao theo tài liệu Codex) truyền `ACCESS_TOKEN` chỉ cho tiến trình app-server,
+và chính sách môi trường của shell loại các biến dạng token.
+Catalog được ghép với catalog bundled của Codex để giữ `multi_agent_version` và
+harness subagent, thay vì tự bịa khả năng của model. Nếu tài khoản thiếu scope
+`chatgpt.tokens.use.direct`, đăng nhập vẫn hợp lệ nhưng mọi suy luận bị từ chối
+cho tới khi bạn cấp quyền lại. Không có API key, cookie, private endpoint, xoay
+tài khoản, né quota hay fallback sang model/billing khác.
+
+Trạng thái trên máy này: luồng OAuth/PKCE/OIDC, refresh, proxy, catalog, profile,
+subagent và tunnel key đã có test; **đăng nhập thật, entitlement, `/models` thật,
+suy luận thật, subagent thật và tunnel thật cần tài khoản của bạn nên đang
+`BLOCKED`**, không được báo PASS.
 
 ## Ranh giới
 
@@ -176,14 +220,15 @@ trường; tiến trình con nằm trong job object `KILL_ON_JOB_CLOSE`, nên t�
 | MCP đầy đủ (đọc + ghi) | Business / Enterprise / Edu |
 | Pro / Plus | Đọc (read/fetch) theo tài liệu trợ giúp |
 | Free | Không được liệt kê |
-| Suy luận, compaction, subagent của Codex native | Nguyên bản của Codex; `cwl provider` chỉ đổi nơi lấy model |
-| Dùng gói ChatGPT làm backend suy luận cho Codex | **NOT SUPPORTED** — không có giao diện chính thức |
+| Suy luận, compaction, subagent của Codex native | Nguyên bản của Codex; `cwl provider`/`cwl plan` chỉ đổi nơi lấy model |
+| Dùng gói ChatGPT làm backend qua **SIWC OAuth chính thức** | **PASS phần mã nguồn/test**; live entitlement `BLOCKED` — cần tài khoản |
+| Điều khiển chatgpt.com bằng DOM/cookie để lấy suy luận | **NOT SUPPORTED** — `AUTOMATIC_WEB_BACKEND_BLOCKED` |
 
 ## Tài liệu
 
 | File | Vai trò |
 |---|---|
-| `PROJECT_SPEC.md` | Đặc tả 5.0 (MCP-native + provider cục bộ cho Codex) |
+| `PROJECT_SPEC.md` | Đặc tả 8.0 (MCP-native + Web handoff + ChatGPT Plan SIWC) |
 | `AGENTS.md` | Quy tắc kỹ thuật và bảo mật |
 | `docs/UPSTREAM.md` | Nguồn chính thức đã đọc, commit đã ghim |
 | `docs/COMPATIBILITY.md` | Ma trận PASS/BLOCKED/NOT SUPPORTED |

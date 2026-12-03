@@ -149,8 +149,14 @@ func TestTrustedRootsDecideTheWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second root refused: %v", err)
 	}
-	if g.Workspace != b2 {
-		t.Fatalf("workspace = %q, want %q", g.Workspace, b2)
+	// The broker resolves the directory to its real path; on Windows that may
+	// expand an 8.3 component such as LAIVAN~1.
+	want, err := filepath.EvalSymlinks(b2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Workspace != want {
+		t.Fatalf("workspace = %q, want %q", g.Workspace, want)
 	}
 	if _, err := b.AcquireIn(ctx, "resp_b", inside); err != nil {
 		t.Fatalf("subdirectory of a trusted root refused: %v", err)

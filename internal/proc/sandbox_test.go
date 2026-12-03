@@ -38,7 +38,10 @@ func runIn(t *testing.T, sb *proc.Sandbox, command string) (string, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	exe, args, extra := sb.Command(command)
+	exe, args, extra, err := sb.Command(command)
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
 	p, err := proc.Start(ctx, exe, sb.Workdir, args, append(proc.ChildEnv(), extra...))
 	if err != nil {
 		t.Fatalf("start: %v", err)

@@ -30,6 +30,33 @@ Reference modes: browser-only, full MCP harness, manual Zero Risk. Only its manu
 
 Find exact paths from the chosen tag/tree; they may move. Starting points: `codex-rs/app-server-protocol/`, `codex-rs/app-server/`, `codex-rs/codex-api/src/sse/responses.rs`, `codex-rs/core/src/compact_remote_v2.rs`, provider configuration, native tools/approvals, sandbox tests, thread/turn handling and model provider schemas. Use app-server protocol generation or documented schema export where available; inspect native tests for JSON-RPC field names, cancellation, permission and terminal status. Do not guess or hardcode protocol versions based on examples alone.
 
+## B2. Official Sign in with ChatGPT (SIWC) plan route
+
+Read 2026-12-03 for `internal/chatgptplan`; the code pins the endpoints it uses,
+and the discovery document is the authority for issuer, authorization, token,
+JWKS and revocation URLs:
+
+- https://developers.openai.com/siwc/token-sharing-open-source
+- https://developers.openai.com/siwc/token-sharing-open-source/sign-in
+- https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions
+- https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server
+- https://auth.openai.com/.well-known/openid-configuration
+- https://developers.openai.com/codex/concepts/subagents
+
+The documented contract used here: dynamic registration with
+`client_id=dynamic_agent_client` and a stable `ext_agent_host_id`; scopes
+`openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`;
+`resource=api.openai.com/v1`; PKCE S256 with fresh state/nonce; ID-token
+verification against JWKS, issuer, audience and nonce; `store:false` +
+`stream:true` on Responses; only `response.completed` is success. Account
+credentials are stored per registration, never merged across accounts. Custom
+subagents are standalone TOMLs under `CODEX_HOME/agents/` with `name`,
+`description` and `developer_instructions`.
+
+Not used, and refused by `AGENTS.md`: consumer `chatgpt.com` cookies or sessions,
+private `backend-api` endpoints, browser DOM automation, account rotation, quota
+evasion and silent API-key/billing fallback.
+
 ## C. ChatGPT Web handoff (the provider's only route)
 
 The provider performs **no** inference and calls **no** model endpoint. The

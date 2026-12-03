@@ -93,6 +93,49 @@ task, so one Codex turn can span several rounds. The tool's policy is the one
 explained below; text sent together with a tool call is dropped, so the
 conversation should finish with prose only.
 
+## ChatGPT Plan route (official SIWC, opt-in)
+
+The Web handoff above needs you to paste each turn. The plan route is the
+official OAuth alternative: Codex still runs its own harness, sandbox, approvals
+and subagents, but the model comes from your ChatGPT plan through a loopback
+proxy that `cwl` owns.
+
+```bat
+cwl plan login                 :: opens the system browser for your own consent
+cwl plan status                :: account, model, proxy, profile; never prints tokens
+cwl plan models                :: the account's real, visible models
+cwl plan install               :: writes cwl-plan profile + catalog + 3 subagents
+cwl plan codex                 :: starts the proxy if needed, then native Codex
+cwl plan logout                :: remote revocation, then local deletion
+```
+
+The proxy listens on `127.0.0.1:8768` by default, separate from the Web provider
+(`8766`) and its harness MCP endpoint (`8767`), so both routes can run at once.
+Codex receives only `CWL_PLAN_LOCAL_TOKEN`, a loopback bearer; the ChatGPT access,
+refresh and ID tokens stay in the OS keystore and never enter argv, logs, Codex's
+environment or a shell tool. The generated catalog merges your account's model
+slugs with Codex's own bundled capability rows, which is what keeps
+`multi_agent_version` and the native `spawn_agent` harness enabled.
+
+`cwl plan login` requires the `chatgpt.tokens.use.direct` scope. A login without
+it is kept as identity-only (`plan_enabled=false`) and every inference call is
+refused until you reauthorize. There is no API-key, cookie, private-endpoint,
+account-rotation, quota-evasion or model/billing fallback. Live consent,
+entitlement, `/models` and inference need your account and are reported
+`BLOCKED` until you run them; the source, offline profile and a real-Codex mock
+smoke are covered by tests.
+
+Tunnel runtime key (optional, used by `cwl tunnel`):
+
+```bat
+cwl tunnel key set       :: reads the key from stdin, never argv
+cwl tunnel key status    :: prints only the source
+cwl tunnel key forget
+```
+
+An explicit `CONTROL_PLANE_API_KEY` environment variable still wins over the
+saved key.
+
 ## The one policy
 
 `read-only` refuses writes and commands. `manual` asks once per tool kind and

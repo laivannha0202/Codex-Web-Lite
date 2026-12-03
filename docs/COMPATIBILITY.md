@@ -38,7 +38,7 @@ identity or platform not available here. `NOT SUPPORTED` = deliberately absent.
 | Tunnel supervisor, real client, invalid key | `cwl tunnel` read-only: cwl `/healthz` 200, client `/healthz` 200, `/readyz` 200, client reports `startup catalog failed` and no poll; cwl reports `starting`, never `ready` | PASS (fail-closed) |
 | Doctor args | `--control-plane.tunnel-id`, `env:` key reference and `--mcp.server-url` so the client validates the MCP target (`TestDoctorArgsReferenceSecrets`) | PASS |
 | `cwl doctor` | offline rows, exit 0 (`TestDoctorRunsOffline`) | PASS |
-| No inference in the binary | `go list -deps ./cmd/cwl` contains no `internal/{auth,session,rpc,codex}`; no inference endpoint text in the product packages (`TestProductPathHasNoInferenceOrCredentials`) | PASS |
+| MCP tool path holds no model client | `go list -deps` on `internal/{mcpserver,workspace,tunnel,proc}` contains neither `internal/localapi` nor `internal/chatgptplan`; no inference endpoint text in those packages (`TestMCPPathHasNoInferenceOrCredentials`, `TestToolServerCannotReachTheModelProvider`). `cmd/cwl` is the composition root and intentionally reaches both providers | PASS |
 | Race detector | `go test -race ./internal/...` with mingw-w64 gcc | PASS |
 | Fuzz | `FuzzPatchPaths` 1.7 M execs / 10 s, `FuzzReadFileWindow` 321 k execs / 10 s, no crashers | PASS |
 | Remote compaction (`POST /v1/responses/compact`) | `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success | PASS |
@@ -123,10 +123,40 @@ unproven and is reported as `starting`, never as `ready`.
 | Manager lifecycle | `cwl up --detach` → `/healthz` 200 → `cwl down` releases the port; `cwl status --json` reports backend/release/roots | PASS (smoke on this host) |
 | Release store and rollback | `TestVersionStoreActivatesAndRollsBack`, `TestInstallAndVerifyLeavesCurrentOnAFailedCandidate`, `TestCollectKeepsCurrentAndPrevious`, `TestReconcileRestoresTheRunningCopy` | PASS |
 | Dashboard window | `cwl ui` printed the loopback link and started; the page answered `401` without its one-time `?t=` token. WebView2 runtime `158.0.4370.45` is installed; a manual run of the window itself is left to the operator | PASS (link) / manual (window) |
-\| Remote compaction (`POST /v1/responses/compact`) \| `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success \| PASS \|
-| Replayed compaction item \| `TestCompactionItemIsTextForTheConversation`: an `ocx1:` summary is read back, an OpenAI-only blob is named as opaque \| PASS \|
-| Attachments on a handoff turn \| `TestImagesRideTheTurnOnlyWhenCarryable`: small inline PNG/JPEG/GIF/RIFF is carried, remote/oversized images and files are named, never silently dropped \| PASS (text-only) \|
- GOARCH=arm64 CGO_ENABLED=0 go build ./...` both succeed after the `loopnet` split | PASS |
+| Remote compaction (`POST /v1/responses/compact`) | `TestCompactInstallsASummaryAsHistory`, `TestCompactWithoutASummaryFailsLoudly`: the installed history is the Web summary plus recent user messages; an empty summary is a 503, never a silent success | PASS |
+| Replayed compaction item | `TestCompactionItemIsTextForTheConversation`: an `ocx1:` summary is read back, an OpenAI-only blob is named as opaque | PASS |
+| Attachments on a handoff turn | `TestImagesRideTheTurnOnlyWhenCarryable`: small inline PNG/JPEG/GIF/RIFF is carried, remote/oversized images and files are named, never silently dropped | PASS (text-only) |
+| Cross-build | `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...` and `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./...` both succeed after the `loopnet` split | PASS |
+
+## B4. ChatGPT Plan provider — official SIWC route (PLAN-1, this session)
+
+Environment addition: `codex-cli 0.173.0-alpha.4.1`, `go-oidc` v3.16.0, Windows
+DPAPI vault. `PASS` below means a local test or an offline/mock run; a live
+account row is never promoted to PASS.
+
+| Capability | Evidence | Status |
+|---|---|---|
+| OAuth + PKCE + state/nonce | `internal/chatgptplan/signin_test.go`: wrong state, reused code, wrong nonce and missing `chatgpt.tokens.use.direct` are refused | PASS (local) |
+| OIDC verification | `oidc_test.go`: `go-oidc` checks signature, issuer, audience, expiry, nonce, subject; forged and wrong-audience tokens refused | PASS (local) |
+| Per-account encrypted grant | `store_test.go`: one vault record per account, metadata only in `accounts.json`, 0600/private state, no token in list/status output | PASS (local) |
+| Refresh rotation under a lock | `TestEnsureGrantRefreshesBeforeExpiry`, `TestEnsureGrantRefreshIsSerialized`: rotated refresh token saved before use; concurrent refreshes serialized across processes | PASS (local) |
+| Scope gate | `TestExchangeKeepsIdentityWithoutPlanScope`, `TestEnsureGrantRefusesDisabledPlan`, `TestEnsureGrantRefusesDowngradedRefresh`: identity-only login and a refresh that loses the scope are refused for inference | PASS (local) |
+| Account model discovery | `TestModelsAndStream`: `visibility=list` only, duplicates removed, server order kept, empty list is an error | PASS (local) |
+| Loopback Responses proxy | `proxy_test.go`: loopback-only, constant-time bearer, forced `store:false`/`stream:true`, `previous_response_id` refused, SSE flush, terminal `response.*`, one 401 refresh retry | PASS (local) |
+| Revocation | `revoke_test.go`: discovery endpoint only, correct form, 5xx retry, local clear on unconfirmed remote revoke | PASS (local) |
+| Codex profile + catalog | `codex_test.go`, `TestCatalogMergesBundledCapabilities`: account slugs merged with Codex's bundled capability rows, so `multi_agent_version`, tool mode and reasoning levels are real | PASS (offline) |
+| Subagent discovery | real `codex -p cwl-plan debug prompt-input` carries `<multi_agent_role>` and `spawn_agent`; without `multi_agent_version` Codex exposes neither. `TestCodexConsumesPlanProxy` captures the plan request and finds `cwl_architect`, `cwl_developer`, `cwl_reviewer`, proving the standalone TOMLs are loaded | PASS (offline, real Codex) |
+| Real Codex consumes the proxy | `CWL_CODEX_SMOKE=1 CWL_CODEX_BIN=<codex> go test ./internal/chatgptplan -run CodexConsumes`: `codex-cli 0.173.0-alpha.4.1` streamed a turn from a **labelled mock upstream** and printed `MOCK_PLAN_OK`; the catalog merged the bundled `gpt-6.2-sol` row (code-mode + responses-lite) and the same request advertises the three custom agents | PASS (mock upstream, not live plan) |
+| Profile/catalog/agents install | `internal/cli/plan_install_test.go`: isolated `CWL_HOME`/`CODEX_HOME`, three standalone agent TOMLs, uninstall removes only cwl-marked files including the catalog, foreign profile refused | PASS (offline) |
+| Token isolation from Codex (proxy route) | `TestCodexEnvCarriesOnlyLoopbackToken`: child env allowlist adds only `CWL_PLAN_LOCAL_TOKEN`; access/refresh/ID tokens absent. `cwl plan app-server` is the documented exception: only that child gets `ACCESS_TOKEN`, with token-shaped variables excluded from shell tools | PASS (local) |
+| Boundary | `TestMCPPathHasNoInferenceOrCredentials`: tool packages cannot import `internal/chatgptplan` | PASS |
+| Live OAuth consent | needs the operator's browser consent | BLOCKED — no account action taken |
+| Live plan entitlement and `/models` | needs the operator's plan | BLOCKED |
+| Live plan inference | no token on this host | BLOCKED |
+| Live subagent run on a plan model | depends on live inference | BLOCKED |
+| Dashboard plan page | CLI/proxy route only | NOT IMPLEMENTED |
+| Tunnel runtime key in the vault | `cwl tunnel key set|status|forget`; stdin only, no echo, explicit `CONTROL_PLANE_API_KEY` wins (`TestTunnelKeyVaultRoundTrip`, `TestTunnelKeyEnvironmentWins`) | PASS (local); live poll BLOCKED |
+| Live Secure MCP Tunnel readiness | needs a Platform org, tunnel id and runtime key | BLOCKED |
 
 ## C. Deliberately absent
 
@@ -134,7 +164,7 @@ unproven and is reported as `starting`, never as `ready`.
 |---|---|
 | Browser-driven Web backend (upstream `v6.2.1`) | Its adapter drives Chromium with the operator's signed-in profile (`chromium.launchPersistentContext`, CDP `Network.getResponseBody`) or calls `chatgpt.com/backend-api/codex` with Codex's bearer. Both are browser automation / credential reuse / model endpoints, refused by `AGENTS.md`; see `docs/MIGRATION-UPSTREAM.md` §0 |
 | Local inference inside the MCP binary | ChatGPT is the model there; the provider is a separate endpoint package (`internal/localapi`) that `cmd/cwl`'s tool packages cannot import (`TestToolServerCannotReachTheModelProvider`) |
-| Hosted inference of any kind | cwl calls no model endpoint; the reasoning happens in the operator's own ChatGPT Web conversation, and nothing is substituted when that conversation is absent |
+| Hosted inference on the Web-handoff path | That path calls no model endpoint; the reasoning happens in the operator's own ChatGPT Web conversation, and nothing is substituted when that conversation is absent. The separate opt-in plan route is the documented OAuth exception (§B4) |
 | Codex binary patching / `auth.json` editing | The integration is one profile file plus a catalog; Codex does its own auth for its own providers |
 | Tunnel protocol reimplementation | The official `tunnel-client` binary owns it; cwl only builds argv and supervises |
 | Public inbound port | Loopback bind is enforced; external reachability is the tunnel's job |

@@ -68,10 +68,12 @@ func runDoctor(ctx context.Context, env Env, args []string) int {
 	} else {
 		checks = append(checks, check{Name: "tunnel id", State: "pass", Detail: "set in the environment"})
 	}
-	if strings.TrimSpace(os.Getenv(tunnel.EnvAPIKey)) == "" {
-		checks = append(checks, check{Name: "runtime api key", State: "warn", Detail: tunnel.EnvAPIKey + " is unset; needed only for `cwl tunnel`"})
-	} else {
+	if strings.TrimSpace(os.Getenv(tunnel.EnvAPIKey)) != "" {
 		checks = append(checks, check{Name: "runtime api key", State: "pass", Detail: "set in the environment"})
+	} else if saved, backend := tunnelKeySaved(); saved {
+		checks = append(checks, check{Name: "runtime api key", State: "pass", Detail: "saved in the OS keystore (" + backend + ")"})
+	} else {
+		checks = append(checks, check{Name: "runtime api key", State: "warn", Detail: tunnel.EnvAPIKey + " is unset; save one with `cwl tunnel key set`"})
 	}
 	checks = append(checks, probeListener(ctx, *addr))
 

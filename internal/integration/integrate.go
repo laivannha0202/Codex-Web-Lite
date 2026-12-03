@@ -159,7 +159,9 @@ func writeAtomic(path string, b []byte) error {
 	return os.Rename(name, path)
 }
 
-// windowsApp finds the Codex app package's bundled CLI.
+// windowsApp finds the Codex app package's bundled CLI. The package repository
+// key names the installed package; a glob over WindowsApps cannot see it because
+// that directory refuses enumeration to a standard user.
 func windowsApp() string {
 	if runtime.GOOS != "windows" {
 		return ""
@@ -167,6 +169,15 @@ func windowsApp() string {
 	root := os.Getenv("ProgramFiles")
 	if root == "" {
 		return ""
+	}
+	for _, name := range appPackageNames() {
+		if !strings.HasPrefix(name, "OpenAI.Codex_") {
+			continue
+		}
+		bin := filepath.Join(root, "WindowsApps", name, "app", "resources", "codex.exe")
+		if localapi.FileExists(bin) {
+			return bin
+		}
 	}
 	pkgs, err := filepath.Glob(filepath.Join(root, "WindowsApps", "OpenAI.Codex_*"))
 	if err != nil {

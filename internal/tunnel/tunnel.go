@@ -43,6 +43,9 @@ const (
 	// ReleasesURL is where the official client comes from. The product never
 	// downloads it by itself: installing a binary needs the operator.
 	ReleasesURL = "https://github.com/openai/tunnel-client/releases"
+	// VaultKey is the keystore entry for the runtime API key. env:CONTROL_PLANE_API_KEY
+	// still takes precedence when the operator sets it explicitly.
+	VaultKey = "tunnel-api-key"
 )
 
 // Config is one supervised run.
@@ -135,7 +138,7 @@ func Build(cfg Config) (Command, error) {
 	}
 	apiKey := firstNonEmpty(cfg.APIKey, os.Getenv(EnvAPIKey))
 	if apiKey == "" {
-		return Command{}, errors.New("tunnel: no runtime API key (set " + EnvAPIKey + " in the environment)")
+		return Command{}, errors.New("tunnel: no runtime API key (set " + EnvAPIKey + " or run: cwl tunnel key set)")
 	}
 	if cfg.LocalURL == "" {
 		return Command{}, errors.New("tunnel: a local MCP URL is required")

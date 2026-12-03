@@ -11,16 +11,20 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
-// TestProductPathHasNoInferenceOrCredentials guards the product boundary: no
-// package reachable from the binary may reach an inference endpoint, a ChatGPT
-// plan credential, or the retired Codex app-server code.
-func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
+// TestMCPPathHasNoInferenceOrCredentials guards the MCP tool path: no package
+// reachable from the tool server may reach an inference endpoint, a ChatGPT
+// plan credential, or the retired Codex app-server code. cmd/cwl is the
+// composition root and intentionally reaches both providers; the tool packages
+// must not.
+func TestMCPPathHasNoInferenceOrCredentials(t *testing.T) {
 	bannedImports := []string{
 		"internal/auth",
 		"internal/session",
 		"internal/rpc",
 		"internal/codex",
 		"internal/cli/chat",
+		"internal/localapi",
+		"internal/chatgptplan",
 	}
 	bannedText := []string{
 		"chatgpt.com/backend-api",
@@ -31,7 +35,7 @@ func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
 
 	root := filepath.Join("..", "..")
 	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	cmd := exec.Command(goBin, "list", "-deps", "./cmd/cwl")
+	cmd := exec.Command(goBin, "list", "-deps", "./internal/mcpserver", "./internal/workspace", "./internal/tunnel", "./internal/proc")
 	cmd.Dir = root
 	cmd.Env = proc.ChildEnv()
 	out, err := cmd.Output()
@@ -44,7 +48,7 @@ func TestProductPathHasNoInferenceOrCredentials(t *testing.T) {
 		}
 		for _, b := range bannedImports {
 			if strings.HasSuffix(dep, b) {
-				t.Errorf("cmd/cwl depends on %s: the MCP server must not hold inference or token code", dep)
+				t.Errorf("MCP tool path depends on %s: the tool server must not hold inference or token code", dep)
 			}
 		}
 	}
@@ -85,8 +89,8 @@ func TestToolServerCannotReachTheModelProvider(t *testing.T) {
 		if err != nil {
 			t.Skipf("go list unavailable: %v", err)
 		}
-		if strings.Contains(string(out), "codex-web-lite/internal/localapi") {
-			t.Errorf("%s reaches internal/localapi: the tool server must not hold the inference path", pkg)
+		if strings.Contains(string(out), "codex-web-lite/internal/localapi") || strings.Contains(string(out), "codex-web-lite/internal/chatgptplan") {
+			t.Errorf("%s reaches a model provider: the tool server must not hold the inference path", pkg)
 		}
 	}
 }

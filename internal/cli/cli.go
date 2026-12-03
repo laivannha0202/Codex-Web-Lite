@@ -24,6 +24,17 @@ const Version = mcpserver.Version
 type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
+	// Stdin feeds commands that accept a credential without putting it on the
+	// command line. Nil means os.Stdin.
+	Stdin io.Reader
+}
+
+// input returns the configured stdin, or the process stdin for a real run.
+func (e Env) input() io.Reader {
+	if e.Stdin != nil {
+		return e.Stdin
+	}
+	return os.Stdin
 }
 
 // usage is the whole surface: setup, the everyday dashboard, the Web handoff,
@@ -42,6 +53,7 @@ dùng hằng ngày
   codex           Codex native trên provider này (sau khi cài)
   codex-native    Codex gốc, không qua cwl
   cwl web         nhận / trả lượt Codex cho hội thoại ChatGPT Web của bạn
+  cwl plan        ChatGPT Plan chính thức (OAuth): login, models, codex, serve
 
 quản lý runtime (không suy luận)
   cwl up          chạy và giám sát runtime; [--detach] chạy nền rồi trả về
@@ -55,7 +67,7 @@ dịch vụ và chẩn đoán
   cwl provider    phục vụ endpoint Responses loopback cho Codex
   cwl mcp         phục vụ MCP tool (stdio) hoặc qua tunnel (http)
   cwl mcp-probe   liệt kê và gọi thử một tool
-  cwl tunnel      chạy tunnel-client chính thức
+  cwl tunnel      chạy tunnel-client chính thức; key lưu trong keystore HĐH
   cwl codex       profile, diagnose, launch, status của tích hợp Codex
   cwl autostart   bật/tắt chạy provider cùng phiên Windows (on|off|status)
   cwl doctor      kiểm tra điều kiện máy, offline
@@ -103,6 +115,8 @@ func Run(ctx context.Context, env Env, args []string) int {
 		return runProvider(ctx, env, args[1:])
 	case "web":
 		return runWeb(ctx, env, args[1:])
+	case "plan":
+		return runPlan(ctx, env, args[1:])
 	case "autostart":
 		return runAutostart(ctx, env, args[1:])
 	case "codex":

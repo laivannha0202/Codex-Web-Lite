@@ -108,7 +108,7 @@ Không có Codex dùng được ⇒ không có containment ⇒ không có lệnh
 
 | # | Hạng mục | Kết quả | Bằng chứng |
 |---|---|---|---|
-| 10.1 | Không gọi endpoint model | PASS | `TestProductPathHasNoInferenceOrCredentials` |
+| 10.1 | Không gọi endpoint model | PASS | `TestMCPPathHasNoInferenceOrCredentials` |
 | 10.2 | Không có khoá OpenAI/Codex | PASS | `/healthz` → `inference:"none"` |
 | 10.3 | Gói tool không chạm được provider | PASS | `TestToolServerCannotReachTheModelProvider` |
 | 10.4 | Tự động điều phối lượt qua MCP Events | **ĐÃ GỠ** | `internal/events`, `cwl events`, `cwl connector` bị xoá cùng capability resolver; server không quảng cáo `capabilities.events`; không còn đường tự động |

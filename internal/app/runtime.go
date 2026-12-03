@@ -22,7 +22,10 @@ func ProviderUp(addr string) bool { return providerUp(context.Background(), addr
 // Spawn starts one detached `cwl up` and returns once it answers. It is the
 // `cwl up --detach` path: the runtime must outlive the shell that started it.
 func (m *Manager) Spawn(ctx context.Context) error {
-	return m.spawnProvider(m.ProviderAddr())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.spawnProvider(ctx, m.ProviderAddr())
 }
 
 // Shutdown stops whatever this process supervises and then asks a runtime in
@@ -153,7 +156,10 @@ func (m *Manager) EnsureRuntime(ctx context.Context) error {
 // spawnProvider starts one detached `cwl up` — the supervised runtime, not a
 // bare provider — and waits for its health. One supervisor owns the port, so a
 // crash is restarted by the process that promised to.
-func (m *Manager) spawnProvider(addr string) error {
+func (m *Manager) spawnProvider(ctx context.Context, addr string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cmd := exec.Command(m.RuntimeExe(), "up")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	detach(cmd)

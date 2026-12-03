@@ -62,15 +62,20 @@ stopped contradicting each other.
 
 ## Resume instructions
 
-Read `AGENTS.md`, `PROJECT_SPEC.md` (v7.0), `docs/COMPATIBILITY.md` §B/§B3, then
-this file. The provider package is `internal/localapi` (`discover.go` = two fixed
-slugs, `jobs.go` = task board, `engine.go` = Responses surface + control plane,
-`token.go` = profile + bearer). `internal/harness` is the opt-in broker that gives
-the Web conversation the native tools. The product path is `cmd/cwl` →
-`internal/cli` → `internal/mcpserver` + `internal/workspace` + `internal/tunnel` +
-`internal/proc`. `internal/localapi` stays unreachable from those packages, and
-`TestProductPathHasNoInferenceOrCredentials` proves the binary holds no model
-client.
+Read `AGENTS.md`, `PROJECT_SPEC.md` (v8.0), `docs/COMPATIBILITY.md` §B/§B3/§B4,
+then this file. The Web provider package is `internal/localapi` (`discover.go` =
+two fixed slugs, `jobs.go` = task board, `engine.go` = Responses surface + control
+plane, `token.go` = profile + bearer). The plan provider package is
+`internal/chatgptplan` (`signin.go` = OAuth + PKCE, `oidc.go` = JWKS verification,
+`store.go` = per-account encrypted grants + refresh lock, `proxy.go` = loopback
+Responses proxy, `codex.go` = profile/catalog/agents, `revoke.go` = discovery
+revocation). `internal/harness` is the opt-in broker that gives the Web
+conversation the native tools. The product path is `cmd/cwl` → `internal/cli` →
+`internal/mcpserver` + `internal/workspace` + `internal/tunnel` + `internal/proc`.
+`internal/localapi` and `internal/chatgptplan` stay unreachable from the tool
+packages, and `TestMCPPathHasNoInferenceOrCredentials` proves the tool server
+holds no model client. `cmd/cwl` is the composition root and reaches both
+providers.
 
 ## Phase table
 
@@ -96,18 +101,28 @@ client.
 | SANDBOX-1 unattended commands inside real containment | DONE (local proof) | `internal/proc/sandbox.go` (`Sandbox.Detect/Command/Env`, `codex sandbox -c windows.sandbox="unelevated"`), `workspace.Policy{Sandbox,Home}`, `mcpserver.Trust.Contained`, `harness.Options{CodexBin,Home}`. Measured on this host: write inside root allowed; write to `D:\tmp\sbxout.txt` and `%APPDATA%\cwl\pwn.txt` → `Access is denied.`; `Invoke-WebRequest` → `WebException`; child write outside → blocked; `go build` + `go test` inside the sandbox with `GOCACHE=<root>\.cwl-cache` → exit 0. Consent is `Trusted && (!command || Contained)`. Read restriction NOT claimed (`deny_read` ineffective in `unelevated`; `elevated` needs admin). Tests: `TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`, `TestTrustedCommandNeedsContainment`, `TestRunAsksWhenNothingContainsIt`, `TestConnectorTurnHandleEndToEnd` |
 | PRODUCT-4 harness round trip in the provider | DONE | when the broker is on, `engine.go` runs the Web conversation's tool call itself (`Grant` per task, `cwl_` prefix, `WorkspaceOf`) and pushes the result back into the same task; text that arrives with a `tool_call` is marked delivered so rounds never replay |
 | MCP-4 Live discovery fix | DONE (offline + real tunnel-client dev proxy) | stateless Streamable HTTP; `server/discover`, sessionless `tools/list`, `tools/call` all succeed through the real dispatcher (`TestStatelessTunnelDiscoverySequence`); ChatGPT connector gate still BLOCKED on the operator |
+| PLAN-1 official SIWC plan provider | DONE (code + offline/mock PASS, live account BLOCKED) | `internal/chatgptplan`: dynamic registration + PKCE + state/nonce, `go-oidc` JWKS/issuer/audience/expiry/nonce/subject, encrypted per-account grant, cross-process refresh lock with rotation, discovery `revocation_endpoint`, account `/models` filter, loopback Responses proxy forcing `store:false`/`stream:true`, one 401 refresh retry, terminal `response.*` handling; `cwl plan login/logout/status/list/use/models/infer/serve/codex/install/uninstall/app-server`; profile + merged catalog + three standalone agent TOMLs; real `codex-cli 0.173.0-alpha.4.1` consumed a streamed mock upstream through the real proxy (`TestCodexConsumesPlanProxy`) |
+| TUNNEL-2 vault-backed runtime key | DONE | `internal/tunnel.VaultKey`, `cwl tunnel key set|status|forget` (stdin, no echo), `CONTROL_PLANE_API_KEY` still wins, `cwl doctor` reports the saved source without printing it (`TestTunnelKeyVaultRoundTrip`) |
 
 ## Current environment
 
 - Windows 10.0.26100 amd64; Go 1.27.4 at `D:\tools\go\bin\go.exe` (not on PATH)
 - mingw-w64 gcc 16.2.0 at `D:\tools\mingw\mingw64\bin\gcc.exe` (race gate only)
-- One module: `github.com/modelcontextprotocol/go-sdk` v1.8.0
+- Direct modules: `github.com/modelcontextprotocol/go-sdk` v1.8.0,
+  `github.com/coreos/go-oidc/v3` v3.16.0 (pinned transitive
+  `github.com/go-jose/go-jose/v4` v4.1.3); `go mod verify` clean
 - `tunnel-client` v0.0.21 (`714f2d6`) installed at
   `%LOCALAPPDATA%\Programs\tunnel-client\`; SHA-256 of the release zip matches
   `SHA256SUMS.txt`; `--version` and `doctor --explain` run clean
 - Test workspace: `%LOCALAPPDATA%\cwl-testws` (read-only run, no real project)
-- No Platform org/tunnel id and no runtime key on this host; no ChatGPT account
-  action taken
+- Codex CLI used for the plan profile/smoke:
+  `codex-cli 0.173.0-alpha.4.1` at
+  `C:\Program Files\WindowsApps\OpenAI.Codex_26.1123.12889.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`
+  (not on PATH; discovered through the per-user package registry because
+  `WindowsApps` refuses directory enumeration)
+- No Platform org/tunnel id and no runtime key on this host; no ChatGPT plan
+  OAuth consent was performed, so no live token, entitlement or model list exists
+  here
 
 ## Execution log (PRODUCT session: install, policy, dashboard, real Codex turn)
 
@@ -751,3 +766,45 @@ otherwise) is the whole Web route; `AUTOMATIC_WEB_BACKEND_BLOCKED` still holds.
 | No capability advertised | DONE | `mcpserver.Streamable` with the plain server; `TestEventsRideBehindTheBearer` deleted with the feature |
 | Provider state has no events | DONE | `ProviderState` has no `Events` field |
 | Turn still finishes itself | PASS (harness path) | `internal/localapi` turn tests, `docs/UPSTREAM.md` |
+
+## PLAN-1 — official ChatGPT Plan (SIWC) route (2026-12-03)
+
+The third route is implemented as a separate package, not a branch of the Web
+handoff engine. Codex keeps its own harness, sandbox, approvals and subagents;
+`cwl` only supplies a loopback Responses endpoint and keeps the account's OAuth
+grant. Nothing in the MCP tool path imports `internal/chatgptplan`, and the plan
+route never reads a ChatGPT Web cookie, calls a private endpoint, rotates an
+account, or falls back to an API key or another billing path.
+
+| # | Action | Command / file | Result |
+|---|---|---|---|
+| PL1 | Branch and starter inspection | `git switch -c feature/chatgpt-plan-provider`; read `cwl-plan-starter/` | starter kept untracked and preserved; only its OAuth/PKCE/OIDC ideas were integrated into the existing tree |
+| PL2 | OAuth + PKCE | `internal/chatgptplan/signin.go` | dynamic registration, PKCE S256, single-use state/nonce, loopback callback, 5 min bound; tests cover wrong state, reused code, wrong nonce, missing scope |
+| PL3 | OIDC verification | `internal/chatgptplan/oidc.go` | `go-oidc` verifies JWKS signature, issuer, audience = issued client id, expiry, nonce and subject; a raw JWT decode is refused (`TestOIDCVerify`, `TestOIDCVerifyNeedsAllInputs`) |
+| PL4 | Grant custody + refresh | `internal/chatgptplan/store.go` | one encrypted record per account in `internal/secret`; `accounts.json` holds only metadata; refresh serialized by `config.Lock` at `plan/plan.lock`, rotated record saved before use; `TestEnsureGrantRefreshesBeforeExpiry`, `TestEnsureGrantRefreshIsSerialized`, `TestRefreshKeepsScopeAndTokenWhenOmitted` |
+| PL5 | Scope gate | `internal/chatgptplan/auth.go` | inference requires `chatgpt.tokens.use.direct`; identity-only login is retained with `PlanEnabled=false` and every model call refuses it (`TestExchangeKeepsIdentityWithoutPlanScope`, `TestEnsureGrantRefusesDisabledPlan`, `TestEnsureGrantRefusesDowngradedRefresh`) |
+| PL6 | Model discovery | `internal/chatgptplan/client.go` | account `/models` filtered to `visibility=="list"`, server order kept; empty list is an error, never a fabricated catalog (`TestModelsAndStream`) |
+| PL7 | Loopback proxy | `internal/chatgptplan/proxy.go` | loopback-only, constant-time bearer, `/v1/models` cache 5 min, `/v1/responses` forces `store:false` and `stream:true`, refuses `previous_response_id`, forwards SSE with flushing, one 401 refresh retry with the same body, terminal `response.failed`/`incomplete`/`error` (`proxy_test.go`) |
+| PL8 | Revocation | `internal/chatgptplan/revoke.go` | discovery `revocation_endpoint` only, form `token` + `token_type_hint=refresh_token` + `client_id`, retries 5xx/transport, local record cleared even when remote revocation is unconfirmed and the warning says so (`revoke_test.go`) |
+| PL9 | Codex profile/catalog/agents | `internal/chatgptplan/codex.go`, `internal/cli/plan.go` | separate `cwl-plan.config.toml`, catalog merged with Codex's bundled rows so `multi_agent_version`/tool mode/reasoning are real, three standalone agents under `CODEX_HOME/agents/` (`cwl-architect`, `cwl-developer`, `cwl-reviewer`); `TestCatalogMergesBundledCapabilities`, `internal/cli/plan_install_test.go` |
+| PL10 | Codex receives only a loopback bearer | `internal/chatgptplan/codex.go` | child env is built from an allowlist and adds only `CWL_PLAN_LOCAL_TOKEN`; access/refresh/ID tokens are excluded from Codex and its shell tools (`TestCodexEnvCarriesOnlyLoopbackToken`) |
+| PL11 | Real Codex through the real proxy | `CWL_CODEX_SMOKE=1 CWL_CODEX_BIN=<codex> go test ./internal/chatgptplan -run CodexConsumes` | `codex-cli 0.173.0-alpha.4.1` completed a streamed turn against a **labelled mock upstream** and printed `MOCK_PLAN_OK`; the catalog merged the bundled `gpt-6.2-sol` row (code-mode + responses-lite), so this proves the profile/proxy/SSE contract on a real capability row, not live plan inference |
+| PL12 | Subagent discovery | `codex -p cwl-plan debug prompt-input 'hello'`; `TestCodexConsumesPlanProxy` captures the real request body | with the merged catalog the prompt carries the native `<multi_agent_role>` and `spawn_agent`; without `multi_agent_version` Codex never exposed it — fixed by merging bundled capabilities, not by inventing rows. The captured plan request also names `cwl_architect`, `cwl_developer` and `cwl_reviewer`, proving the three standalone TOMLs are discovered |
+| PL13 | Offline install/uninstall | `cwl plan install` / `uninstall` in isolated `CWL_HOME`/`CODEX_HOME` | profile, catalog and three agent files written; uninstall removes only files carrying the cwl marker, including the catalog; foreign profile refused (`TestPlanInstallWritesProfileCatalogAndAgents`, `TestProfileAndAgentsRespectForeignFiles`) |
+| PL14 | MXC sandbox repair | `internal/proc/sandbox.go` | the permission profile is written to a private config file and passed through an explicit `CODEX_HOME`, because inline `-c permissions...` shapes are rejected by Codex 0.173; paths are canonicalised with `EvalSymlinks`; `TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`, `TestConnectorTurnHandleEndToEnd` green |
+| PL15 | Codex discovery repair | `internal/integration/appPackages_windows.go` | per-user package registry instead of enumerating `C:\Program Files\WindowsApps` (enumeration is denied to a standard user); glob kept as fallback |
+| PL16 | Tunnel key in the vault | `internal/cli/tunnel.go`, `internal/tunnel/tunnel.go` | `key set` reads stdin (no argv, no echo), `key status` prints only the source, `forget` deletes; an explicit `CONTROL_PLANE_API_KEY` still wins (`TestTunnelKeyVaultRoundTrip`, `TestTunnelKeyEnvironmentWins`) |
+| PL17 | Boundary test made honest | `internal/mcpserver/boundary_test.go` | the old test claimed `cmd/cwl` held no model client while `cmd/cwl` is the composition root; it now checks the four tool packages and forbids both `localapi` and `chatgptplan` |
+
+Live rows are **BLOCKED**, not PASS: OAuth consent, plan entitlement, the real
+`/models` list, real inference, live subagent runs and a real tunnel
+control-plane poll all need the operator's account and organisation.
+
+| Blocked row | Why | What would prove it |
+|---|---|---|
+| `cwl plan login` against the real account | needs the operator to consent in a browser | a printed account label + `plan status` with `plan_enabled=true` |
+| Live `/models` and model pick | account entitlement unknown | `cwl plan models` listing real slugs |
+| Live plan inference | no token on this host | one `cwl plan codex` turn ending with real model text |
+| Live subagent run | depends on the live model turn | a `spawn_agent` round trip on a plan model |
+| Live tunnel readiness | no runtime API key in the vault | `cwl tunnel` reaching `ready` with a real control-plane poll |
+| Dashboard plan page | not implemented; the plan route is CLI/proxy only | a dashboard page that reads `plan status` without exposing tokens |

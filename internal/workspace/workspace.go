@@ -693,7 +693,11 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 	}
 	if contained {
 		var extra []string
-		exe, args, extra = w.Policy.Sandbox.Command(command)
+		var cerr error
+		exe, args, extra, cerr = w.Policy.Sandbox.Command(command)
+		if cerr != nil {
+			return res, cerr
+		}
 		env = append(env, extra...)
 	}
 	p, err := proc.Start(cctx, exe, w.Root, args, env)

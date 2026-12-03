@@ -2,6 +2,7 @@ package proc
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,12 @@ type Sandbox struct {
 	Deny []string
 	// Shell is the shell the command itself runs in.
 	Shell func(command string) (string, []string)
+
+	// configMu guards configDir. The mxc permission profile is read from a
+	// private config file because Codex's dotted -c overrides cannot carry path
+	// keys containing quotes or dots.
+	configMu  sync.Mutex
+	configDir string
 }
 
 // facts are what a probe measured: the sandbox runs the command and confines its
@@ -81,7 +88,10 @@ func (s *Sandbox) probe() facts {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	run := func(backend, command string) bool {
-		exe, args, extra := s.commandFor(backend, command)
+		exe, args, extra, err := s.commandFor(backend, command)
+		if err != nil {
+			return false
+		}
 		p, err := Start(ctx, exe, s.Workdir, args, append(ChildEnv(), extra...))
 		if err != nil {
 			return false
@@ -128,6 +138,29 @@ func runRead(s *Sandbox, run func(string) bool) bool {
 	return run(`type "` + sentinel + `" >nul 2>&1 & if errorlevel 1 (exit /b 0) else (exit /b 1)`)
 }
 
+// canonical resolves an 8.3 short Windows path to the long path MXC compares
+// permissions against. A path that cannot be resolved is kept as written.
+func canonical(p string) string {
+	if p == "" {
+		return ""
+	}
+	long, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return p
+	}
+	return long
+}
+
+func canonicalAll(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" {
+			out = append(out, canonical(p))
+		}
+	}
+	return out
+}
+
 // outside reports whether dir is outside root.
 func outside(root, dir string) bool {
 	rel, err := filepath.Rel(root, dir)
@@ -139,35 +172,35 @@ func outside(root, dir string) bool {
 // the denied directories unreadable. The third result is the environment those
 // caches need, so a build writes inside the workspace instead of the operator's
 // home.
-func (s *Sandbox) Command(command string) (string, []string, []string) {
-	return s.commandFor(s.facts().backend, command)
+func (s *Sandbox) Command(command string) (string, []string, []string, error) {
+	if s == nil {
+		return "", nil, nil, fmt.Errorf("proc: no sandbox")
+	}
+	backend := s.facts().backend
+	if backend == "" {
+		return "", nil, nil, fmt.Errorf("proc: this host has no usable Codex sandbox")
+	}
+	return s.commandFor(backend, command)
 }
 
 // commandFor builds one backend's argv. `mxc` is the one that can also withhold
 // reads; `legacy` (unelevated) confines writes and network only.
-func (s *Sandbox) commandFor(backend, command string) (string, []string, []string) {
+//
+// The mxc profile is a private config file, not a `-c` override: Codex's dotted
+// path parser does not unquote a path segment, so a workdir containing a dot or
+// a space cannot be named inline. The config dir is also the child's CODEX_HOME,
+// so no operator profile decides what a contained command may read.
+func (s *Sandbox) commandFor(backend, command string) (string, []string, []string, error) {
 	args := []string{"sandbox"}
-	if backend == "mxc" {
-		// One permission profile, spelled inline so no file outside this process
-		// decides what a contained command may read. `:root` keeps the toolchain
-		// and the shell usable; the deny entries are what the read probe proves.
-		entries := `":root"="read"`
-		writes := append([]string{s.Workdir}, s.Roots...)
-		for _, r := range writes {
-			entries += `,"` + filepath.ToSlash(r) + `"="write"`
+	var extra []string
+	switch backend {
+	case "mxc":
+		home, err := s.mxcConfig()
+		if err != nil {
+			return "", nil, nil, err
 		}
-		for _, d := range s.Deny {
-			if outside(s.Workdir, d) && !contains(writes, d) {
-				entries += `,"` + filepath.ToSlash(d) + `"="deny"`
-			}
-		}
-		args = append(args,
-			"-c", `windows.sandbox="mxc"`,
-			"-c", `windows.allow_mxc=true`,
-			"-c", `default_permissions="cwl"`,
-			"-c", "permissions.cwl.filesystem={"+entries+"}",
-		)
-	} else {
+		extra = append(s.Env(), "CODEX_HOME="+home)
+	case "legacy":
 		// The legacy backend confines writes and network; reads stay open, so no
 		// profile claims otherwise.
 		args = append(args,
@@ -181,9 +214,44 @@ func (s *Sandbox) commandFor(backend, command string) (string, []string, []strin
 			}
 			args = append(args, "-c", "sandbox_workspace_write.writable_roots=["+strings.Join(roots, ",")+"]")
 		}
+		extra = s.Env()
+	default:
+		return "", nil, nil, fmt.Errorf("proc: unknown sandbox backend %q", backend)
 	}
 	exe, rest := s.Shell(command)
-	return s.Codex, append(args, append([]string{exe}, rest...)...), s.Env()
+	return s.Codex, append(args, append([]string{exe}, rest...)...), extra, nil
+}
+
+// mxcConfig writes the one permission profile this sandbox runs under. The
+// directory is private to this Sandbox and reused for its lifetime.
+func (s *Sandbox) mxcConfig() (string, error) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if s.configDir == "" {
+		dir, err := os.MkdirTemp("", "cwl-sandbox-")
+		if err != nil {
+			return "", fmt.Errorf("proc: sandbox config: %w", err)
+		}
+		s.configDir = dir
+	}
+	var b strings.Builder
+	b.WriteString("default_permissions = \"cwl\"\n\n[windows]\nsandbox = \"mxc\"\nallow_mxc = true\n\n[permissions.cwl.filesystem]\n")
+	b.WriteString(tomlQuote(":root") + " = \"read\"\n")
+	workdir := canonical(s.Workdir)
+	writes := append([]string{workdir}, canonicalAll(s.Roots)...)
+	for _, r := range writes {
+		b.WriteString(tomlQuote(r) + " = \"write\"\n")
+	}
+	for _, d := range canonicalAll(s.Deny) {
+		if outside(workdir, d) && !contains(writes, d) {
+			b.WriteString(tomlQuote(d) + " = \"deny\"\n")
+		}
+	}
+	path := filepath.Join(s.configDir, "config.toml")
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		return "", fmt.Errorf("proc: sandbox config: %w", err)
+	}
+	return s.configDir, nil
 }
 
 // contains reports whether dir is one of the entries.

@@ -50,7 +50,7 @@ launch flags plus the per-call confirmation.
 | Secret leak into results/logs | `security.Redact` on text, errors and tunnel stderr | `internal/security` tests |
 | Unauthenticated remote access | loopback bind enforced; 401 otherwise | `TestHTTPListenerRequiresTokenAndAnswersHealth` |
 | Body-flood / slow-loris | loopback bind first, then session cookie, then a 1 MiB decoded body cap (`readJSON`), header read timeout, idle timeout, session timeout; oversized bodies reset the connection | `readJSON`, `internal/dashboard/server.go` |
-| Silent inference reintroduction | dependency proof on `cmd/cwl` + text scan of the product packages | `TestProductPathHasNoInferenceOrCredentials` |
+| Silent inference reintroduction into the tool server | dependency proof on the four tool packages + text scan; `cmd/cwl` is the composition root and is checked separately | `TestMCPPathHasNoInferenceOrCredentials`, `TestToolServerCannotReachTheModelProvider` |
 | Tunnel argv exposed in `ps` | `env:` and `file:` references only | `TestBuildKeepsSecretsOutOfArgv` |
 | Stale credential file after a crash | there is none: the token travels by environment | `TestBuildKeepsSecretsOutOfArgv` |
 
@@ -63,31 +63,37 @@ launch flags plus the per-call confirmation.
 | Prompt/response logging leaks code | the provider logs method, model and status only; request bodies are never written |
 | Model output drives tool execution | that is Codex's own sandbox and approval policy; the provider never executes anything it generates and advertises no tool of its own |
 | A command escaping its workspace | every command runs inside the operator's own Codex sandbox (`codex sandbox -c windows.sandbox="unelevated" -c sandbox_mode="workspace-write"`): a Windows restricted token whose write root is the workspace plus `<root>\.cwl-cache`, no network, and a job object for the tree. **Reads are not confined** (see Known limits). Without that binary the command is not run unattended at all | `TestSandboxConfinesACommand`, `TestSandboxBuildsAndTests`, `TestConnectorTurnHandleEndToEnd`, `TestTrustedCommandNeedsContainment`, `TestRunAsksWhenNothingContainsIt` |
-| MCP path grows an inference dependency | `TestToolServerCannotReachTheModelProvider` fails if any tool package imports `internal/localapi` |
+| MCP path grows an inference dependency | `TestToolServerCannotReachTheModelProvider` fails if any tool package imports `internal/localapi` or `internal/chatgptplan` |
+| Plan access/refresh/ID token leaks into Codex, argv, logs or tool output | on the default proxy route the token never leaves `internal/chatgptplan`; Codex is started with an allowlisted environment plus only `CWL_PLAN_LOCAL_TOKEN`; logs name status/model, never the body or bearer (`TestCodexEnvCarriesOnlyLoopbackToken`). The advanced `cwl plan app-server` child is the documented exception: it receives `ACCESS_TOKEN` for the app-server only, and its shell environment policy excludes token-shaped variables |
+| Plan proxy is reachable from a browser page or another machine | binds loopback only; every `/v1/*` request needs the constant-time loopback bearer; the ChatGPT grant is never accepted as a bearer |
+| Plan proxy is used with an unknown or hidden model | account `/models` is filtered to `visibility=list` and cached 5 minutes; an unknown slug is a 400 with the list, never a silent substitution |
+| Plan refresh races two processes and loses the rotated refresh token | refresh runs under `config.Lock` at `plan/plan.lock`; the rotated record is saved atomically before use |
+| Plan logout leaves a usable refresh token | revocation uses the discovery `revocation_endpoint`; local credentials are cleared even when remote revocation is unconfirmed, and the warning says so |
+| Identity-only login is mistaken for plan entitlement | `chatgpt.tokens.use.direct` is required; without it `plan_enabled=false` and every inference path refuses |
+| Tunnel runtime key appears in `ps`, logs or the vault listing | `key set` reads stdin, `key status` prints only the source, the official client receives `env:CONTROL_PLANE_API_KEY`, and an explicit env var still wins (`TestTunnelKeyVaultRoundTrip`, `TestTunnelKeyEnvironmentWins`) |
 
 ## Known limits
 
-- Containment is the operator's own Codex sandbox, not cwl's. When a usable
-  native Codex binary exists, a command runs under `codex sandbox
-  -c windows.sandbox="unelevated" -c sandbox_mode="workspace-write"`, whose
-  measured properties on this host are: writes land inside the workspace (and
-  the declared cache roots) only, writes anywhere else fail with
-  `Access is denied.`, `Invoke-WebRequest` fails with a `WebException`, a child
-  process inherits the restriction, and `go build` / `go test` succeed with
-  `GOCACHE`/`GOTMPDIR` pointed into the workspace. The consent rule follows the
-  containment, not the trust: a trusted root runs a contained command
-  unattended, and an uncontained one still needs a human
-  (`Trusted && (!command || Contained)` in `mcpserver.confirm`, the same
-  predicate in `workspace.Run`). No binary, or a sandbox that does not start
-  here, means no containment and no unattended command — fail closed.
-- The `elevated` Windows sandbox backend is required for a strict
-  `[permissions.filesystem]` read profile and needs administrator rights; it
-  hangs non-interactively on this host and is untested. In `unelevated` mode the
-  `deny_read` list is accepted but **not enforced**: a contained command can
-  still read operator files, including this install's state directory. Read
-  isolation is therefore **not** claimed; the write, network and child bounds are.
-  `ponytail:` upgrade path — the elevated backend (or an AppContainer) when read
-  isolation is required, which needs a one-time administrator step.
+- Containment is the operator's own Codex sandbox, not cwl's. `proc.Sandbox`
+  probes `mxc` first with a private permission profile written to a temp
+  directory that becomes the child's `CODEX_HOME` (inline `-c permissions…`
+  shapes are rejected by Codex 0.173), then falls back to the legacy
+  `unelevated` restricted token. The probe
+  measures both halves: a write inside the workspace must succeed, a write
+  outside it must fail, and a read of a sentinel in a denied directory must be
+  refused before `ReadIsolated` is reported true. On this host the MXC backend
+  passes both probes; the legacy backend denies writes, network and children but
+  still reads operator files. The consent rule follows the measurement, not the
+  trust: a trusted root runs a contained command unattended, and an uncontained
+  one still needs a human (`Trusted && (!command || Contained)` in
+  `mcpserver.confirm`, the same predicate in `workspace.Run`). No binary, or a
+  sandbox that does not start here, means no containment and no unattended
+  command — fail closed.
+- The `elevated` Windows backend is not used: it needs administrator rights and
+  `codex sandbox` refuses it here with `requires effective ':root' read access`.
+  Read isolation is therefore whatever the `mxc` probe measured, never an
+  assumption; if MXC is unavailable the row reports reads as unconfined and the
+  `isolationGate` refuses unattended exec.
 - Without containment the command runs with the operator's own rights but with a
   redirected home: `HOME`/`USERPROFILE` point at `<root>\.cwl-home`, so an
   uncontained command is not handed the real profile. The Windows job object
