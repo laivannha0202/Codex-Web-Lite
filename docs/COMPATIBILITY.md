@@ -148,7 +148,7 @@ account row is never promoted to PASS.
 | Subagent discovery | real `codex -p cwl-plan debug prompt-input` carries `<multi_agent_role>` and `spawn_agent`; without `multi_agent_version` Codex exposes neither. `TestCodexConsumesPlanProxy` captures the plan request and finds `cwl_architect`, `cwl_developer`, `cwl_reviewer`, proving the standalone TOMLs are loaded | PASS (offline, real Codex) |
 | Real Codex consumes the proxy | `CWL_CODEX_SMOKE=1 CWL_CODEX_BIN=<codex> go test ./internal/chatgptplan -run CodexConsumes`: `codex-cli 0.173.0-alpha.4.1` streamed a turn from a **labelled mock upstream** and printed `MOCK_PLAN_OK`; the catalog merged the bundled `gpt-6.2-sol` row (code-mode + responses-lite) and the same request advertises the three custom agents | PASS (mock upstream, not live plan) |
 | Profile/catalog/agents install | `internal/cli/plan_install_test.go`: isolated `CWL_HOME`/`CODEX_HOME`, three standalone agent TOMLs, uninstall removes only cwl-marked files including the catalog, foreign profile refused | PASS (offline) |
-| Token isolation from Codex (proxy route) | `TestCodexEnvCarriesOnlyLoopbackToken`: child env allowlist adds only `CWL_PLAN_LOCAL_TOKEN`; access/refresh/ID tokens absent. `cwl plan app-server` is the documented exception: only that child gets `ACCESS_TOKEN`, with token-shaped variables excluded from shell tools | PASS (local) |
+| Token isolation from Codex | `TestCodexEnvCarriesOnlyLoopbackToken` and app-server initialize smoke. Both launchers add only `CWL_PLAN_LOCAL_TOKEN`; native shell settings exclude it | PASS-LOCAL |
 | Boundary | `TestMCPPathHasNoInferenceOrCredentials`: tool packages cannot import `internal/chatgptplan` | PASS |
 | Live OAuth consent | needs the operator's browser consent | BLOCKED — no account action taken |
 | Live plan entitlement and `/models` | needs the operator's plan | BLOCKED |
@@ -172,6 +172,9 @@ account row is never promoted to PASS.
 | OS-level sandbox | Reused from the operator's Codex CLI: `codex sandbox -c windows.sandbox="unelevated"` (restricted token). Measured: workspace writes allowed, outside writes `Access is denied.`, network blocked, child processes contained, `go build`/`go test` pass with the cache inside the workspace. **Reads are not confined**: a contained command read `%USERPROFILE%\.codex\auth.json` and this install's state, so `cwl` reports `read_isolated: false` and emits no `deny_read`. Read isolation is **BLOCKED**: `elevated` needs admin and is unreachable from `codex sandbox` 0.172 here (every accepted `[permissions.*]` shape fails with `elevated Windows sandbox requires effective ':root' read access`). Without Codex, commands are never unattended (see `docs/SECURITY.md`) |
 
 ## D. Platform
+
+The 0.6.2-rc.1 build matrix and platform runtime qualifications are in the
+[V10 acceptance report](ACCEPTANCE-REPORT.md).
 
 | Platform | Build | Runtime |
 |---|---|---|

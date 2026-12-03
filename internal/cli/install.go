@@ -27,11 +27,16 @@ import (
 func runInstall(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	check := fs.Bool("check", false, "verify the install and change nothing")
+	profileOnly := fs.Bool("profile-only", false, "install just the Web handoff profile and catalog")
 	quiet := fs.Bool("quiet", false, "print only failures (the double-click case)")
 	if ok, code := parse(fs, env, args); !ok {
 		return code
 	}
 	if *check {
+		if *profileOnly {
+			fmt.Fprintln(env.Stderr, "cwl install: --check and --profile-only are mutually exclusive")
+			return 2
+		}
 		return installStatus(ctx, env)
 	}
 	out := env.Stdout
@@ -42,6 +47,21 @@ func runInstall(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl install: %s\n", oneLine(err))
 		return 1
+	}
+	if *profileOnly {
+		mgr, err := app.New(app.Options{Version: Version})
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl install: %s\n", oneLine(err))
+			return 1
+		}
+		defer mgr.Close()
+		info, err := mgr.InstallCodex(ctx)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "cwl install: profile: %s\n", oneLine(err))
+			return 1
+		}
+		fmt.Fprintln(out, info.Profile)
+		return 0
 	}
 	fmt.Fprintf(out, "cwl %s — cài đặt cho người dùng hiện tại\n", Version)
 
@@ -72,13 +92,13 @@ func runInstall(ctx context.Context, env Env, args []string) int {
 		return 1
 	}
 	fmt.Fprintf(out, "  release   %s → %s\n", Version, mgr.RunningExe())
-	if err := mgr.SelfCheck(); err != nil {
-		fmt.Fprintf(env.Stderr, "cwl install: %s\n", oneLine(err))
-		return 1
-	}
 	info, err := mgr.InstallCodex(ctx)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl install: profile: %s\n", oneLine(err))
+		return 1
+	}
+	if err := mgr.SelfCheck(); err != nil {
+		fmt.Fprintf(env.Stderr, "cwl install: %s\n", oneLine(err))
 		return 1
 	}
 	fmt.Fprintf(out, "  codex     %s (%s)\n", valueOr(info.Bin, "chưa tìm thấy"), valueOr(info.Version, "-"))

@@ -26,28 +26,8 @@ func ProfilePath(home string) string { return filepath.Join(home, ProfileName+".
 // AgentDir is where the plan profile's custom agents are written.
 func AgentDir(home string) string { return filepath.Join(home, "agents") }
 
-// AppServerArgs configures the officially documented OAuth plan provider for a
-// native Codex app-server process. Native sandbox and approval policy are not
-// weakened, and shell tools never inherit the access token.
-func AppServerArgs() []string {
-	return []string{"app-server", "--listen", "stdio://",
-		"-c", `model_provider="openai_chatgpt_plan"`,
-		"-c", `model_providers.openai_chatgpt_plan.name="ChatGPT plan"`,
-		"-c", `model_providers.openai_chatgpt_plan.base_url="https://api.openai.com/v1"`,
-		"-c", `model_providers.openai_chatgpt_plan.env_key="ACCESS_TOKEN"`,
-		"-c", `model_providers.openai_chatgpt_plan.wire_api="responses"`,
-		"-c", `model_providers.openai_chatgpt_plan.requires_openai_auth=false`,
-		"-c", `model_providers.openai_chatgpt_plan.supports_websockets=false`,
-		"-c", `shell_environment_policy.ignore_default_excludes=false`,
-		"-c", `shell_environment_policy.exclude=["ACCESS_TOKEN","*REFRESH*","*ID_TOKEN*","*KEY*","*SECRET*","*TOKEN*"]`,
-	}
-}
-
-// Command builds a stdio app-server child from an explicitly trusted native
-// Codex executable. Supply a fresh protected grant; close and restart after a
-// refresh, then thread/resume.
-func Command(ctx context.Context, nativeBin string, g Grant) (*exec.Cmd, error) {
-	if err := g.Check(); err != nil {
+func appServerCommand(ctx context.Context, nativeBin, localToken, addr, catalog, model string) (*exec.Cmd, error) {
+	if err := ValidateProxyAddr(addr); err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(nativeBin) {
@@ -57,8 +37,21 @@ func Command(ctx context.Context, nativeBin string, g Grant) (*exec.Cmd, error) 
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errors.New("native Codex executable not found")
 	}
-	cmd := exec.CommandContext(ctx, nativeBin, AppServerArgs()...)
-	cmd.Env = childEnv(os.Environ(), g.AccessToken)
+	args := []string{"app-server", "--listen", "stdio://",
+		"-c", `model_provider="cwl-plan"`,
+		"-c", "model_catalog_json=" + tomlString(catalog),
+		"-c", "model=" + tomlString(model),
+		"-c", `approval_policy="on-request"`,
+		"-c", `sandbox_mode="workspace-write"`,
+		"-c", `shell_environment_policy.exclude=["CWL_PLAN_LOCAL_TOKEN"]`,
+		"-c", `agents.enabled=true`,
+		"-c", `agents.max_concurrent_threads_per_session=3`,
+	}
+	for _, setting := range proxySettings("http://" + addr + "/v1") {
+		args = append(args, "-c", "model_providers.cwl-plan."+strings.Replace(setting, " = ", "=", 1))
+	}
+	cmd := exec.CommandContext(ctx, nativeBin, args...)
+	cmd.Env = CodexEnv(os.Environ(), localToken)
 	return cmd, nil
 }
 
@@ -83,10 +76,6 @@ func filterEnv(env []string) []string {
 	return out
 }
 
-func childEnv(env []string, token string) []string {
-	return append(filterEnv(env), "ACCESS_TOKEN="+token)
-}
-
 // CodexEnv builds the child environment for a plan launch: the normal runtime
 // plus the loopback bearer under the profile's own variable, never the OAuth
 // access token.
@@ -96,10 +85,10 @@ func CodexEnv(env []string, localToken string) []string {
 
 // RunAppServer forwards the app-server JSON-RPC protocol over stdio. The
 // calling UI must implement initialize/initialized, thread/start or resume,
-// turn/start, events, approvals, cancellation and refresh. Raw stderr is
-// discarded by this low-level helper.
-func RunAppServer(ctx context.Context, nativeBin string, g Grant, in io.Reader, out io.Writer) error {
-	cmd, err := Command(ctx, nativeBin, g)
+// turn/start, events, approvals and cancellation. The proxy handles refresh.
+// Raw stderr is discarded by this low-level helper.
+func RunAppServer(ctx context.Context, nativeBin, localToken, addr, catalog, model string, in io.Reader, out io.Writer) error {
+	cmd, err := appServerCommand(ctx, nativeBin, localToken, addr, catalog, model)
 	if err != nil {
 		return err
 	}
@@ -113,7 +102,7 @@ func RunAppServer(ctx context.Context, nativeBin string, g Grant, in io.Reader, 
 // provider. It does not edit config.toml, does not name an OpenAI API key, and
 // keeps the native approval/sandbox model.
 func ProfileTOML(baseURL, catalogPath, model string) string {
-	return strings.Join([]string{
+	lines := []string{
 		`# Written by cwl (Codex Web Lite) for the ChatGPT plan provider.`,
 		`# Remove with: cwl plan uninstall`,
 		`model_provider = "cwl-plan"`,
@@ -122,11 +111,21 @@ func ProfileTOML(baseURL, catalogPath, model string) string {
 		`approval_policy = "on-request"`,
 		`sandbox_mode = "workspace-write"`,
 		``,
+		`[shell_environment_policy]`,
+		`exclude = ["CWL_PLAN_LOCAL_TOKEN"]`,
+		``,
 		`# Codex reaches this loopback proxy, which checks the account catalog and`,
 		`# refreshes the OAuth access token. The ChatGPT plan token never enters`,
 		`# Codex, its shell tools or argv.`,
 		``,
 		`[model_providers.cwl-plan]`,
+	}
+	lines = append(lines, proxySettings(baseURL)...)
+	return strings.Join(append(lines, "", "[agents]", "enabled = true", "max_concurrent_threads_per_session = 3", ""), "\n")
+}
+
+func proxySettings(baseURL string) []string {
+	return []string{
 		`name = "ChatGPT plan (official OAuth)"`,
 		`base_url = ` + tomlString(baseURL),
 		`env_key = ` + tomlString(LocalTokenEnv),
@@ -136,12 +135,7 @@ func ProfileTOML(baseURL, catalogPath, model string) string {
 		`supports_websockets = false`,
 		`request_max_retries = 0`,
 		`stream_max_retries = 1`,
-		``,
-		`[agents]`,
-		`enabled = true`,
-		`max_concurrent_threads_per_session = 3`,
-		``,
-	}, "\n")
+	}
 }
 
 // CatalogJSON renders the account's real model rows into Codex's catalog

@@ -2,6 +2,8 @@ module github.com/laivannha0202/codex-web-lite
 
 go 1.25.0
 
+toolchain go1.27.4
+
 require (
 	github.com/coreos/go-oidc/v3 v3.16.0
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808

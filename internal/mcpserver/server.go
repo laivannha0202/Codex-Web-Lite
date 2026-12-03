@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the MCP server version advertised to hosts.
-const Version = "0.6.1"
+const Version = "0.6.2-rc.1"
 
 // promptSpec is an MCP prompt the host can offer to the user.
 type promptSpec struct {

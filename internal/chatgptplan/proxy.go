@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ import (
 // DefaultProxyAddr is deliberately not the Web provider's port (8766) nor the
 // harness MCP port it derives (8767), so both routes can run at the same time.
 const DefaultProxyAddr = "127.0.0.1:8768"
+
+// DefaultConcurrency limits simultaneous Responses requests per proxy.
+const DefaultConcurrency = 4
 
 // maxProxyBody bounds one Responses request. Codex compacts its own history.
 const maxProxyBody = 64 << 20
@@ -41,14 +45,15 @@ type Proxy struct {
 	// Upstream is https://api.openai.com/v1; tests replace it.
 	Upstream string
 	// HTTP is the upstream client; nil uses a bounded default.
-	HTTP *http.Client
-	Log  func(string)
+	HTTP          *http.Client
+	Log           func(string)
+	MaxConcurrent int
 
-	mu       sync.Mutex
-	cache    []Model
-	at       time.Time
-	lastID   string
-	instance string
+	mu         sync.Mutex
+	cache      []Model
+	cacheGrant [sha256.Size]byte
+	at         time.Time
+	instance   string
 }
 
 // NewProxy validates the loopback bearer and account.
@@ -59,7 +64,7 @@ func NewProxy(token string, store *Store, account string) (*Proxy, error) {
 	if store == nil || account == "" {
 		return nil, errors.New("plan proxy: account store and label are required")
 	}
-	return &Proxy{Token: token, Store: store, Account: account, Upstream: API, instance: TokenID(token), HTTP: &http.Client{
+	return &Proxy{Token: token, Store: store, Account: account, Upstream: API, MaxConcurrent: DefaultConcurrency, instance: TokenID(token), HTTP: &http.Client{
 		Transport: &http.Transport{
 			ResponseHeaderTimeout: 90 * time.Second,
 			TLSHandshakeTimeout:   15 * time.Second,
@@ -75,7 +80,17 @@ func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", p.health)
 	mux.HandleFunc("/v1/models", p.auth(p.models))
-	mux.HandleFunc("/v1/responses", p.auth(p.responses))
+	slots := make(chan struct{}, max(1, p.MaxConcurrent))
+	mux.HandleFunc("POST /v1/responses", p.auth(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			p.responses(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, http.StatusServiceUnavailable, errorBody("proxy_busy", "all ChatGPT plan turn slots are in use"))
+		}
+	}))
 	return mux
 }
 
@@ -99,8 +114,8 @@ func (p *Proxy) health(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if len(got) != len(p.Token) || subtle.ConstantTimeCompare([]byte(got), []byte(p.Token)) != 1 {
+		got, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !bearer || len(got) != len(p.Token) || subtle.ConstantTimeCompare([]byte(got), []byte(p.Token)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="cwl-plan"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "unauthorized", "message": "loopback bearer required"}})
 			return
@@ -109,8 +124,7 @@ func (p *Proxy) auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// models returns the account's real list in the OpenAI list shape. It is
-// cached briefly; a failed refresh keeps the last observed list.
+// models returns the account's real list in the OpenAI list shape.
 func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -118,9 +132,14 @@ func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	models, err := p.catalog(ctx, false)
+	profile, err := p.Store.EnsureGrant(ctx, p.Account)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": map[string]any{"code": "catalog_unavailable", "message": oneLine(err)}})
+		writeProxyError(w, http.StatusForbidden, "plan_unavailable", err)
+		return
+	}
+	models, err := p.catalog(ctx, profile)
+	if err != nil {
+		writeProxyError(w, http.StatusBadGateway, "catalog_unavailable", err)
 		return
 	}
 	data := make([]map[string]any, 0, len(models))
@@ -130,42 +149,30 @@ func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-func (p *Proxy) catalog(ctx context.Context, force bool) ([]Model, error) {
+func (p *Proxy) catalog(ctx context.Context, profile Profile) ([]Model, error) {
+	binding := sha256.Sum256([]byte(profile.Grant.AccessToken))
 	p.mu.Lock()
-	if !force && len(p.cache) > 0 && time.Since(p.at) < 5*time.Minute {
-		out := append([]Model(nil), p.cache...)
+	if p.cacheGrant == binding && time.Since(p.at) < 5*time.Minute {
+		out := p.cache
 		p.mu.Unlock()
 		return out, nil
 	}
 	p.mu.Unlock()
-	profile, err := p.Store.EnsureGrant(ctx, p.Account)
-	if err != nil {
-		return nil, err
-	}
-	c, err := newClient(p.Upstream, profile.Grant)
-	if err != nil {
-		return nil, err
-	}
+	c := Client{base: strings.TrimRight(p.Upstream, "/"), grant: profile.Grant, hc: p.HTTP}
 	models, err := c.Models(ctx)
 	if err != nil {
-		p.mu.Lock()
-		if len(p.cache) > 0 {
-			out := append([]Model(nil), p.cache...)
-			p.mu.Unlock()
-			return out, nil
-		}
-		p.mu.Unlock()
 		return nil, err
 	}
 	p.mu.Lock()
-	p.cache = append([]Model(nil), models...)
+	p.cache = models
+	p.cacheGrant = binding
 	p.at = time.Now()
 	p.mu.Unlock()
 	return models, nil
 }
 
-func (p *Proxy) knownModel(ctx context.Context, slug string) (bool, error) {
-	models, err := p.catalog(ctx, false)
+func (p *Proxy) knownModel(ctx context.Context, profile Profile, slug string) (bool, error) {
+	models, err := p.catalog(ctx, profile)
 	if err != nil {
 		return false, err
 	}
@@ -178,10 +185,6 @@ func (p *Proxy) knownModel(ctx context.Context, slug string) (bool, error) {
 }
 
 func (p *Proxy) responses(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorBody("request_unreadable", "could not read the Responses request"))
@@ -196,22 +199,26 @@ func (p *Proxy) responses(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorBody("invalid_request", "Responses request must be JSON"))
 		return
 	}
-	var model, previous string
+	var model string
 	_ = json.Unmarshal(doc["model"], &model)
-	_ = json.Unmarshal(doc["previous_response_id"], &previous)
 	if model == "" {
 		writeJSON(w, http.StatusBadRequest, errorBody("invalid_request", "model is required"))
 		return
 	}
-	if previous != "" {
+	if previous, present := doc["previous_response_id"]; present && string(previous) != "null" {
 		writeJSON(w, http.StatusBadRequest, errorBody("unsupported_parameter", "previous_response_id is not supported on the ChatGPT plan route; send the full input"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	known, kerr := p.knownModel(ctx, model)
+	profile, err := p.Store.EnsureGrant(ctx, p.Account)
+	if err != nil {
+		writeProxyError(w, http.StatusForbidden, "plan_unavailable", err)
+		return
+	}
+	known, kerr := p.knownModel(ctx, profile, model)
 	if kerr != nil {
-		writeJSON(w, http.StatusBadGateway, errorBody("catalog_unavailable", oneLine(kerr)))
+		writeProxyError(w, http.StatusBadGateway, "catalog_unavailable", kerr)
 		return
 	}
 	if !known {
@@ -222,22 +229,30 @@ func (p *Proxy) responses(w http.ResponseWriter, r *http.Request) {
 	// so a client cannot silently change the privacy or transport contract.
 	doc["store"] = json.RawMessage("false")
 	doc["stream"] = json.RawMessage("true")
+	delete(doc, "previous_response_id")
 	clean, err := json.Marshal(doc)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorBody("internal", "could not encode the Responses request"))
 		return
 	}
-	profile, err := p.Store.EnsureGrant(ctx, p.Account)
-	if err != nil {
-		writeJSON(w, http.StatusForbidden, errorBody("plan_unavailable", oneLine(err)))
-		return
-	}
 	tw := &trackWriter{ResponseWriter: w}
-	if err := p.send(ctx, profile, clean, tw); err != nil {
-		if ctx.Err() != nil || tw.wrote {
+	if err := p.send(ctx, profile, model, clean, tw); err != nil {
+		if r.Context().Err() != nil {
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, errorBody("upstream_unavailable", oneLine(err)))
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if tw.wrote {
+			code, message := "stream_interrupted", "ChatGPT plan stream ended before a valid terminal event"
+			if errors.Is(err, context.DeadlineExceeded) {
+				code, message = "upstream_timeout", "ChatGPT plan turn timed out"
+			}
+			payload, _ := json.Marshal(map[string]string{"type": "error", "code": code, "message": message})
+			_ = writeFrame(tw, []byte("event: error\ndata: "+string(payload)+"\n\n"))
+			return
+		}
+		writeProxyError(w, http.StatusBadGateway, "upstream_unavailable", err)
 	}
 }
 
@@ -248,50 +263,41 @@ type trackWriter struct {
 	wrote bool
 }
 
-func (t *trackWriter) WriteHeader(code int) {
-	t.wrote = true
-	t.ResponseWriter.WriteHeader(code)
-}
-
 func (t *trackWriter) Write(b []byte) (int, error) {
 	t.wrote = true
 	return t.ResponseWriter.Write(b)
 }
 
-func (t *trackWriter) Flush() {
-	if f, ok := t.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
+func (t *trackWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // send performs the upstream request, refreshing once after a 401. The retry
 // uses the exact same body, so a token rotation cannot change the turn.
-func (p *Proxy) send(ctx context.Context, profile Profile, body []byte, w http.ResponseWriter) error {
-	for attempt := 0; attempt < 2; attempt++ {
-		status, err := p.forward(ctx, profile, body, w)
-		if err == nil {
-			return nil
-		}
-		if status == http.StatusUnauthorized && attempt == 0 {
-			next, rerr := p.Store.RefreshGrant(ctx, p.Account)
-			if rerr != nil {
-				return errors.New("ChatGPT plan access was refused and refresh failed: " + oneLine(rerr))
-			}
-			profile = next
-			continue
-		}
+func (p *Proxy) send(ctx context.Context, profile Profile, model string, body []byte, w http.ResponseWriter) error {
+	err := p.forward(ctx, profile, body, w)
+	var refusal *APIError
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusUnauthorized {
 		return err
 	}
-	return errors.New("ChatGPT plan access was refused after refresh")
+	next, refreshErr := p.Store.refreshRejectedGrant(ctx, p.Account, profile.Grant.AccessToken)
+	if refreshErr != nil {
+		return err
+	}
+	known, err := p.knownModel(ctx, next, model)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return &APIError{Status: http.StatusForbidden, Code: "model_not_available", Param: "model"}
+	}
+	return p.forward(ctx, next, body, w)
 }
 
-// forward performs one upstream request. On success it streams the SSE body
-// and writes the response itself. A 401 is returned without writing so the
-// caller can refresh and retry.
-func (p *Proxy) forward(ctx context.Context, profile Profile, body []byte, w http.ResponseWriter) (int, error) {
+// forward passes complete SSE frames through and returns HTTP refusals before
+// committing downstream headers, so the caller can handle a 401 once.
+func (p *Proxy) forward(ctx context.Context, profile Profile, body []byte, w http.ResponseWriter) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.Upstream, "/")+"/responses", bytes.NewReader(body))
 	if err != nil {
-		return http.StatusInternalServerError, errors.New("could not construct upstream request")
+		return errors.New("could not construct upstream request")
 	}
 	req.Header.Set("Authorization", "Bearer "+profile.Grant.AccessToken)
 	req.Header.Set("Content-Type", "application/json")
@@ -299,61 +305,78 @@ func (p *Proxy) forward(ctx context.Context, profile Profile, body []byte, w htt
 	res, err := p.HTTP.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return ctx.Err()
 		}
-		return http.StatusBadGateway, errors.New("ChatGPT plan transport failed")
+		return errors.New("ChatGPT plan transport failed")
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized {
-		return res.StatusCode, errors.New("ChatGPT plan access was refused")
-	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-		return res.StatusCode, fmt.Errorf("ChatGPT plan upstream refused the turn (HTTP %d)", res.StatusCode)
+		return readAPIError(res, profile.Grant.AccessToken, profile.RefreshToken, profile.IDToken, p.Token)
 	}
 	media, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if media != "text/event-stream" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-		return http.StatusBadGateway, errors.New("upstream did not return a Responses stream")
+		return errors.New("upstream did not return a Responses stream")
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32<<10)
-	for {
-		n, rerr := res.Body.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return 0, werr
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if rerr == io.EOF {
-			return 0, nil
-		}
-		if rerr != nil {
-			if ctx.Err() != nil {
-				return 0, ctx.Err()
-			}
-			return 0, errors.New("ChatGPT plan stream interrupted")
-		}
-	}
+	return scanResponseStream(res.Body, func(frame []byte, _ responseEvent) error {
+		return writeFrame(w, frame)
+	})
 }
 
-// Serve runs the proxy on a loopback address until ctx is cancelled. It
-// refuses anything but loopback.
-func (p *Proxy) Serve(ctx context.Context, addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+func writeFrame(w http.ResponseWriter, frame []byte) error {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	defer rc.SetWriteDeadline(time.Time{})
+	if _, err := w.Write(frame); err != nil {
+		return err
+	}
+	return rc.Flush()
+}
+
+func writeProxyError(w http.ResponseWriter, status int, code string, err error) {
+	var api *APIError
+	w.Header().Del("X-Accel-Buffering")
+	if errors.As(err, &api) && api.Status >= 400 && api.Status <= 599 {
+		if api.RequestID != "" {
+			w.Header().Set("X-Request-Id", api.RequestID)
+		}
+		if api.RetryAfter != "" {
+			w.Header().Set("Retry-After", api.RetryAfter)
+		}
+		writeJSON(w, api.Status, map[string]any{"error": map[string]string{
+			"code": firstNonEmpty(api.Code, code), "param": api.Param,
+			"message": fmt.Sprintf("ChatGPT plan request failed (HTTP %d)", api.Status),
+		}})
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeJSON(w, http.StatusGatewayTimeout, errorBody("upstream_timeout", "ChatGPT plan request timed out"))
+		return
+	}
+	writeJSON(w, status, errorBody(code, oneLine(err)))
+}
+
+// ValidateProxyAddr checks addresses before a client or listener uses them.
+func ValidateProxyAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return errors.New("plan proxy: address must be host:port")
 	}
-	ip := net.ParseIP(host)
-	if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-		return errors.New("plan proxy: listener must be loopback")
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return errors.New("plan proxy: address must use a loopback IP")
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return errors.New("plan proxy: address must use a port from 1 to 65535")
+	}
+	return nil
+}
+
+// Serve runs the proxy on loopback until ctx is cancelled.
+func (p *Proxy) Serve(ctx context.Context, addr string) error {
+	if err := ValidateProxyAddr(addr); err != nil {
+		return err
 	}
 	ln, err := loopnet.Listen(addr)
 	if err != nil {
@@ -362,9 +385,9 @@ func (p *Proxy) Serve(ctx context.Context, addr string) error {
 	srv := &http.Server{
 		Handler:           p.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		// No WriteTimeout: a reasoning stream can legitimately run for
-		// minutes, and the originating request context bounds it.
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
@@ -375,7 +398,9 @@ func (p *Proxy) Serve(ctx context.Context, addr string) error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdown)
+		if err := srv.Shutdown(shutdown); err != nil {
+			return srv.Close()
+		}
 		return nil
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -387,6 +412,9 @@ func (p *Proxy) Serve(ctx context.Context, addr string) error {
 
 // Healthy probes a running proxy's unauthenticated /health endpoint.
 func Healthy(ctx context.Context, addr string) bool {
+	if ValidateProxyAddr(addr) != nil {
+		return false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/health", nil)
 	if err != nil {
 		return false

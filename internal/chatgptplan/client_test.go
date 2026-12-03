@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -142,17 +141,5 @@ func TestNoRedirect(t *testing.T) {
 	c := fake(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) })
 	if _, err := c.Models(context.Background()); err == nil || calls != 0 {
 		t.Fatalf("redirect followed %v %d", err, calls)
-	}
-}
-
-func TestChildEnv(t *testing.T) {
-	got := childEnv([]string{"PATH=/bin", "access_token=old", "REFRESH_TOKEN=secret", "CWL_LOCAL_TOKEN=secret", "OPENAI_API_KEY=secret", "HOME=/home/x"}, "new")
-	want := []string{"PATH=/bin", "HOME=/home/x", "ACCESS_TOKEN=new"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatal(got)
-	}
-	a := strings.Join(AppServerArgs(), " ")
-	if !strings.Contains(a, "https://api.openai.com/v1") || !strings.Contains(a, `supports_websockets=false`) || strings.Contains(a, "danger-full-access") {
-		t.Fatal(a)
 	}
 }

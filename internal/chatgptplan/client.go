@@ -75,6 +75,7 @@ func newClient(base string, g Grant) (*Client, error) {
 type APIError struct {
 	Status                 int
 	Code, Param, RequestID string
+	RetryAfter             string
 }
 
 func (e *APIError) Error() string {
@@ -119,6 +120,10 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		return res, nil
 	}
 	defer res.Body.Close()
+	return nil, readAPIError(res, c.grant.AccessToken)
+}
+
+func readAPIError(res *http.Response, credentials ...string) *APIError {
 	var msg struct {
 		Error struct {
 			Code  string `json:"code"`
@@ -126,7 +131,21 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		} `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&msg)
-	return nil, &APIError{Status: res.StatusCode, Code: safe(msg.Error.Code), Param: safe(msg.Error.Param), RequestID: safe(res.Header.Get("x-request-id"))}
+	field := func(value string) string {
+		for _, secret := range credentials {
+			if secret != "" && strings.Contains(value, secret) {
+				return ""
+			}
+		}
+		return safe(value)
+	}
+	retry := res.Header.Get("Retry-After")
+	if _, err := http.ParseTime(retry); err != nil {
+		if strings.Trim(retry, "0123456789") != "" || len(retry) > 10 {
+			retry = ""
+		}
+	}
+	return &APIError{Status: res.StatusCode, Code: field(msg.Error.Code), Param: field(msg.Error.Param), RequestID: field(res.Header.Get("x-request-id")), RetryAfter: retry}
 }
 
 // Model is one account-scoped model row from /models.
@@ -231,56 +250,77 @@ func (c *Client) StreamText(ctx context.Context, r TextRequest, onDelta func(str
 	return readSSE(res.Body, onDelta)
 }
 
+type responseEvent struct {
+	Type     string `json:"type"`
+	Delta    string `json:"delta"`
+	Code     string `json:"code"`
+	Response struct {
+		Status string `json:"status"`
+		Error  struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	} `json:"response"`
+}
+
+func (e responseEvent) terminal() bool {
+	switch e.Type {
+	case "response.completed", "response.failed", "response.incomplete", "response.cancelled", "error":
+		return true
+	}
+	return false
+}
+
 func readSSE(r io.Reader, onDelta func(string) error) error {
+	return scanResponseStream(r, func(_ []byte, ev responseEvent) error {
+		switch ev.Type {
+		case "response.output_text.delta":
+			return onDelta(ev.Delta)
+		case "response.failed", "response.incomplete", "response.cancelled", "error":
+			return fmt.Errorf("Responses terminal failure (%s, code %q)", ev.Type, safe(firstNonEmpty(ev.Code, ev.Response.Error.Code)))
+		}
+		return nil
+	})
+}
+
+// Dispatch complete frames only. Keep SSE fields and event ordering intact
+// while bounding frame memory and requiring a real terminal event.
+func scanResponseStream(r io.Reader, handle func([]byte, responseEvent) error) error {
+	const maxFrame = 8 << 20
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 4096), 8<<20)
-	var data []string
-	size := 0
+	sc.Buffer(make([]byte, 4096), maxFrame)
+	var frame, data bytes.Buffer
 	for sc.Scan() {
-		line := strings.TrimSuffix(sc.Text(), "\r")
+		line := sc.Text()
+		if frame.Len()+len(line)+1 > maxFrame {
+			return errors.New("Responses event too large")
+		}
+		frame.WriteString(line)
+		frame.WriteByte('\n')
 		if line == "" {
-			if len(data) == 0 {
-				continue
-			}
-			raw := strings.Join(data, "\n")
-			data = nil
-			size = 0
-			if raw == "[DONE]" {
-				return errors.New("stream ended before response.completed")
-			}
-			var ev struct {
-				Type     string `json:"type"`
-				Delta    string `json:"delta"`
-				Response struct {
-					Status string `json:"status"`
-					Error  struct {
-						Code string `json:"code"`
-					} `json:"error"`
-				} `json:"response"`
-			}
-			if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-				return errors.New("invalid Responses event")
-			}
-			switch ev.Type {
-			case "response.output_text.delta":
-				if err := onDelta(ev.Delta); err != nil {
-					return err
+			var ev responseEvent
+			if data.Len() > 0 {
+				raw := bytes.TrimSpace(data.Bytes())
+				if bytes.Equal(raw, []byte("[DONE]")) {
+					return errors.New("stream ended before response.completed")
 				}
-			case "response.completed":
-				if ev.Response.Status != "completed" {
+				if json.Unmarshal(raw, &ev) != nil || ev.Type == "" {
+					return errors.New("invalid Responses event")
+				}
+				if ev.Type == "response.completed" && ev.Response.Status != "completed" {
 					return errors.New("terminal response did not report completed status")
 				}
+			}
+			if err := handle(frame.Bytes(), ev); err != nil {
+				return err
+			}
+			if ev.terminal() {
 				return nil
-			case "response.failed", "response.incomplete", "error":
-				return fmt.Errorf("Responses terminal failure (%s, code %q)", ev.Type, safe(ev.Response.Error.Code))
 			}
+			frame.Reset()
+			data.Reset()
 		} else if strings.HasPrefix(line, "data:") {
-			v := strings.TrimPrefix(line[5:], " ")
-			size += len(v) + 1
-			if size > 8<<20 {
-				return errors.New("Responses event too large")
-			}
-			data = append(data, v)
+			data.WriteString(strings.TrimPrefix(line[5:], " "))
+			data.WriteByte('\n')
 		}
 	}
 	if err := sc.Err(); err != nil {

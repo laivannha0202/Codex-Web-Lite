@@ -23,4 +23,9 @@ All new runtime and developer-tool implementation, including tests, is Go. No Ty
 - On context compaction/restart, read `docs/PROGRESS.md`, inspect git diff, and resume from the first unfinished acceptance criterion.
 
 ## Definition of done
+For release candidates, use `go run ./scripts/release` from the repo root.
+Record fixture results and live account results separately in
+`docs/ACCEPTANCE-REPORT.md`. The signed-in coding acceptance test requires
+the operator's plan authorization and an explicitly selected model.
+
 Deliver a real CLI, reproducible Go build, source, tests, license, setup/uninstall docs, threat model, compatibility matrix and benchmark methodology. Mark every requested feature `PASS`, `FAIL`, `BLOCKED`, or `NOT SUPPORTED` with evidence. Only call the whole product complete if the required live and platform gates actually pass. Explain residual limitations in Vietnamese.

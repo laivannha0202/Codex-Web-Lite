@@ -1,6 +1,11 @@
 # Codex Web Lite — implementation specification
 
-Version: 8.0 MCP tool server + Web handoff + ChatGPT Plan (SIWC) | 2026-12-03 |
+Version: 10.0 MCP tool server + Web handoff + ChatGPT Plan (SIWC) | 2026-12-03 |
+
+The V10 release candidate hardens the Plan proxy and adds a Plan setup command.
+[The architecture](docs/ARCHITECTURE.md) describes the native Codex and
+blocked Web Direct routes. [The acceptance report](docs/ACCEPTANCE-REPORT.md)
+records what the local build and fixtures verify.
 Supersedes 7.0: adds the documented **Sign in with ChatGPT** plan route as a
 third, opt-in path. That path is the only one allowed to hold an OAuth grant and
 call a model endpoint; it is isolated in `internal/chatgptplan` and reached by
@@ -74,7 +79,7 @@ ledger.
 | `cwl doctor` | Offline prerequisite report: build, workspace, token file, tunnel client, tunnel identity, running listener. |
 | `cwl provider` | Serves the loopback Responses endpoint (`127.0.0.1:8766/v1`) that Codex selects. No inference: each turn waits for a Web handoff. `status`/`models` report the endpoint and the two fixed slugs. |
 | `cwl web` | The handoff driver: `tasks`, `claim <id>`, `push <id> --text/--file/--json`, `finish`, `cancel`, and `harness acquire/invoke/pending/allow/deny/release`. With the Full Harness on, the conversation calls the tools itself over the provider's MCP endpoint (provider port + 1) and finishes the turn with `task_deliver`, so no push/finish is needed; `cwl web` remains the manual fallback. |
-| `cwl plan` | Official SIWC plan route: `login`, `logout`, `list`, `use`, `status`, `models`, `infer`, `serve`, `codex`, `install`, `uninstall`, `app-server`. Tokens live per account in the OS keystore; `serve` is a loopback Responses proxy and `codex` launches native Codex with the `cwl-plan` profile and only the loopback bearer. |
+| `cwl plan` | Official SIWC plan route. `setup` checks Codex, requests OAuth consent when needed, installs the account profile and runs a short plan-backed smoke. `codex` and `app-server` launch native Codex through the loopback proxy. |
 | `cwl install` / `cwl uninstall` | One-time per-user install: copies `cwl.exe` to `%LOCALAPPDATA%\Programs\CodexWebLite`, writes the `cwl` profile and catalog, creates `cwl`, `codex` and `codex-native` launchers, prepends its `bin` to PATH and broadcasts `WM_SETTINGCHANGE`. `--check` reports PASS/FAIL without changing anything; `uninstall [--all]` reverses it. |
 | `cwl setup` | Dashboard on the first-run wizard. |
 | `cwl codex install/remove/status/launch/diagnose/profile/restore` | Writes/removes one `cwl.config.toml` plus a generated catalog in `CODEX_HOME`; `launch [args…]` runs `codex -p cwl` in the current directory and forwards every argument and the exit code (`metaCommand` keeps `--version`/`help`/`login` untouched so Codex does not reject `--profile`). Never edits `config.toml` except the marked marker, never reads `auth.json`, never patches a binary. |
@@ -187,10 +192,9 @@ Codex CLI/Desktop (native harness, sandbox, approvals, subagents)
   rotated record atomically before use, and retries one 401 once with the same
   request body. On the default `cwl plan codex`/`serve` route, Codex, its shell
   tools and subagents never receive the access, refresh or ID token; they receive
-  only a 32+ character loopback bearer. The advanced `cwl plan app-server`
-  route is the documented app-server exception: only that child gets
-  `ACCESS_TOKEN`, and its shell environment policy excludes token-shaped
-  variables from tools.
+  only a 32+ character loopback bearer. `cwl plan app-server` uses the same
+  proxy with stdio JSON-RPC. The native shell environment excludes the
+  loopback bearer.
 - **Catalog honesty.** `/v1/models` is the account's list, filtered to
   `visibility=list` and kept in server order. The Codex catalog is generated
   from those slugs and merged with Codex's own bundled capability rows, so

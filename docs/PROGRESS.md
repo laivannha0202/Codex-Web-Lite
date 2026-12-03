@@ -1,5 +1,16 @@
 # Implementation progress — one install, one command, one policy
 
+## V10 RC · 2026-12-03
+
+Branch `codex/v10-runtime-hardening`, base `ece95d4`, build `0.6.2-rc.1`.
+Plan proxy uses grant-bound catalog caching, validates SSE completion, carries
+HTTP refusal details, bounds concurrent turns and keeps OAuth tokens out of
+Codex app-server. The new smoke paths exercise native Codex and isolated
+profile installation. [Acceptance report](ACCEPTANCE-REPORT.md) records the
+current gate status. Continue with authorized Plan live coding, then
+connector/tunnel, Desktop, native runtime on other platforms and full installer.
+Web Direct remains `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+
 Status: the everyday surface is **one installer, one dashboard, one provider**.
 `cwl install` copies the release into `%LOCALAPPDATA%\Programs\CodexWebLite`;
 `cwl.exe` with no arguments opens the dashboard and never installs itself, so a

@@ -425,9 +425,9 @@ func planNotAuthorized(label string) error {
 	return errors.New("ChatGPT plan usage is not authorized for this account; run: cwl plan login --account " + label)
 }
 
-// RefreshGrant forces a refresh even when the access token has not reached the
-// two-minute window. It is used only after the upstream rejects a token.
-func (s *Store) RefreshGrant(ctx context.Context, label string) (Profile, error) {
+// refreshRejectedGrant refreshes the refused token even before its expiry.
+// Another request may already have rotated it while waiting for the lock.
+func (s *Store) refreshRejectedGrant(ctx context.Context, label, rejectedToken string) (Profile, error) {
 	unlock, err := s.lock()
 	if err != nil {
 		return Profile{}, err
@@ -436,6 +436,9 @@ func (s *Store) RefreshGrant(ctx context.Context, label string) (Profile, error)
 	p, err := s.Profile(label)
 	if err != nil {
 		return Profile{}, err
+	}
+	if p.Grant.AccessToken != rejectedToken {
+		return p, p.Grant.Check()
 	}
 	if p.RefreshToken == "" {
 		return Profile{}, errors.New("no refresh token is saved for this account")

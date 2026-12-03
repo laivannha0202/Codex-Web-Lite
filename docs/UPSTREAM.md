@@ -4,6 +4,28 @@ This is a starting index, not a full audit. Before coding, Oh My Pi must inspect
 
 ## A. Reference bridge (study reliability, not web automation)
 
+V10 source review pinned [miuuyy 6.2.1](https://github.com/miuuyy/codex-chatgpt-web/tree/7e18e5217b468393b84dbd648fb26def90f468f1).
+At that revision, `src/server.ts` associates active HTTP requests with native
+turn identity, `src/bridge.ts` emits terminal frames, and
+`src/responses/state.ts` bounds retained continuation state.
+`src/model-catalog.ts` carries native visibility and capabilities alongside
+route metadata. The turn broker expires per-turn bindings, the integration
+journal preserves config ownership, and the launcher supervisor tracks process
+ownership. `src/tunnel.ts` delegates to a separate runtime binary. Lifecycle
+tests and release validation distinguish transport success from live account
+acceptance. CWL uses those boundaries with its own Go implementation.
+
+Remote HEAD observations for follow-up research were Codex
+`c59e7d456b8a367f16a885216379138e1cd737b3` and tunnel-client
+`91e5137351889b89c0c0d4d64cbdfb8f8d65bd5e`. The code-review pins in the ledger
+below and Codex CLI `0.173.0-alpha.4.1` smoke identify the code and runtime
+contract used for this RC. MCP Go SDK stays pinned to `v1.8.0`
+(`eeddd84db4054984ba4d2d2504851a5001182d53`).
+
+Web Direct remains blocked by the absence of an authorized direct integration
+for this product. See the [OpenAI Terms of Use](https://openai.com/policies/terms-of-use/)
+and the separate [SIWC preview contract](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+
 - Repository: https://github.com/miuuyy/codex-chatgpt-web (MIT; reviewed package version 6.2.0, branch `main`; re-pin at implementation time).
 - Architecture: https://github.com/miuuyy/codex-chatgpt-web/blob/main/docs/architecture.md
 - Security: https://github.com/miuuyy/codex-chatgpt-web/blob/main/docs/security-model.md

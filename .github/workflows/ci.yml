@@ -44,7 +44,9 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/cwl-linux ./cmd/cwl
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/cwl-darwin ./cmd/cwl
       - name: fuzz (short)
-        run: go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=15s ./internal/workspace/
+        run: |
+          go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=15s ./internal/workspace/
+          go test -run=NONE -fuzz=FuzzReadFileWindow -fuzztime=15s ./internal/workspace/
       - name: dependency boundary
         shell: bash
         run: |

@@ -177,3 +177,15 @@ unless you created one.
 | `outside <root>` | the model asked for a path outside `--root` |
 | `/healthz` shows `tunnel: starting` with `no successful control-plane poll yet` | the client is up but the control plane rejects it: wrong or revoked runtime key, wrong tunnel id, or a tunnel not bound to your org. Run `cwl tunnel --doctor`, then `tunnel-client health --port 8790 --require-control-plane-poll` |
 
+## Cài RC V10
+
+`go run ./scripts/release` tạo executable theo OS/arch và `dist/SHA256SUMS`.
+Trên Windows, chạy binary với `install` để tích hợp launcher và PATH của user.
+Để thử Web Handoff bằng hai thư mục `CWL_HOME` và `CODEX_HOME` độc lập, dùng
+`install --profile-only`, rồi mở `cwl provider`. Lệnh profile-only chỉ tạo
+catalog và profile của CWL. Dùng `cwl codex remove` để gỡ profile.
+
+Với Plan, chạy `cwl plan setup` (một lượt smoke có sử dụng quyền plan), sau
+đó `cwl plan codex`. `cwl plan uninstall` gỡ profile và catalog. Dùng
+`cwl plan logout` khi muốn thu hồi quyền và xóa grant đã lưu.
+

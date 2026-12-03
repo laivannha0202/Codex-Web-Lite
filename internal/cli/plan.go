@@ -29,6 +29,8 @@ func runPlan(ctx context.Context, env Env, args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "setup":
+		return planSetup(ctx, env, args[1:])
 	case "login":
 		return planLogin(ctx, env, args[1:])
 	case "logout":
@@ -64,6 +66,7 @@ func runPlan(ctx context.Context, env Env, args []string) int {
 
 const planUsage = `cwl plan — ChatGPT Plan chính thức (Sign in with ChatGPT / OAuth)
 
+  cwl plan setup [--model SLUG]      cấp quyền, ghi profile, chạy một lượt smoke bằng plan
   cwl plan login [--account LABEL]   đăng nhập bằng trình duyệt hệ thống (OAuth + PKCE)
   cwl plan logout [--account LABEL]  thu hồi phiên từ xa rồi xoá credential cục bộ
   cwl plan list                      các tài khoản đã lưu (không có token)
@@ -123,7 +126,6 @@ func planLogin(ctx context.Context, env Env, args []string) int {
 		return 1
 	}
 	reg := chatgptplan.Registration{HostID: host}
-	idHint := ""
 	if *account != "" {
 		a, ok, err := st.Account(*account)
 		if err != nil {
@@ -138,16 +140,15 @@ func planLogin(ctx context.Context, env Env, args []string) int {
 		if *email == "" {
 			*email = a.Email
 		}
-		if p, err := st.Profile(a.Label); err == nil {
-			idHint = p.IDToken
-		}
 	}
 	oidc, err := chatgptplan.NewOIDC(ctx, chatgptplan.Issuer)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl plan login: %v\n", err)
 		return 1
 	}
-	profile, err := chatgptplan.SignInWithHints(ctx, reg, idHint, *email, openAuthBrowser, oidc.Verify)
+	// The system opener receives the authorization URL as an argument.
+	// Keep the optional ID-token hint out of that URL.
+	profile, err := chatgptplan.SignInWithHints(ctx, reg, "", *email, openAuthBrowser, oidc.Verify)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl plan login: %v\n", err)
 		return 1
@@ -417,8 +418,13 @@ func planServe(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("plan serve", flag.ContinueOnError)
 	account := fs.String("account", "", "saved account label (default: active)")
 	addr := fs.String("addr", chatgptplan.DefaultProxyAddr, "loopback host:port")
+	concurrency := fs.Int("concurrency", chatgptplan.DefaultConcurrency, "maximum simultaneous turns (1–16)")
 	if ok, code := parse(fs, env, args); !ok {
 		return code
+	}
+	if *concurrency < 1 || *concurrency > 16 {
+		fmt.Fprintln(env.Stderr, "cwl plan serve: --concurrency must be between 1 and 16")
+		return 2
 	}
 	st, err := planStore()
 	if err != nil {
@@ -441,6 +447,7 @@ func planServe(ctx context.Context, env Env, args []string) int {
 		return 1
 	}
 	proxy.Log = func(s string) { fmt.Fprintln(env.Stdout, s) }
+	proxy.MaxConcurrent = *concurrency
 	if err := proxy.Serve(ctx, *addr); err != nil {
 		fmt.Fprintf(env.Stderr, "cwl plan serve: %v\n", err)
 		return 1
@@ -560,6 +567,8 @@ func planAppServer(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("plan app-server", flag.ContinueOnError)
 	account := fs.String("account", "", "saved account label (default: active)")
 	native := fs.String("native", "", "absolute path to the native Codex executable")
+	model := fs.String("model", "", "model slug (default: account default or first listed)")
+	addr := fs.String("addr", chatgptplan.DefaultProxyAddr, "loopback provider address")
 	if ok, code := parse(fs, env, args); !ok {
 		return code
 	}
@@ -581,12 +590,24 @@ func planAppServer(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
 		return 1
 	}
-	p, err := st.EnsureGrant(ctx, a.Label)
+	slug, _, err := installPlanProfile(ctx, st, a, *model, *addr, true)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
 		return 1
 	}
-	if err := chatgptplan.RunAppServer(ctx, bin, p.Grant, env.input(), env.Stdout); err != nil {
+	token, err := st.ProxyToken()
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
+		return 1
+	}
+	stop, err := ensurePlanProxy(ctx, env, st, a.Label, token, *addr)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
+		return 1
+	}
+	defer stop()
+	catalog := filepath.Join(st.Dir(), "codex-catalog.json")
+	if err := chatgptplan.RunAppServer(ctx, bin, token, *addr, catalog, slug, env.input(), env.Stdout); err != nil {
 		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
 		return 1
 	}
@@ -596,6 +617,9 @@ func planAppServer(ctx context.Context, env Env, args []string) int {
 // installPlanProfile writes the account catalog and Codex profile, then
 // returns the selected model and the full list.
 func installPlanProfile(ctx context.Context, st *chatgptplan.Store, a chatgptplan.Account, want, addr string, agents bool) (string, []chatgptplan.Model, error) {
+	if err := chatgptplan.ValidateProxyAddr(addr); err != nil {
+		return "", nil, err
+	}
 	models, err := planCatalog(ctx, st, a.Label)
 	if err != nil {
 		return "", nil, err
@@ -675,36 +699,42 @@ func planCatalog(ctx context.Context, st *chatgptplan.Store, label string) ([]ch
 // requested loopback address. The returned stop function only stops a proxy
 // this call started.
 func ensurePlanProxy(ctx context.Context, env Env, st *chatgptplan.Store, account, token, addr string) (func(), error) {
+	if err := chatgptplan.ValidateProxyAddr(addr); err != nil {
+		return nil, err
+	}
+	matches := func(h map[string]any) bool {
+		return h["ok"] == true && h["backend"] == "chatgpt-plan" &&
+			h["account"] == account && h["instance"] == chatgptplan.TokenID(token)
+	}
 	if h := proxyHealth(ctx, addr); h != nil {
-		if ok, _ := h["ok"].(bool); ok {
-			if got, _ := h["account"].(string); got != "" && got != account {
-				return nil, fmt.Errorf("a plan proxy for account %q already owns %s; stop it or choose another --addr", got, addr)
-			}
-			if got, _ := h["instance"].(string); got != "" && got != chatgptplan.TokenID(token) {
-				return nil, fmt.Errorf("a plan proxy with a different loopback bearer already owns %s; stop it or choose another --addr", addr)
-			}
+		if matches(h) {
 			return func() {}, nil
 		}
+		return nil, fmt.Errorf("another service owns %s; stop it or choose another --addr", addr)
 	}
 	proxy, err := chatgptplan.NewProxy(token, st, account)
 	if err != nil {
 		return nil, err
 	}
-	runCtx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(ctx)
 	errCh := make(chan error, 1)
 	go func() { errCh <- proxy.Serve(runCtx, addr) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
+		case <-ctx.Done():
+			cancel()
+			return nil, ctx.Err()
 		case err := <-errCh:
 			cancel()
 			return nil, fmt.Errorf("proxy did not start: %w", err)
 		default:
 		}
-		if h := proxyHealth(ctx, addr); h != nil {
-			if ok, _ := h["ok"].(bool); ok {
-				return cancel, nil
-			}
+		if matches(proxyHealth(ctx, addr)) {
+			return func() {
+				cancel()
+				<-errCh
+			}, nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -715,13 +745,20 @@ func ensurePlanProxy(ctx context.Context, env Env, st *chatgptplan.Store, accoun
 // proxyHealth reads the unauthenticated loopback health record. It returns nil
 // when nothing answers.
 func proxyHealth(ctx context.Context, addr string) map[string]any {
+	if chatgptplan.ValidateProxyAddr(addr) != nil {
+		return nil
+	}
 	rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodGet, "http://"+addr+"/health", nil)
 	if err != nil {
 		return nil
 	}
-	res, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req)
+	client := &http.Client{
+		Timeout:       1500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil
 	}

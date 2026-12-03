@@ -1,5 +1,25 @@
 # Benchmark methodology and results
 
+## V10 RC · Windows amd64 · 2026-12-03
+
+Go 1.27.4. Một MCP HTTP process cục bộ, workspace và CWL_HOME tạm, không có
+Codex, tunnel, dashboard, hoặc model trong cây tiến trình đo. Các số chạy
+MCP dưới đây lấy ở lượt đầu của RC; kích thước file lấy từ bản RC cuối.
+
+| Mục tiêu | Kết quả | Trạng thái |
+|---|---|---|
+| Binary ≤20 MB | 12.637.184 byte Windows amd64, stripped, CGO off | PASS-LOCAL |
+| Idle ≤25 MB RSS | Working set 17.145.856 byte | PASS-LOCAL |
+| Idle CPU <1% | 0,000% một logical core trên cửa sổ 3 giây | PASS-LOCAL cho mẫu ngắn |
+| Startup <500 ms | 363, 84, 125, 100 và 87 ms từ spawn đến GET 200, CWL_HOME mới, không chạy build song song. Một mẫu dưới tải gate ban đầu là 653 ms. | PASS-LOCAL cho năm mẫu rảnh; FAIL cho mẫu dưới tải |
+| Local API p95 | MCP `/healthz` 0,374 ms (50 GET trên một kết nối client, đo wall time) | PASS-LOCAL cho health endpoint |
+| Bridge Plan p95 <50 ms | 1,51 ms p95, 1,00 ms p50, 1,78 ms max. Hai hop HTTP loopback, catalog warm, 100 lượt SSE fixture. Chạy `CWL_BENCH=1 go test -count=1 -v ./internal/chatgptplan -run TestPlanProxyLocalLatency`. | PASS-MOCK |
+| Dashboard API và resource soak | Chưa có p95 tương ứng và soak trên RC | BLOCKED đối với kết luận về toàn workflow |
+
+So sánh upstream trong phần lịch sử chỉ đo thành phần được ghi ở từng dòng.
+RC này chưa có workload được cấp quyền và tương đương trên cả hai sản phẩm
+để so tổng RSS, thời gian nhận token đầu hoặc throughput.
+
 Measured on this host; nothing extrapolated. Host: Windows 10.0.26100,
 i9-8950HK, amd64, Go 1.27.4, `-trimpath -ldflags="-s -w"` build, CGO off
 except for the race gate.

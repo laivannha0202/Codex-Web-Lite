@@ -1,8 +1,10 @@
 package chatgptplan
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -104,6 +106,50 @@ func TestCodexConsumesPlanProxy(t *testing.T) {
 			t.Errorf("Codex did not advertise %s in the plan request", name)
 		}
 	}
+	t.Run("app-server initialize", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", home)
+		t.Setenv("ACCESS_TOKEN", "fixture-parent-access-token")
+		cmd, err := appServerCommand(ctx, bin, loopbackToken, server.Listener.Addr().String(), catalogPath, "gpt-6.2-sol")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Dir = t.TempDir()
+		var appStderr bytes.Buffer
+		cmd.Stderr = &appStderr
+		if strings.Contains(strings.Join(cmd.Env, "\n"), "fixture-parent-access-token") {
+			t.Fatal("app-server inherited the upstream credential")
+		}
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			in.Close()
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+		_, err = fmt.Fprintln(in, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cwl_smoke","version":"1.0"}}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(out).ReadBytes('\n')
+		var result struct {
+			ID     int             `json:"id"`
+			Result json.RawMessage `json:"result"`
+		}
+		if err != nil || json.Unmarshal(line, &result) != nil || result.ID != 1 || len(result.Result) == 0 {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("Codex app-server initialize: %v %s\n%s", err, line, appStderr.String())
+		}
+	})
 }
 
 // smokeEnv keeps the host's CODEX_HOME and unrelated credentials out of the

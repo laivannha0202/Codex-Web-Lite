@@ -187,6 +187,7 @@ khoản trong keystore HĐH, tự refresh trước khi hết hạn và thu hồi
 `revocation_endpoint` khi đăng xuất.
 
 ```bat
+cwl plan setup                 :: cấp quyền, ghi profile và chạy một lượt smoke có sử dụng plan
 cwl plan login                 :: mở trình duyệt hệ thống để bạn tự đồng ý
 cwl plan status                :: tài khoản, model, proxy, profile (không in token)
 cwl plan models                :: danh sách model thật của tài khoản
@@ -196,16 +197,18 @@ cwl plan infer MODEL < prompt.txt
 cwl plan logout                :: thu hồi từ xa rồi xoá credential cục bộ
 ```
 
-Ở đường mặc định (`cwl plan codex`/`serve`), Codex chỉ nhận bearer loopback
-`CWL_PLAN_LOCAL_TOKEN`; access token, refresh token và ID token không đi vào argv,
-log, biến môi trường của Codex hay tool shell. Riêng `cwl plan app-server` (đường
-nâng cao theo tài liệu Codex) truyền `ACCESS_TOKEN` chỉ cho tiến trình app-server,
-và chính sách môi trường của shell loại các biến dạng token.
+Codex CLI và `cwl plan app-server` chỉ nhận bearer loopback
+`CWL_PLAN_LOCAL_TOKEN`. Access token, refresh token và ID token nằm trong
+CWL và kho credential. Profile loại bearer loopback khỏi môi trường tool shell.
 Catalog được ghép với catalog bundled của Codex để giữ `multi_agent_version` và
 harness subagent, thay vì tự bịa khả năng của model. Nếu tài khoản thiếu scope
 `chatgpt.tokens.use.direct`, đăng nhập vẫn hợp lệ nhưng mọi suy luận bị từ chối
 cho tới khi bạn cấp quyền lại. Không có API key, cookie, private endpoint, xoay
 tài khoản, né quota hay fallback sang model/billing khác.
+
+Xem [kiến trúc](docs/ARCHITECTURE.md), [ma trận tính năng](docs/FEATURE-PARITY.md)
+và [báo cáo RC](docs/ACCEPTANCE-REPORT.md). Tạo binary và SHA-256 với
+`go run ./scripts/release`.
 
 Trạng thái trên máy này: luồng OAuth/PKCE/OIDC, refresh, proxy, catalog, profile,
 subagent và tunnel key đã có test; **đăng nhập thật, entitlement, `/models` thật,
