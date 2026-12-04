@@ -31,3 +31,19 @@
 | Linux | Runtime suite | amd64/arm64 cross-build → runtime và OS vault | SHA256SUMS | BLOCKED · runner Linux và vault |
 | macOS | Runtime suite | amd64/arm64 cross-build → runtime và OS vault | SHA256SUMS | BLOCKED · runner macOS và vault |
 | Footprint | Bun + Electron + Codex | Một executable Go → đạt ngân sách trên tải tương đương | [Benchmark](BENCHMARK.md) | Số đo cục bộ từng thành phần; startup và parity xem báo cáo |
+
+## Standalone GPT Web Gateway
+
+Reference pin `7e18e5217b468393b84dbd648fb26def90f468f1`. Status applies to
+this binary. Existing `cwl` routes have separate evidence.
+
+| Feature | Reference | Standalone preview and evidence | Status |
+|---|---|---|---|
+| Startup and Codex independence | Launcher and bridge integrate with Codex | One Go executable, localhost API and Web Admin. Dependency graph has no Codex, provider or MCP package. Windows binary exercised over HTTP. | PASS for independent runtime, NOT SUPPORTED for one-click installer |
+| Web account and model discovery | Separate browser worker, Web session and model catalog | Operator owns the browser and selects a model. The API lists one explicitly labelled manual route. | BLOCKED for authorized Web Direct and live account discovery |
+| API keys and admin | Reference has separate runtime, management and turn boundaries | Admin login, one-time client key issue, revoke and request queue. RAM-only state. | PASS for scoped issue/revoke, NOT SUPPORTED for persistence, expiry and per-model scopes |
+| Messages and tool rounds | Responses bridge maps Codex events | Anthropic text, SSE, parallel client tool requests and matching tool results verified by fixture. | PASS for implemented fixture contract, BLOCKED for real Claude coding |
+| OpenAI clients | Responses transport and stream lifecycle | Chat Completions and Responses accept stateless text in JSON and SSE fixtures. | PASS for text fixtures, NOT SUPPORTED for OpenAI tool cycles |
+| MCP and Full Harness | Native Codex permissions and turn-bound MCP leases | Gateway forwards Anthropic tools for native client execution. Independent MCP tool server remains a separate CWL command. | NOT SUPPORTED for gateway-owned execution and MCP management |
+| History, context and agents | Bounded continuation, compaction handoff and native Codex subagents | Bounded active tasks, client-replayed history and disconnection cleanup. | PASS for concurrent fixture isolation and cancels, NOT SUPPORTED for retained history, compaction and gateway agents |
+| Full administration and recovery | Runtime supervision, settings and setup | Web Admin provides credentials and handoff controls. Restart drops ephemeral tasks and keys. | NOT SUPPORTED for the full admin suite, recovery, setup wizard and updates |

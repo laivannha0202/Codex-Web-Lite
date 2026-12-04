@@ -4,6 +4,20 @@ This is a starting index, not a full audit. Before coding, Oh My Pi must inspect
 
 ## A. Reference bridge (study reliability, not web automation)
 
+The standalone Gateway slice uses CWL base
+`b13c481be36821b8d0228f82bce6386cf84c81e0` plus the pre-existing worktree
+edits. It rechecked reference source at MIT-licensed
+[`7e18e5217b468393b84dbd648fb26def90f468f1`](https://github.com/miuuyy/codex-chatgpt-web/tree/7e18e5217b468393b84dbd648fb26def90f468f1)
+through the GitHub connector. `src/server.ts` binds cancellation to an
+active turn. `src/responses/state.ts` caps retained history by count, bytes
+and TTL. The turn broker scopes leases, and the zero-risk MCP lifecycle
+test uses a real stdio client. Gateway implements its own bounded,
+request-scoped handoff in Go and copies no upstream source. The
+[Claude gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)
+and [Anthropic Messages reference](https://platform.claude.com/docs/en/api/messages/create)
+inform the client adapter. The documented SIWC constraints also preclude
+claiming general Messages field parity for a direct proxy.
+
 V10 source review pinned [miuuyy 6.2.1](https://github.com/miuuyy/codex-chatgpt-web/tree/7e18e5217b468393b84dbd648fb26def90f468f1).
 At that revision, `src/server.ts` associates active HTTP requests with native
 turn identity, `src/bridge.ts` emits terminal frames, and

@@ -47,3 +47,57 @@ live, model Pro, hay hiệu năng inference. Chạy theo [quy trình RC](RELEASE
 là `cwl-windows-amd64.exe`. Kiểm tra kích thước lúc build và SHA-256 theo manifest
 của đúng bộ artifact.
 [Phương pháp và số đo](BENCHMARK.md).
+
+## GPT Web Gateway độc lập · 2026-12-04
+
+Go 1.27.4, Windows amd64. Base
+`b13c481be36821b8d0228f82bce6386cf84c81e0` trên working tree có sẵn thay
+đổi. [Hướng dẫn chạy](GPT-WEB-GATEWAY.md) · [Đối chiếu tính năng](FEATURE-PARITY.md).
+
+### Fixture và build
+
+| Gate | Trạng thái | Bằng chứng |
+|---|---|---|
+| Gateway protocol, bảo mật và cách ly | PASS | `go test -race -count=1 ./internal/gateway ./cmd/gpt-web-gateway`; kiểm tra SSE, vòng tool fixture, timeout, hủy, request riêng biệt, khóa thu hồi và admin. |
+| HTTP thật trên Windows với nội dung fixture | PASS | Khởi chạy `dist/GPT-Web-Gateway.exe` trên một cổng loopback tạm. Health, đăng nhập, cấp khóa, list và HTTP 504 chạy qua TCP. Smoke trên binary cuối xác nhận phản hồi từ Web Admin đến các sự kiện kết thúc của Messages, Chat Completions và Responses SSE. |
+| Build, cross-build và graph | PASS | `go run ./scripts/release` tạo binary CWL Windows. Gateway build `-trimpath` trên Windows amd64, CGO-off cross-build Linux amd64 và macOS arm64. `go list -deps` chỉ thấy `internal/gateway` và `internal/loopnet` trong repo. |
+| Module, lint và MCP probe | PASS | `go mod tidy -diff`, `go mod verify`, `go vet ./...`; `cwl mcp-probe --invoke workspace_status` phát hiện 19 tool, gọi tool thành công. |
+| Fuzz CWL | PASS | `FuzzPatchPaths` 19.166 lượt, `FuzzReadFileWindow` 9.145 lượt, mỗi parser 3 giây, exit 0. |
+| Plan và Web Handoff của CWL | PASS | `TestCodexConsumesPlanProxy` và `TestCodexConsumesWebHandoff` dùng Codex thật, thư mục tạm và nội dung fixture. Cả hai exit 0 sau khi được cấp quyền chạy HTTP loopback. |
+| Baseline trong sandbox Windows | FAIL | `go test ./...` trước khi thêm gateway gặp lỗi ACL thư mục tạm, loopback, rename và runtime. Không dùng báo cáo RC cũ thay cho kết quả phiên này. |
+| Suite repo ngoài sandbox mạng | FAIL | `go test -count=1 -timeout=3m ./...` và bản `-race` đều exit 1 ở `TestConnectorTurnHandleEndToEnd/native_containment`. Test bị từ chối thực thi vì cần approval và phiên kiểm thử không có terminal phê duyệt. Các package khác, gồm gateway, pass ở cả hai lượt. |
+
+### Live và packaging
+
+| Gate | Trạng thái | Điều kiện hoặc giới hạn |
+|---|---|---|
+| Web inference, tài khoản và model live | BLOCKED | Không có tích hợp Web Direct được cấp quyền. Handoff trực tiếp với nhà cung cấp chưa chạy trong phiên này. |
+| Claude Code thật, native approval, sửa file và subagent | BLOCKED | Không tìm thấy binary Claude Code. Anthropic loại trừ các model ngoài Claude khỏi phạm vi hỗ trợ. Fixture chỉ xác nhận phần giao thức. |
+| Gateway-owned Full Harness, MCP manager, compaction và đếm token | NOT SUPPORTED | Gateway giữ chế độ client-owned tools và lịch sử do client gửi. |
+| Installer/one-click, recovery và QA máy sạch | NOT SUPPORTED | Có binary Windows chạy được từ PowerShell. Chưa có installer hay wizard riêng cho Gateway. |
+
+### Kịch bản nghiệm thu trong yêu cầu Gateway
+
+| # | Kịch bản | Trạng thái |
+|---|---|---|
+| 01 | One-click startup | NOT SUPPORTED · có CLI và HTTP smoke. |
+| 02 | Đăng nhập và cấp quyền tài khoản | BLOCKED · cần đường tích hợp và người vận hành cấp quyền. |
+| 03 | Khám phá model tài khoản | BLOCKED · chỉ có định danh tuyến thủ công trong API. |
+| 04 | Tạo và thu hồi API key | PASS · fixture xác nhận key thu hồi bị HTTP 401. |
+| 05 | Suy luận text thật | BLOCKED · chưa kiểm chứng với tài khoản thật. |
+| 06 | Streaming | PASS · fixtures Anthropic và OpenAI, SSE qua Windows HTTP đã được kiểm chứng. |
+| 07–09 | Claude Code thật, dùng tool và sửa dự án | BLOCKED · thiếu Claude Code CLI và chưa có nghiệm thu với model thật. |
+| 10 | Full Harness do gateway sở hữu | NOT SUPPORTED · fixture kiểm chứng tool handoff do client sở hữu. |
+| 11 | MCP trong Gateway | NOT SUPPORTED · MCP probe của binary CWL riêng đã pass. |
+| 12 | Subagents | BLOCKED cho Claude Code thật, NOT SUPPORTED cho gateway-managed. |
+| 13 | Concurrent sessions | PASS cho request isolation qua fixture, NOT SUPPORTED cho vòng đời session có lưu trữ. |
+| 14 | Long context | NOT SUPPORTED · body quá lớn bị từ chối, chưa xử lý giới hạn token hoặc compaction. |
+| 15 | Cancellation | PASS · fixture hủy một request và từ chối kết quả gửi trễ. |
+| 16 | Provider failure | PASS với fixture timeout và lỗi cuối stream; không có backend dự phòng. |
+| 17 | Security | PASS cho kiểm tra key, admin, Host và Origin; Gateway không mở workspace. |
+| 18 | Restart/recovery | NOT SUPPORTED cho phục hồi trạng thái; khóa và tác vụ hết hiệu lực khi dừng. |
+| 19 | Zero Codex dependency | PASS cho graph và smoke của binary độc lập; QA máy sạch vẫn chưa chạy. |
+| 20 | Release installation | NOT SUPPORTED · artifact preview chưa có installer. |
+
+Artifact thử nghiệm `dist/GPT-Web-Gateway.exe`, 13.714.432 byte.
+SHA-256 `63fe1196c28d0f61991161ca7db828b2fba2ade3cdd2f3939a3ddfd8a7971310`.

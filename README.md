@@ -1,5 +1,9 @@
 # Codex Web Lite — ChatGPT Web làm nguồn suy luận cho Codex native
 
+**GPT Web Gateway preview** là binary Go độc lập phục vụ API loopback và
+handoff ChatGPT Web thủ công. [Cách chạy và API](docs/GPT-WEB-GATEWAY.md)
+· [Kết quả nghiệm thu](docs/ACCEPTANCE-REPORT.md).
+
 `cwl` là công cụ Go cục bộ có **hai nửa tách biệt**:
 
 1. **MCP tool server** — ChatGPT là bộ suy luận; `cwl` chỉ công bố công cụ

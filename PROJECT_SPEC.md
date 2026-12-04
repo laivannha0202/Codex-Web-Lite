@@ -1,5 +1,10 @@
 # Codex Web Lite — implementation specification
 
+The standalone GPT Web Gateway manual handoff is tracked in
+[its own protocol and setup guide](docs/GPT-WEB-GATEWAY.md). Its Go binary
+serves loopback API and Web Admin independently of the three CWL paths below.
+It never holds a model grant or executes tools.
+
 Version: 10.0 MCP tool server + Web handoff + ChatGPT Plan (SIWC) | 2026-12-03 |
 
 The V10 release candidate hardens the Plan proxy and adds a Plan setup command.

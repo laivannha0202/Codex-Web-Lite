@@ -819,3 +819,22 @@ control-plane poll all need the operator's account and organisation.
 | Live subagent run | depends on the live model turn | a `spawn_agent` round trip on a plan model |
 | Live tunnel readiness | no runtime API key in the vault | `cwl tunnel` reaching `ready` with a real control-plane poll |
 | Dashboard plan page | not implemented; the plan route is CLI/proxy only | a dashboard page that reads `plan status` without exposing tokens |
+
+## GPT Web Gateway — standalone manual preview · 2026-12-04
+
+Added `cmd/gpt-web-gateway` and `internal/gateway` on top of
+`b13c481be36821b8d0228f82bce6386cf84c81e0` and preserved the existing
+working-tree changes. The standalone command owns its loopback listener,
+client keys, bounded handoff tasks and server-rendered Web Admin.
+Messages tool blocks carry results across client-driven rounds. Chat
+Completions and Responses support text in JSON and SSE. The reference
+source pin and protocol sources are recorded in [UPSTREAM.md](UPSTREAM.md).
+
+- PASS in fixtures — key issue/revoke, host/origin gates, operator-only task
+  operations, concurrent request isolation, cancellation, timeout, Anthropic
+  tool round trip, SSE lifecycle and OpenAI text handoffs.
+- PASS with the Windows binary and a local HTTP fixture — Web Admin login,
+  client key, model routing, handoff timeout and SSE delivery.
+- BLOCKED — live Claude Code and account-backed tests. The binary remains a
+  preview. See the [acceptance report](ACCEPTANCE-REPORT.md) for evidence and
+  [feature matrix](FEATURE-PARITY.md) for remaining scope.
