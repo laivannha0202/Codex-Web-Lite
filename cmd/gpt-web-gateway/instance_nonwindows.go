@@ -26,3 +26,9 @@ func lease(path string) (*os.File, error) {
 }
 
 func showAdminPassword(string) {}
+
+func openAdmin(string) error { return errors.New("GPT Web Gateway requires Windows x64") }
+
+func configureAutostart(string, string, string) error {
+	return errors.New("GPT Web Gateway requires Windows x64")
+}

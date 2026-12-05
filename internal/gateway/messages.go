@@ -209,6 +209,9 @@ func (r messageRequest) inference(headers http.Header) InferenceRequest {
 	request := InferenceRequest{Model: r.Model, System: system, Tools: r.Tools, ToolChoice: r.ToolChoice,
 		StopSequences: r.StopSequences, MaxTokens: r.MaxTokens,
 		AnthropicVersion: headers.Get("Anthropic-Version"), AnthropicBeta: strings.Join(headers.Values("Anthropic-Beta"), ",")}
+	if r.OutputConfig != nil {
+		request.Effort = r.OutputConfig.Effort
+	}
 	for _, m := range r.Messages {
 		content, _ := blocks(m.Content)
 		request.Messages = append(request.Messages, Message{Role: m.Role, Content: content, Cache: m.Cache})
@@ -257,6 +260,13 @@ func (s *Server) readMessages(w http.ResponseWriter, r *http.Request, count bool
 	if err := decode(http.MaxBytesReader(w, r.Body, maxBody), &request); err != nil {
 		writeAPIError(w, 400, "invalid_request_error", "INVALID_REQUEST", "Invalid, unsupported or oversized Messages payload.")
 		return request, false
+	}
+	if _, ok := s.provider.(*PlanProvider); ok {
+		caps := s.provider.Capabilities()
+		if !caps.Ready {
+			writeAPIError(w, 503, "api_error", caps.Authorization, "Load an authorized account and verify a selected model in Web Admin.")
+			return request, false
+		}
 	}
 	if !s.hasModel(request.Model) {
 		writeAPIError(w, 404, "not_found_error", "MODEL_NOT_AVAILABLE", "Select a model listed by this gateway.")
@@ -319,6 +329,10 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if s.manual != nil {
 		w.Header().Set("X-Gateway-Handoff", "manual")
 	}
+	if _, ok := s.provider.(*PlanProvider); ok {
+		w.Header().Set("X-Gateway-Token-Usage", "provider-terminal")
+		w.Header().Set("X-Gateway-Ignored-Options", "cache_control, metadata, max_tokens")
+	}
 	if request.Stream {
 		streamMessages(w, r, ctx, turn, request.Model)
 		return
@@ -332,7 +346,11 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, failure.Status, "api_error", failure.Code, failure.Detail)
 		return
 	}
-	writeJSON(w, 200, message(turn.ID(), request.Model, result.blocks, result.reason, optionalSequence(result.sequence)))
+	reply := message(turn.ID(), request.Model, result.blocks, result.reason, optionalSequence(result.sequence))
+	if result.usage != nil {
+		reply["usage"] = result.usage
+	}
+	writeJSON(w, 200, reply)
 }
 
 func optionalSequence(sequence string) any {
@@ -418,7 +436,11 @@ func streamMessages(w http.ResponseWriter, r *http.Request, ctx context.Context,
 		_ = send("error", apiError("api_error", failure.Code, failure.Detail, w.Header().Get("Request-Id")))
 		return
 	}
-	if send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": result.reason, "stop_sequence": optionalSequence(result.sequence)}, "usage": map[string]int{"output_tokens": 0}}) == nil {
+	usage := map[string]int{"output_tokens": 0}
+	if result.usage != nil {
+		usage["input_tokens"], usage["output_tokens"] = result.usage.Input, result.usage.Output
+	}
+	if send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": result.reason, "stop_sequence": optionalSequence(result.sequence)}, "usage": usage}) == nil {
 		_ = send("message_stop", map[string]any{})
 	}
 }

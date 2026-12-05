@@ -30,6 +30,7 @@ type InferenceRequest struct {
 	ToolChoice                      *ToolChoice
 	StopSequences                   []string
 	MaxTokens                       int
+	Effort                          string
 	AnthropicVersion, AnthropicBeta string
 	// TextOnly applies to the text-only OpenAI endpoints in this gateway.
 	TextOnly bool
@@ -57,6 +58,12 @@ type InferenceEvent struct {
 	Block                    ContentBlock
 	Delta                    string
 	StopReason, StopSequence string
+	Usage                    *TokenUsage
+}
+
+type TokenUsage struct {
+	Input  int `json:"input_tokens"`
+	Output int `json:"output_tokens"`
 }
 
 // A Turn delivers events in order, with one open content block at a time and
@@ -112,6 +119,7 @@ type inferenceResult struct {
 	building         []byte
 	open             bool
 	size             int
+	usage            *TokenUsage
 }
 
 func (r *inferenceResult) apply(event InferenceEvent) error {
@@ -156,6 +164,7 @@ func (r *inferenceResult) apply(event InferenceEvent) error {
 			return incomplete
 		}
 		r.reason, r.sequence = event.StopReason, event.StopSequence
+		r.usage = event.Usage
 	default:
 		return incomplete
 	}

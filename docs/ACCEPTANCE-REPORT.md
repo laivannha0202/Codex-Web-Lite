@@ -161,3 +161,9 @@ Go 1.27.4, Windows amd64. Base
 
 Artifact thử nghiệm `dist/GPT-Web-Gateway.exe`, 13.714.432 byte.
 SHA-256 `63fe1196c28d0f61991161ca7db828b2fba2ade3cdd2f3939a3ddfd8a7971310`.
+
+## GPT Web Gateway V3 Windows x64 · 2026-12-05
+
+Bản preview mới nằm tại `dist/gateway/GPT-Web-Gateway.exe`. Bằng chứng native
+Windows, fixture, các cổng live và trạng thái T01–T60 được ghi riêng trong
+[V3 acceptance report](V3-ACCEPTANCE-REPORT.md).

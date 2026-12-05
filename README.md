@@ -1,10 +1,11 @@
 # Codex Web Lite — ChatGPT Web làm nguồn suy luận cho Codex native
 
-**GPT Web Gateway V2** là binary Go độc lập cho Claude Code qua API loopback.
-Bài sửa lỗi Go đã chạy với Claude Code thật và provider fixture. Bản chạy
-thông thường có tuyến ChatGPT Web handoff thủ công.
-[Cách chạy và API](docs/GPT-WEB-GATEWAY.md) · [Đặc tả V2](docs/GPT-WEB-GATEWAY-V2.md)
-· [Kết quả nghiệm thu](docs/ACCEPTANCE-REPORT.md).
+**GPT Web Gateway V3 preview** là EXE Go độc lập cho Windows 10/11 x64. Gateway
+nối Claude Code với tuyến ChatGPT Plan sau khi người dùng cấp quyền và xác
+minh model. Native tool loop và MCP đã chạy với Claude Code thật và provider
+fixture. Golden live còn chờ account được cấp quyền.
+[Hướng dẫn V3](docs/V3-USER-GUIDE.md) · [Nghiệm thu V3](docs/V3-ACCEPTANCE-REPORT.md)
+· [Lịch sử V2](docs/GPT-WEB-GATEWAY-V2.md).
 
 `cwl` là công cụ Go cục bộ có **hai nửa tách biệt**:
 

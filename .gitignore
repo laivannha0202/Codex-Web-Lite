@@ -4,6 +4,7 @@
 *.exe
 /.xbuild/
 /.tmp/
+/.cwl-cache/
 *.dll
 *.so
 *.dylib

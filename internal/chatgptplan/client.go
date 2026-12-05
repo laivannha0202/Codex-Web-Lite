@@ -250,17 +250,22 @@ func (c *Client) StreamText(ctx context.Context, r TextRequest, onDelta func(str
 	return readSSE(res.Body, onDelta)
 }
 
-type responseEvent struct {
-	Type     string `json:"type"`
-	Delta    string `json:"delta"`
-	Code     string `json:"code"`
+type ResponseEvent struct {
+	Type     string       `json:"type"`
+	Delta    string       `json:"delta"`
+	Code     string       `json:"code"`
+	ItemID   string       `json:"item_id"`
+	Item     ResponseItem `json:"item"`
 	Response struct {
 		Status string `json:"status"`
+		Usage  *Usage `json:"usage"`
 		Error  struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	} `json:"response"`
 }
+
+type responseEvent = ResponseEvent
 
 func (e responseEvent) terminal() bool {
 	switch e.Type {

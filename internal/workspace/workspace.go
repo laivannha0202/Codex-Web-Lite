@@ -756,10 +756,22 @@ func (w *Workspace) approve(ctx context.Context, action, detail string) error {
 // fsmonitor are disabled for the call: a workspace .git/config must not be able
 // to execute a program during `git status`.
 func (w *Workspace) Git(ctx context.Context, args ...string) (string, error) {
+	repository, err := w.root.Lstat(".git")
+	if err != nil && !(errors.Is(err, os.ErrNotExist) && len(args) != 0 && args[0] == "apply") {
+		return "", errors.New("git: not a git repository in the workspace root")
+	}
+	if err == nil && !repository.IsDir() && !repository.Mode().IsRegular() {
+		return "", errors.New("git: expected a local .git directory or worktree file")
+	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if len(args) != 0 && args[0] == "diff" {
+		args = append([]string{"diff", "--no-ext-diff", "--no-textconv"}, args[1:]...)
+	}
 	full := append([]string{
 		"-C", w.Root,
+		"--git-dir=" + filepath.Join(w.Root, ".git"),
+		"--work-tree=" + w.Root,
 		"-c", "core.quotepath=false",
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",

@@ -857,3 +857,18 @@ source pin and protocol sources are recorded in [UPSTREAM.md](UPSTREAM.md).
   Explorer double-click acceptance and broader settings work are tracked in the
   [V2 specification](GPT-WEB-GATEWAY-V2.md) and
   [acceptance report](ACCEPTANCE-REPORT.md).
+
+## GPT Web Gateway V3 Windows x64 · 2026-12-05
+
+Standalone Windows preview from `5e75b595c95165369446b6d1e10822dd15277e94`.
+The executable uses ChatGPT Plan through SIWC after explicit account and
+model verification. Claude Code owns native approvals, tools and sessions.
+The standalone manual mode remains separately selectable.
+
+- Native Windows EXE, account UI, DPAPI, account-bound client keys, verified
+  model restore, SSE translation, native Claude launcher and opt-in logon start.
+- Windows 11 24H2 HTTP smoke passed on the packaged EXE. Claude Code 2.1.336
+  passed the tool workflow with a deterministic Responses fixture and a
+  real local MCP transport.
+- Live Golden requires operator consent and an explicitly selected model.
+  See [V3 progress](V3-PROGRESS.md) and [V3 acceptance](V3-ACCEPTANCE-REPORT.md).

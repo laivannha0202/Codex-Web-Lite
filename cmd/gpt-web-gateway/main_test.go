@@ -18,10 +18,10 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 	addr := listener.Addr().String()
 	listener.Close()
 	dir := filepath.Join(t.TempDir(), "gateway")
-	t.Setenv("GATEWAY_ADMIN_PASSWORD", "test-password-exclusive-instance")
+	options := runtimeOptions{address: addr, dataDir: dir, provider: "plan", password: "test-password-exclusive-instance", timeout: time.Second}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, addr, dir, "", "", time.Second, false) }()
+	go func() { done <- run(ctx, options) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -37,7 +37,7 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 	if err != nil || base != "http://"+addr {
 		t.Fatalf("instance proof: %q %v", base, err)
 	}
-	if err := run(ctx, addr, dir, "", "", time.Second, false); !errors.Is(err, errInstanceRunning) {
+	if err := run(ctx, options); !errors.Is(err, errInstanceRunning) {
 		t.Fatalf("second runtime did not refuse ownership: %v", err)
 	}
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{}}

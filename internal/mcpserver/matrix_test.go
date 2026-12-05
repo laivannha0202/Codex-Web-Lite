@@ -35,7 +35,7 @@ func TestEveryToolThroughRealSession(t *testing.T) {
 		{"inspect_symbols", workspace.Policy{}, map[string]any{"path": "."}, "main", false},
 		{"workspace_status", workspace.Policy{}, nil, `"root"`, false},
 		{"git_status", workspace.Policy{}, nil, "not a git repository", true}, // no repository: an honest error, not a panic
-		{"git_diff", workspace.Policy{}, map[string]any{}, "Not a git repository", true},
+		{"git_diff", workspace.Policy{}, map[string]any{}, "not a git repository", true},
 		{"inspect_patch", workspace.Policy{}, map[string]any{"patch": "--- a/main.go\n+++ b/main.go\n@@ -1,4 +1,4 @@\n package main\n \n-func main() {}\n+func main() { println() }\n \n type T struct{}\n"}, "main.go", false},
 		{"read_agents_instructions", workspace.Policy{}, nil, "no instruction files", false},
 		{"discover_skills", workspace.Policy{}, nil, "no skill packages", false},

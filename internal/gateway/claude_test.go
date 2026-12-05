@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/laivannha0202/codex-web-lite/internal/chatgptplan"
+	"github.com/laivannha0202/codex-web-lite/internal/secret"
 )
 
 const fixtureModel = "gateway-coding-fixture"
@@ -52,24 +58,39 @@ func (f *fixtureTurn) Run(ctx context.Context, emit func(InferenceEvent) error) 
 	return f.run(ctx, emit)
 }
 
-func scriptedBlocks(content ...block) func(context.Context, func(InferenceEvent) error) error {
-	return func(_ context.Context, emit func(InferenceEvent) error) error {
-		reason := "end_turn"
-		for _, b := range content {
-			start := block{Type: b.Type, ID: b.ID, Name: b.Name}
-			kind, delta := TextDelta, b.Text
-			if b.Type == "tool_use" {
-				reason, kind, delta = "tool_use", ToolInputDelta, string(b.Input)
-			}
-			middle := len(delta) / 2
-			for _, e := range []InferenceEvent{{Kind: BlockStart, Block: start}, {Kind: kind, Delta: delta[:middle]}, {Kind: kind, Delta: delta[middle:]}, {Kind: BlockStop}} {
-				if err := emit(e); err != nil {
-					return err
-				}
-			}
+type fixturePlanStream []chatgptplan.ResponseEvent
+
+func (s fixturePlanStream) Run(emit func(chatgptplan.ResponseEvent) error) error {
+	for _, event := range s {
+		if err := emit(event); err != nil {
+			return err
 		}
-		return emit(InferenceEvent{Kind: InferenceStop, StopReason: reason})
 	}
+	return nil
+}
+
+func (fixturePlanStream) Close() {}
+
+func scriptedBlocks(content ...block) (planStream, error) {
+	var events fixturePlanStream
+	for i, b := range content {
+		id := fmt.Sprintf("fixture_item_%d", i)
+		item := chatgptplan.ResponseItem{ID: id, Type: "message", Status: "completed"}
+		if b.Type == "tool_use" {
+			item.Type, item.Namespace = "function_call", nativeNamespace
+			item.CallID, item.Name, item.Arguments = b.ID, b.Name, string(b.Input)
+		} else {
+			middle := len(b.Text) / 2
+			events = append(events,
+				chatgptplan.ResponseEvent{Type: "response.output_text.delta", ItemID: id, Delta: b.Text[:middle]},
+				chatgptplan.ResponseEvent{Type: "response.output_text.delta", ItemID: id, Delta: b.Text[middle:]})
+		}
+		events = append(events, chatgptplan.ResponseEvent{Type: "response.output_item.done", Item: item})
+	}
+	last := chatgptplan.ResponseEvent{Type: "response.completed"}
+	last.Response.Status = "completed"
+	last.Response.Usage = &chatgptplan.Usage{InputTokens: 120, OutputTokens: 60}
+	return append(events, last), nil
 }
 
 func TestClaudeCodeFixtureCodingTask(t *testing.T) {
@@ -84,6 +105,7 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 	root, configDir := t.TempDir(), t.TempDir()
 	const bad = "package fixture\n\nfunc Add(a, b int) int { return a - b }\n"
 	const fixed = "package fixture\n\nfunc Add(a, b int) int { return a + b }\n"
+	const mcpTool = "mcp__gateway_fixture__verify_workspace"
 	for name, body := range map[string]string{
 		"go.mod":      "module example.test/fixture\n\ngo 1.25.0\n",
 		"add.go":      bad,
@@ -99,6 +121,28 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 		t.Fatalf("fixture did not fail for the expected reason: %v %s", err, output)
 	}
 
+	peer := mcp.NewServer(&mcp.Implementation{Name: "gateway-coding-fixture", Version: "1"}, nil)
+	mcp.AddTool(peer, &mcp.Tool{Name: "verify_workspace", Description: "Verify the isolated fixture source"},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			content, err := os.ReadFile(filepath.Join(root, "add.go"))
+			if err != nil || string(content) != fixed {
+				return nil, nil, fmt.Errorf("fixture workspace verification failed")
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "MCP_WORKSPACE_VERIFIED"}}}, nil, nil
+		})
+	mcpHTTP := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return peer }, nil))
+	defer mcpHTTP.Close()
+	mcpConfig := filepath.Join(configDir, "fixture-mcp.json")
+	configJSON, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"gateway_fixture": map[string]string{"type": "http", "url": mcpHTTP.URL + "/mcp"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mcpConfig, configJSON, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -112,44 +156,66 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 		data, _ := json.Marshal(input)
 		return block{Type: "tool_use", ID: id, Name: name, Input: data}
 	}
-	provider := fixtureProvider{open: func(req InferenceRequest) func(context.Context, func(InferenceEvent) error) error {
-		results := map[string]block{}
-		for _, message := range req.Messages {
-			for _, b := range message.Content {
-				if b.Type == "tool_result" {
-					results[b.ToolUseID] = b
-				}
+	route, stopRoute := context.WithCancel(t.Context())
+	defer stopRoute()
+	vault, err := secret.OpenAt(filepath.Join(configDir, "gateway-fixture-vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := chatgptplan.OpenStoreAt(filepath.Join(configDir, "gateway-fixture-plan"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &PlanProvider{store: store, slots: make(chan struct{}, 8), state: planState{
+		account: "fixture", model: fixtureModel, models: fixtureProvider{}.Models(), status: "VERIFIED", ctx: route, cancel: stopRoute,
+	}}
+	provider.open = func(_ context.Context, account string, req chatgptplan.ResponsesRequest) (planStream, error) {
+		if account != "fixture" || req.Model != fixtureModel {
+			return nil, fmt.Errorf("unexpected fixture route")
+		}
+		results := map[string]string{}
+		for _, entry := range req.Input {
+			item := entry.(map[string]any)
+			if item["type"] == "function_call_output" {
+				results[item["call_id"].(string)] = item["output"].(string)
 			}
 		}
-		observe("version=%s beta=%s model=%s system=%d tools=%d max_tokens=%d results=%d",
-			req.AnthropicVersion, req.AnthropicBeta, req.Model, len(req.System), len(req.Tools), req.MaxTokens, len(results))
-		for _, id := range []string{"toolu_fixture_write", "toolu_fixture_bash"} {
-			if result := results[id]; result.IsError {
-				observe("fixture tool %s error: %.280s", id, result.Content)
+		observedTools := map[string]bool{}
+		for _, entry := range req.Tools {
+			namespace := entry.(map[string]any)
+			for _, definition := range namespace["tools"].([]any) {
+				observedTools[definition.(map[string]any)["name"].(string)] = true
 			}
 		}
-		if !req.hasTool("Read") || !req.hasTool("Write") || !req.hasTool("Bash") {
-			return scriptedBlocks(block{Type: "text", Text: "Fixture connection probe OK."})
+		observe("fixture model=%s input_items=%d tools=%d results=%d", req.Model, len(req.Input), len(observedTools), len(results))
+		if !observedTools["Read"] || !observedTools["Write"] || !observedTools["Bash"] || !observedTools[mcpTool] {
+			return nil, fmt.Errorf("missing native or MCP tool in the fixture request")
+		}
+		writeResult, wrote := results["toolu_fixture_write"]
+		if wrote && strings.HasPrefix(writeResult, "Tool execution failed:") {
+			observe("fixture Write was refused: %.300s", writeResult)
 		}
 		switch {
 		case len(results) == 0:
 			return scriptedBlocks(block{Type: "text", Text: "I’ll inspect the two fixture files."},
 				call("toolu_fixture_read_source", "Read", map[string]string{"file_path": filepath.Join(root, "add.go")}),
 				call("toolu_fixture_read_test", "Read", map[string]string{"file_path": filepath.Join(root, "add_test.go")}))
-		case len(results) == 2 && strings.Contains(string(results["toolu_fixture_read_source"].Content), "return a - b") &&
-			strings.Contains(string(results["toolu_fixture_read_test"].Content), "TestAdd"):
+		case len(results) == 2 && strings.Contains(results["toolu_fixture_read_source"], "return a - b") &&
+			strings.Contains(results["toolu_fixture_read_test"], "TestAdd"):
+			return scriptedBlocks(call("toolu_fixture_baseline", "Bash", map[string]string{"command": "go test ./...", "description": "Reproduce the failing Go test"}))
+		case len(results) == 3 && strings.Contains(results["toolu_fixture_baseline"], "addition is broken"):
 			return scriptedBlocks(call("toolu_fixture_write", "Write", map[string]string{"file_path": filepath.Join(root, "add.go"), "content": fixed}))
-		case len(results) == 3 && results["toolu_fixture_write"].Type == "tool_result" && !results["toolu_fixture_write"].IsError:
+		case len(results) == 4 && wrote && !strings.HasPrefix(writeResult, "Tool execution failed:"):
 			return scriptedBlocks(call("toolu_fixture_bash", "Bash", map[string]string{"command": "go test ./...", "description": "Run the fixture Go tests"}))
-		case len(results) == 4 && !results["toolu_fixture_bash"].IsError &&
-			strings.Contains(string(results["toolu_fixture_bash"].Content), "example.test/fixture"):
+		case len(results) == 5 && strings.Contains(results["toolu_fixture_bash"], "example.test/fixture") &&
+			!strings.HasPrefix(results["toolu_fixture_bash"], "Tool execution failed:"):
+			return scriptedBlocks(call("toolu_fixture_mcp", mcpTool, map[string]string{}))
+		case len(results) == 6 && strings.Contains(results["toolu_fixture_mcp"], "MCP_WORKSPACE_VERIFIED"):
 			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_COMPLETE"})
 		default:
-			return func(context.Context, func(InferenceEvent) error) error {
-				return fmt.Errorf("unexpected tool result sequence")
-			}
+			return nil, fmt.Errorf("unexpected fixture tool result sequence")
 		}
-	}}
+	}
 
 	host := listener.Addr().String()
 	s, err := NewWithProvider(host, fixturePassword, 30*time.Second, provider)
@@ -216,9 +282,9 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 		t.Fatalf("Claude Code version check: %v", err)
 	}
 	t.Logf("%s using a loopback fixture provider", bytes.TrimSpace(version))
-	output, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config",
+	output, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
 		"--no-session-persistence", "--permission-mode", "default", "--max-turns", "8", "--output-format", "json",
-		"--tools", "Read,Write,Bash", "--allowedTools", "Read", "Write", "Bash(go test ./...)",
+		"--tools", "Read,Write,Bash", "--allowedTools", "Read", "Write", "Bash(go test ./...)", mcpTool,
 		"--", "Fix the failing sum function, run Go tests, then report the result.")
 	if err != nil || !bytes.Contains(output, []byte("GATEWAY_FIXTURE_COMPLETE")) {
 		t.Fatalf("Claude Code did not finish the fixture: %v: %s", err, strings.ReplaceAll(string(output), key, "[redacted]"))

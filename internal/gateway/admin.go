@@ -29,6 +29,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 {{if .Authorized}}
 <div class="layout"><nav aria-label="Quản trị">
 <a href="#overview">Tổng quan</a><a href="#models">Models</a><a href="#keys">API Keys</a>
+{{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
 {{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
 <form method="post" action="/admin/login"><button name="action" value="logout">Đăng xuất</button></form>
@@ -39,7 +40,24 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <dt>Thực thi tool</dt><dd>{{if .Capabilities.GatewayReadHarness}}Gateway Read Harness qua MCP{{else}}Claude Code Native Harness{{end}}</dd>
 <dt>Nhận thêm yêu cầu</dt><dd>{{if .Ready}}Có{{else}}Chưa sẵn sàng{{end}}</dd>
 <dt>Token count</dt><dd>{{.Capabilities.TokenCounting}}</dd></dl>
-{{if .CanStop}}<form method="post" action="/admin/stop"><button>Dừng Gateway</button></form>{{end}}</section>
+{{if .CanStop}}<form method="post" action="/admin/stop"><button name="action" value="stop">Thoát Gateway</button>
+{{if .CanRestart}}<button name="action" value="restart">Khởi động lại</button>{{end}}</form>{{end}}</section>
+{{if .Plan}}<section id="accounts"><h2>Tài khoản ChatGPT</h2>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/admin/plan"><button name="action" value="add">Đăng nhập với ChatGPT</button></form>
+{{range .Plan.Accounts}}<form method="post" action="/admin/plan">
+<input type="hidden" name="account" value="{{.Label}}">
+<p>{{.Label}} {{if .PlanEnabled}}· Đã cấp scope Plan{{end}}</p>
+<button name="action" value="catalog">Tải model của tài khoản này</button>
+<button name="action" value="login">Cấp quyền lại</button>
+<button name="action" value="logout">Thu hồi và đăng xuất</button>
+</form>{{end}}
+{{if .Plan.Models}}<form method="post" action="/admin/plan">
+<label>Model của {{.Plan.Account}} <select name="model" required><option value="">Chọn model</option>
+{{range .Plan.Models}}<option value="{{.ID}}">{{.Name}} · {{.ID}}</option>{{end}}</select></label>
+<p>Kiểm tra gửi một yêu cầu suy luận qua quyền của gói đã cấp. SIWC Preview đặt giới hạn đầu ra ở provider.</p>
+<button name="action" value="verify">Dùng gói ChatGPT để xác minh model</button>
+</form>{{end}}</section>{{end}}
 <section id="models"><h2>Models</h2>
 {{range .Models}}<p>{{.Name}} · <code>{{.ID}}</code></p>{{else}}<p>Provider chưa có model.</p>{{end}}
 {{if .Models}}<form method="post" action="/admin/models">
@@ -74,7 +92,7 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <p>Lưu khóa ngay. Khóa chỉ hiện một lần.</p>{{end}}
 <form method="post" action="/admin/keys"><label>Tên khóa <input name="name" maxlength="80"></label><button name="action" value="create">Tạo API key</button></form>
 {{range .Keys}}<form method="post" action="/admin/keys"><input type="hidden" name="id" value="{{.ID}}">
-<code>{{.ID}}</code> <label>Tên khóa <input name="name" value="{{.Name}}" maxlength="80"></label>
+<code>{{.ID}}</code>{{if .Account}} · {{.Account}}{{end}} <label>Tên khóa <input name="name" value="{{.Name}}" maxlength="80"></label>
 <button name="action" value="rename">Đổi tên</button> <button name="action" value="rotate">Thay khóa</button>
 <button name="action" value="revoke">Thu hồi</button></form>{{end}}
 </section>
@@ -115,7 +133,9 @@ type adminPage struct {
 	Tasks                                   []*task
 	Capabilities                            ProviderCapabilities
 	Models                                  []Model
+	Plan                                    *planAdminView
 	Manual, Ready, MCP, MCPChecked, CanStop bool
+	CanRestart                              bool
 	MCPStatus                               string
 	MCPURL                                  string
 	Aliases                                 map[string]string
@@ -142,19 +162,23 @@ func (s *Server) renderAdminView(w http.ResponseWriter, status int, view adminPa
 	view.Base = "http://" + s.host
 	if view.Authorized {
 		view.Capabilities, view.Models = s.provider.Capabilities(), s.provider.Models()
+		if plan, ok := s.provider.(*PlanProvider); ok {
+			view.Plan = plan.adminView()
+		}
 		if len(view.Models) != 0 {
 			view.Route = view.Models[0].ID
 		}
 		view.PowerShellModel = "'" + strings.ReplaceAll(view.Route, "'", "''") + "'"
 		view.BashModel = "'" + strings.ReplaceAll(view.Route, "'", "'\\''") + "'"
 		view.Manual, view.CanStop = s.manual != nil, s.stop != nil
+		view.CanRestart = s.restart != nil
 		s.mu.Lock()
 		view.MCP, view.MCPURL = s.mcp != nil, s.settings.MCPURL
 		view.Aliases = maps.Clone(s.settings.Aliases)
 		for _, id := range s.keys {
 			view.Keys = append(view.Keys, id)
 		}
-		view.Ready = len(s.keys) != 0 && !s.stateFault && view.Capabilities.Ready
+		view.Ready = s.hasClientKeyLocked() && !s.stateFault && view.Capabilities.Ready
 		for i := len(s.history) - 1; i >= 0 && len(view.History) < 20; i-- {
 			view.History = append(view.History, s.history[i])
 		}
@@ -230,6 +254,12 @@ func (s *Server) adminStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if r.PostForm.Get("action") == "restart" && s.restart != nil {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte("Gateway đang khởi động lại."))
+		s.restart()
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = w.Write([]byte("Gateway đang dừng."))
 	s.stop()

@@ -2,6 +2,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,11 +40,33 @@ type Server struct {
 	manual        *manualProvider
 	mcp           *MCPManager
 	stop          func()
+	restart       func()
 	harness       http.Handler
 }
 
 // SetShutdown enables authenticated shutdown from Web Admin.
 func (s *Server) SetShutdown(stop func()) { s.stop = stop }
+
+func (s *Server) SetRestart(restart func()) { s.restart = restart }
+
+type planAccountKey struct{}
+
+func (s *Server) authorizedAccount() string {
+	if p, ok := s.provider.(*PlanProvider); ok {
+		return p.account()
+	}
+	return ""
+}
+
+func (s *Server) hasClientKeyLocked() bool {
+	account := s.authorizedAccount()
+	for _, key := range s.keys {
+		if key.Account == account {
+			return true
+		}
+	}
+	return false
+}
 
 func New(host, adminPassword string, timeout time.Duration) (*Server, error) {
 	return NewWithProvider(host, adminPassword, timeout, &manualProvider{tasks: make(map[string]*task)})
@@ -82,7 +105,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		hasKeys := len(s.keys) != 0 && !s.stateFault
+		hasKeys := s.hasClientKeyLocked() && !s.stateFault
 		s.mu.Unlock()
 		if !hasKeys || !s.provider.Capabilities().Ready {
 			writeJSON(w, 503, map[string]string{"status": "unavailable"})
@@ -96,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/tasks", s.adminTasks)
 	mux.HandleFunc("POST /admin/mcp", s.adminMCP)
 	mux.HandleFunc("POST /admin/models", s.adminModels)
+	mux.HandleFunc("POST /admin/plan", s.adminPlan)
 	mux.HandleFunc("POST /admin/stop", s.adminStop)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))
 	mux.HandleFunc("POST /v1/messages", s.authorize(s.messages))
@@ -135,13 +159,17 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 			key = bearer
 		}
 		s.mu.Lock()
-		_, allowed := s.keys[sha256.Sum256([]byte(key))]
+		client, allowed := s.keys[sha256.Sum256([]byte(key))]
 		s.mu.Unlock()
 		if !allowed {
 			writeRequestError(w, r, 401, "authentication_error", "INVALID_API_KEY", "Invalid gateway credential.")
 			return
 		}
-		next(w, r)
+		if client.Account != s.authorizedAccount() {
+			writeRequestError(w, r, 403, "permission_error", "KEY_ACCOUNT_MISMATCH", "The client credential does not authorize the current route.")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), planAccountKey{}, client.Account)))
 	}
 }
 

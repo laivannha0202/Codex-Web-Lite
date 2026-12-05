@@ -19,6 +19,7 @@ type apiKey struct {
 	ID      string    `json:"id"`
 	Name    string    `json:"name"`
 	Created time.Time `json:"created"`
+	Account string    `json:"plan_account,omitempty"`
 }
 
 type activity struct {
@@ -97,7 +98,8 @@ func (s *Server) OpenState(dir string) error {
 	for hash, key := range state.Keys {
 		var digest [32]byte
 		if n, err := hex.Decode(digest[:], []byte(hash)); err != nil || n != len(digest) ||
-			!config.ValidName(key.ID) || ids[key.ID] || len(key.Name) > 80 || key.Created.IsZero() {
+			!config.ValidName(key.ID) || ids[key.ID] || len(key.Name) > 80 || key.Created.IsZero() ||
+			key.Account != "" && !config.ValidName(key.Account) {
 			return errors.New("invalid gateway key metadata")
 		}
 		ids[key.ID] = true
@@ -137,6 +139,12 @@ func (s *Server) mutateKey(action, id, name string) (string, error) {
 			name = "API key"
 		}
 		key = apiKey{ID: "key_" + token()[:16], Name: name, Created: time.Now().UTC()}
+		if p, ok := s.provider.(*PlanProvider); ok {
+			key.Account = p.verifiedAccount()
+			if key.Account == "" {
+				return "", &inferenceError{409, "MODEL_CHECK_REQUIRED", "Verify a ChatGPT Plan model before issuing a client key."}
+			}
+		}
 	} else if key.ID == "" {
 		return "", &inferenceError{404, "KEY_NOT_FOUND", "API key was not found."}
 	}

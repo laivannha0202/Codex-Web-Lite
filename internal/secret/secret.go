@@ -40,11 +40,12 @@ func Open() (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(p.Root, "secrets")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("secret: create %q: %w", dir, err)
-	}
-	if err := config.CheckPrivateDir(dir); err != nil {
+	return OpenAt(filepath.Join(p.Root, "secrets"))
+}
+
+// OpenAt opens a keystore inside a caller-owned private data directory.
+func OpenAt(dir string) (*Store, error) {
+	if err := config.EnsurePrivateDir(dir); err != nil {
 		return nil, err
 	}
 	return &Store{dir: dir, backend: backendName}, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -26,6 +27,28 @@ func newWS(t *testing.T, p Policy) *Workspace {
 	}
 	t.Cleanup(func() { w.Close() })
 	return w
+}
+
+func TestGitDoesNotDiscoverParentRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required")
+	}
+	parent := t.TempDir()
+	if output, err := exec.CommandContext(t.Context(), "git", "init", "-q", parent).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, output)
+	}
+	child := filepath.Join(parent, "approved")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := Open(child, Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if _, err := ws.Status(t.Context()); err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Fatalf("Git must refuse parent repo discovery, got %v", err)
+	}
 }
 
 func TestResolveRefusesEscape(t *testing.T) {
