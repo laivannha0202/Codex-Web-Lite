@@ -54,13 +54,14 @@ func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, 
 	if err != nil {
 		return nil, fmt.Errorf("proc: stderr pipe: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	tree, err := startGuarded(cmd)
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderrPipe.Close()
 		return nil, fmt.Errorf("proc: start %s: %w", exe, err)
 	}
-	p := &Process{Cmd: cmd, stdin: stdin, stdout: stdout, stderr: newTailBuffer(16 << 10), reaped: make(chan struct{})}
-	// Kill-on-close is armed before anyone can forget about it: if this process
-	// dies, the handle goes with it and the tree goes with the handle.
-	p.tree, _ = attachTree(cmd.Process)
+	p := &Process{Cmd: cmd, stdin: stdin, stdout: stdout, stderr: newTailBuffer(16 << 10), reaped: make(chan struct{}), tree: tree}
 	go func() { _, _ = io.Copy(p.stderr, stderrPipe) }()
 	go func() {
 		_ = cmd.Wait()
@@ -77,6 +78,29 @@ func Start(ctx context.Context, exe, cwd string, args, env []string) (*Process, 
 		}()
 	}
 	return p, nil
+}
+
+// RunInteractive keeps the customer's configured standard streams and owns
+// the tree until the native session finishes or loses its runtime lease.
+func RunInteractive(ctx context.Context, cmd *exec.Cmd) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tree, err := startGuarded(cmd)
+	if err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	defer tree.close()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = tree.kill()
+		case <-done:
+		}
+	}()
+	return cmd.Wait()
 }
 
 // Done is closed once the child has been reaped.

@@ -164,21 +164,15 @@ func TestRestoreConfigPutsTheOriginalBack(t *testing.T) {
 	}
 }
 
-// TestLauncherRunsTheOperatorsCodex: the everyday `codex` starts the operator's
-// own Codex directly — no cwl hop in the path — forwards every argument, carries
-// no bearer, and says how to remove itself.
-func TestLauncherRunsTheOperatorsCodex(t *testing.T) {
-	s := launcherScript(`C:\Program Files\OpenAI\Codex\bin\codex.exe`)
-	for _, want := range []string{`"C:\Program Files\OpenAI\Codex\bin\codex.exe" %*`, launcherMark, "cwl uninstall"} {
+func TestLauncherRequiresCWLRoute(t *testing.T) {
+	s := launcherScript()
+	for _, want := range []string{`"%~dp0..\cwl.exe" launch-codex %*`, launcherMark, "cwl uninstall", "exit /b %errorlevel%"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("launcher lacks %q:\n%s", want, s)
 		}
 	}
 	if strings.Contains(s, "CWL_LOCAL_TOKEN") {
 		t.Error("the launcher script would carry the bearer; it must only pass the command")
-	}
-	if strings.Contains(s, `-p cwl`) || strings.Contains(s, "codex launch") {
-		t.Error("the launcher pins a profile instead of Codex's own configuration")
 	}
 }
 
@@ -194,8 +188,8 @@ func TestNativeLauncherNeverReentersTheShim(t *testing.T) {
 		t.Fatalf("recorded native = %q", got)
 	}
 	s := nativeLauncherScript()
-	if !strings.Contains(s, NativeExe()) || !strings.Contains(s, `"%%~p" %*`) || !strings.Contains(s, launcherMark) {
-		t.Errorf("native launcher does not read the recorded path with its mark:\n%s", s)
+	if !strings.Contains(s, `"%~dp0..\cwl.exe" launch-native %*`) || !strings.Contains(s, launcherMark) {
+		t.Errorf("native launcher did not select the explicit native route:\n%s", s)
 	}
 	if strings.Contains(s, "codex launch") {
 		t.Error("codex-native would call cwl; it must run the original binary")
@@ -239,7 +233,7 @@ func TestGlobalInstallHasACWLCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cwl launcher missing: %v", err)
 	}
-	if want := `"` + exe + `" %*`; !strings.Contains(string(body), want) || !strings.Contains(string(body), launcherMark) {
+	if want := `"%~dp0..\cwl.exe" %*`; !strings.Contains(string(body), want) || !strings.Contains(string(body), launcherMark) {
 		t.Fatalf("cwl launcher does not forward arguments to the installed exe:\n%s", body)
 	}
 	if !strings.Contains(string(body), "cwl.cmd") && !strings.HasSuffix(g.CWL, "cwl.cmd") {
@@ -251,14 +245,23 @@ func TestGlobalInstallHasACWLCommand(t *testing.T) {
 
 	// Repair: a broken launcher is rewritten, and the operator's own files are
 	// not what a repair touches.
-	if err := os.WriteFile(g.CWL, []byte("rem broken\r\n"), 0o600); err != nil {
+	if err := os.WriteFile(g.CWL, []byte("rem "+launcherMark+"\r\nrem broken\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := InstallGlobal(home, "http://127.0.0.1:8766/v1", catalog); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(g.CWL); err != nil || !strings.Contains(string(b), `"`+exe+`" %*`) {
+	if b, err := os.ReadFile(g.CWL); err != nil || !strings.Contains(string(b), `"%~dp0..\cwl.exe" %*`) {
 		t.Fatalf("repair left the cwl launcher broken: %q %v", b, err)
+	}
+	if err := os.WriteFile(g.Launcher, []byte("rem owned by the operator\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallGlobal(home, "http://127.0.0.1:8766/v1", catalog); err == nil {
+		t.Fatal("repair accepted an unrelated launcher")
+	}
+	if b, err := os.ReadFile(g.Launcher); err != nil || string(b) != "rem owned by the operator\r\n" {
+		t.Fatalf("repair changed the unrelated launcher: %q %v", b, err)
 	}
 
 	if _, err := UninstallGlobal(home); err != nil {

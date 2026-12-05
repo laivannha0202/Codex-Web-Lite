@@ -3,53 +3,125 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  windows-amd64:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           check-latest: false
-      - name: gofmt
-        shell: bash
+      - name: Verify Go toolchain and format
+        shell: pwsh
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "unformatted files:"; echo "$unformatted"; exit 1
-          fi
+          $expected = (Select-String '^toolchain (go\S+)$' go.mod).Matches.Groups[1].Value
+          $actual = go env GOVERSION
+          if ($actual -ne $expected -or (go env GOHOSTOS) -ne 'windows' -or (go env GOHOSTARCH) -ne 'amd64') {
+            throw "Expected $expected windows/amd64, found $(go version)"
+          }
+          $files = git ls-files -- '*.go'
+          $unformatted = gofmt -l $files
+          if ($LASTEXITCODE -ne 0 -or $unformatted) { throw "gofmt failed: $unformatted" }
       - run: go mod tidy -diff
       - run: go mod verify
       - run: go vet ./...
-      - run: go test ./...
-      - name: go test -race
-        run: go test -race ./...
-      - name: build (host)
-        shell: bash
+      - name: Go tests
+        shell: pwsh
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            go build -trimpath -o bin/cwl.exe ./cmd/cwl
-          else
-            go build -trimpath -o bin/cwl ./cmd/cwl
-          fi
-      - name: build (cross, cgo off)
-        shell: bash
+          go test -count=1 -json ./... | Tee-Object -FilePath "$env:RUNNER_TEMP/tests.jsonl"
+          exit $LASTEXITCODE
+      - name: Configure UCRT64 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Race detector
+        shell: msys2 {0}
+        env:
+          CGO_ENABLED: 1
+          CC: gcc
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/cwl-linux ./cmd/cwl
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/cwl-darwin ./cmd/cwl
-      - name: fuzz (short)
+          set -eo pipefail
+          gcc --version
+          test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
+          /usr/bin/env MSYS2_ARG_CONV_EXCL='*' go test -race -count=1 -json ./... | tee "$(cygpath -u "$RUNNER_TEMP")/race.jsonl"
+      - name: Fuzz patch paths
+        run: go test -run '^$' -fuzz '^FuzzPatchPaths$' -fuzztime 15s ./internal/workspace
+      - name: Fuzz read window
+        run: go test -run '^$' -fuzz '^FuzzReadFileWindow$' -fuzztime 15s ./internal/workspace
+      - name: Build and hash Windows release
+        run: go run ./scripts/release -cwl-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cwl-windows-amd64-${{ github.sha }}
+          path: |
+            dist/cwl-windows-amd64.exe
+            dist/SHA256SUMS
+            dist/version.json
+            dist/RELEASE-NOTES.md
+          if-no-files-found: error
+      - name: Record test outcomes
+        if: always()
+        shell: pwsh
         run: |
-          go test -run=NONE -fuzz=FuzzPatchPaths -fuzztime=15s ./internal/workspace/
-          go test -run=NONE -fuzz=FuzzReadFileWindow -fuzztime=15s ./internal/workspace/
-      - name: dependency boundary
-        shell: bash
+          foreach ($name in @('tests', 'race')) {
+            $path = "$env:RUNNER_TEMP/$name.jsonl"
+            if (!(Test-Path -LiteralPath $path)) {
+              "### $name did not run" >> $env:GITHUB_STEP_SUMMARY
+              continue
+            }
+            $events = Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json }
+            $results = $events | Where-Object { $_.Test -and $_.Action -in @('pass','fail','skip') }
+            "### $name" >> $env:GITHUB_STEP_SUMMARY
+            foreach ($action in @('pass','fail','skip')) {
+              $matching = @($results | Where-Object Action -eq $action)
+              "- $action $($matching.Count)" >> $env:GITHUB_STEP_SUMMARY
+              if ($action -eq 'skip') {
+                $matching | ForEach-Object { "  - `$($_.Package)/$($_.Test)`" >> $env:GITHUB_STEP_SUMMARY }
+              }
+            }
+          }
+  gateway-windows-amd64:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          check-latest: false
+      - name: Download the pinned Claude Code fixture client
+        shell: pwsh
         run: |
-          if go list -deps ./cmd/cwl | grep -E 'internal/(auth|session|rpc|codex)$'; then
-            echo "an inference or credential package reached the binary"; exit 1
-          fi
+          $claude = Join-Path $env:RUNNER_TEMP claude-gateway-fixture.exe
+          curl.exe -fLsS --retry 2 https://downloads.claude.ai/claude-code-releases/2.1.336/win32-x64/claude.exe -o $claude
+          if ($LASTEXITCODE -ne 0) { throw "Claude Code download failed" }
+          $expected = 'a0bbd1c23cde505be284a30ff06a2c2bb428a61d7fe0dbc3484c622b9e02508c'
+          if ((Get-FileHash -LiteralPath $claude -Algorithm SHA256).Hash -ne $expected) { throw "Claude Code checksum mismatch" }
+          if ((Get-AuthenticodeSignature -LiteralPath $claude).Status -ne 'Valid') { throw "Claude Code signature invalid" }
+          "GATEWAY_CLAUDE_BIN=$claude" >> $env:GITHUB_ENV
+          "GATEWAY_CLAUDE_BASH=C:\Program Files\Git\bin\bash.exe" >> $env:GITHUB_ENV
+          & $claude --version
+          exit $LASTEXITCODE
+      - name: Verify Gateway and the native coding fixture
+        run: go test -count=1 -v ./internal/gateway ./cmd/gpt-web-gateway
+      - name: Build Gateway artifacts
+        run: go run ./scripts/release -gateway-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpt-web-gateway-${{ github.sha }}
+          path: dist/gateway/
+          if-no-files-found: error

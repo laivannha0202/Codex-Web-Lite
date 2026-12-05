@@ -64,6 +64,12 @@ func Discover(home string) Info {
 		info.Err = "codex is not on PATH and no app package was found; install Codex CLI or set " + EnvBin
 		return info
 	}
+	if !filepath.IsAbs(info.Bin) || ownLauncher(info.Bin) || sameExecutable(info.Bin) ||
+		runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(info.Bin), ".exe") {
+		info.Bin = ""
+		info.Err = "an absolute native Codex executable is required; set " + EnvBin
+		return info
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// WaitDelay: a shim that leaves a pipe open (cwl's own codex.cmd forwards to
@@ -77,6 +83,19 @@ func Discover(home string) Info {
 	}
 	info.Version = strings.TrimSpace(string(out))
 	return info
+}
+
+func sameExecutable(path string) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(filepath.Clean(path), filepath.Clean(self)) {
+		return true
+	}
+	a, errA := os.Stat(path)
+	b, errB := os.Stat(self)
+	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 // ownLauncher reports a `codex` found inside cwl's own install: running it from
@@ -122,10 +141,34 @@ func Install(home, base, catalogPath string) (Info, error) {
 		return Info{}, fmt.Errorf("codex: CODEX_HOME %s does not exist: %w", home, err)
 	}
 	body := localapi.ProviderTOML(base, catalogPath)
+	if err := checkOwnedFile(ProfilePath(home), "Written by cwl"); err != nil {
+		return Info{}, err
+	}
 	if err := writeAtomic(ProfilePath(home), []byte(body)); err != nil {
 		return Info{}, err
 	}
 	return Discover(home), nil
+}
+
+func checkOwnedFile(path, marker string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("codex: %s is not a regular managed file", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(b, []byte(marker)) {
+		return fmt.Errorf("codex: %s was not written by cwl; leaving it untouched", path)
+	}
+	return nil
 }
 
 // Remove deletes only the profile this package wrote. A file that does not

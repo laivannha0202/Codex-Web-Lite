@@ -42,16 +42,28 @@ func Resolve() (Paths, error) {
 		State: filepath.Join(root, "state.json"),
 		Lock:  filepath.Join(root, "state.lock"),
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return Paths{}, fmt.Errorf("config: create %q: %w", root, err)
-	}
-	if err := secureDir(p.Root); err != nil {
-		return Paths{}, err
-	}
-	if err := CheckPrivateDir(p.Root); err != nil {
+	if err := EnsurePrivateDir(root); err != nil {
 		return Paths{}, err
 	}
 	return p, nil
+}
+
+// EnsurePrivateDir creates and validates a per-user configuration directory.
+func EnsurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("config: create %q: %w", dir, err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("config: expected a private directory")
+	}
+	if err := secureDir(dir); err != nil {
+		return err
+	}
+	return CheckPrivateDir(dir)
 }
 
 func WriteAtomic(path string, v any) error {

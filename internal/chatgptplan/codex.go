@@ -37,22 +37,29 @@ func appServerCommand(ctx context.Context, nativeBin, localToken, addr, catalog,
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, errors.New("native Codex executable not found")
 	}
-	args := []string{"app-server", "--listen", "stdio://",
+	args := append([]string{"app-server", "--listen", "stdio://"}, SessionOverrides(addr, catalog, model, true)...)
+	cmd := exec.CommandContext(ctx, nativeBin, args...)
+	cmd.Env = CodexEnv(os.Environ(), localToken)
+	return cmd, nil
+}
+
+// SessionOverrides pins the provider and catalog for this particular native
+// process. Concurrent launchers never rewrite a shared profile or catalog.
+func SessionOverrides(addr, catalog, model string, agents bool) []string {
+	args := []string{
 		"-c", `model_provider="cwl-plan"`,
 		"-c", "model_catalog_json=" + tomlString(catalog),
 		"-c", "model=" + tomlString(model),
 		"-c", `approval_policy="on-request"`,
 		"-c", `sandbox_mode="workspace-write"`,
 		"-c", `shell_environment_policy.exclude=["CWL_PLAN_LOCAL_TOKEN"]`,
-		"-c", `agents.enabled=true`,
+		"-c", fmt.Sprintf("agents.enabled=%t", agents),
 		"-c", `agents.max_concurrent_threads_per_session=3`,
 	}
 	for _, setting := range proxySettings("http://" + addr + "/v1") {
 		args = append(args, "-c", "model_providers.cwl-plan."+strings.Replace(setting, " = ", "=", 1))
 	}
-	cmd := exec.CommandContext(ctx, nativeBin, args...)
-	cmd.Env = CodexEnv(os.Environ(), localToken)
-	return cmd, nil
+	return args
 }
 
 func filterEnv(env []string) []string {
@@ -145,12 +152,9 @@ func CatalogJSON(template string, models []Model) ([]byte, error) {
 	return CatalogJSONWith(template, nil, models)
 }
 
-// CatalogJSONWith merges each account model with the matching row from Codex's
-// own bundled catalog. The account endpoint only names models; the local Codex
-// catalog is what says whether a model has the native multi-agent harness,
-// which tool mode it uses and which reasoning levels it accepts. Copying those
-// fields is what keeps subagents and the native harness enabled. A model that
-// is not in the bundled catalog gets a conservative Codex-compatible row.
+// CatalogJSONWith keeps the account's identities and uses exact-slug matches
+// from the installed Codex for native harness metadata. Bundled metadata
+// describes the client configuration. It supplies no evidence of Plan support.
 func CatalogJSONWith(template string, bundled map[string]map[string]any, models []Model) ([]byte, error) {
 	if len(models) == 0 {
 		return nil, errors.New("no model is listed for this account")
@@ -173,48 +177,37 @@ func CatalogJSONWith(template string, bundled map[string]map[string]any, models 
 		row["visibility"] = "list"
 		row["priority"] = i
 		mm, _ := row["model_messages"].(map[string]any)
-		if mm == nil {
-			mm = map[string]any{}
+		messages := make(map[string]any, len(mm)+1)
+		for key, value := range mm {
+			messages[key] = value
 		}
 		if strings.TrimSpace(template) != "" {
-			mm["instructions_template"] = template
-		} else if _, ok := mm["instructions_template"]; !ok {
-			mm["instructions_template"] = fallbackTemplate
+			messages["instructions_template"] = template
+		} else if _, ok := messages["instructions_template"]; !ok {
+			messages["instructions_template"] = fallbackTemplate
 		}
-		row["model_messages"] = mm
+		row["model_messages"] = messages
 		rows = append(rows, row)
 	}
 	return json.MarshalIndent(map[string]any{"models": rows}, "", "  ")
 }
 
-// catalogDefaults is the minimum a Codex catalog row needs. multi_agent_version
-// is included because without it Codex never exposes spawn_agent, even when the
-// account model supports the native harness.
+// catalogDefaults fills schema fields without asserting capabilities for a
+// slug unknown to the installed Codex.
 func catalogDefaults(priority int) map[string]any {
 	return map[string]any{
-		"description":                       "Model listed for this ChatGPT plan account",
-		"default_reasoning_level":           "medium",
-		"supported_reasoning_levels":        effortLevels(),
-		"shell_type":                        "unified_exec",
+		"description":                       "Model listed for this ChatGPT plan account. Plan capabilities unverified.",
+		"supported_reasoning_levels":        []string{},
+		"shell_type":                        "disabled",
 		"supported_in_api":                  true,
 		"priority":                          priority,
 		"input_modalities":                  []string{"text"},
-		"supports_reasoning_effort_updates": true,
+		"supports_reasoning_effort_updates": false,
 		"use_responses_lite":                false,
 		"tool_mode":                         "default",
-		"multi_agent_version":               "v2",
 		"support_verbosity":                 false,
-		"apply_patch_tool_type":             "freeform",
-		"truncation_policy":                 map[string]any{"mode": "tokens", "limit": 10000},
+		"truncation_policy":                 map[string]any{"mode": "bytes", "limit": 10000},
 		"experimental_supported_tools":      []string{},
-	}
-}
-
-func effortLevels() []map[string]string {
-	return []map[string]string{
-		{"effort": "low", "description": "shorter answers"},
-		{"effort": "medium", "description": "balanced"},
-		{"effort": "high", "description": "think longer"},
 	}
 }
 

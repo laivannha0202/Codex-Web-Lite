@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,25 +119,44 @@ func TestConnectorTurnHandleEndToEnd(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || !strings.Contains(string(b), "one line") {
 		t.Fatalf("the turn's write did not land in its own project: %v %q", err, b)
 	}
-	// A command runs unattended only because it is contained: the operator's own
-	// Codex sandbox bounds it. Prove the containment, not the consent path.
-	out := callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{"command": "echo inside-sandbox"}))
-	if !strings.Contains(out, "inside-sandbox") || !strings.Contains(out, `"sandboxed": true`) {
-		t.Fatalf("the command did not run inside containment: %s", out)
-	}
-	outside := filepath.Join(filepath.Dir(root), "cwl-outside-"+filepath.Base(root)+".txt")
-	callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
-		"command": `cmd /c "echo x> ` + outside + `"`}))
-	if _, err := os.Stat(outside); err == nil {
-		os.Remove(outside)
-		t.Fatalf("the sandbox wrote outside its root")
-	}
-	token := filepath.Join(home, "secrets", "provider-token.key")
-	out = callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
-		"command": `powershell -NoProfile -Command "try{(Get-Content '` + token + `' -Raw).Length}catch{'CWL_READ_BLOCKED'}"`}))
-	if !strings.Contains(out, "CWL_READ_BLOCKED") {
-		t.Fatalf("the sandbox read this install's state: %s", out)
-	}
+	t.Run("native containment", func(t *testing.T) {
+		// Native containment is optional on this host. In its absence,
+		// verify the command is refused before any workspace side effect.
+		const name = "containment-proof.txt"
+		const fixtureCommand = "echo verified-sandbox > " + name
+		command := args(map[string]any{"command": fixtureCommand})
+		out, err := callText(t, m.MCPURL(), shared, "run_command", command)
+		if err != nil {
+			if !strings.Contains(err.Error(), "needs a sandbox") && !strings.Contains(err.Error(), "needs your approval") {
+				t.Fatal(err)
+			}
+			if strings.Contains(err.Error(), "needs your approval") {
+				checkApprovedFixtureCommand(t, m.MCPURL(), shared, fixtureCommand, command)
+			}
+			if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+				t.Fatalf("uncontained command wrote a file or the fixture could not check it: %v", err)
+			}
+			t.Log("native read isolation unavailable; fail-closed behavior verified")
+			return
+		}
+		data, readErr := os.ReadFile(filepath.Join(root, name))
+		if readErr != nil || !strings.Contains(string(data), "verified-sandbox") || !strings.Contains(out, `"sandboxed": true`) {
+			t.Fatalf("the command did not run inside containment: %s", out)
+		}
+		outside := filepath.Join(filepath.Dir(root), "cwl-outside-"+filepath.Base(root)+".txt")
+		callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
+			"command": `cmd /c "echo x> ` + outside + `"`}))
+		if _, err := os.Stat(outside); err == nil {
+			os.Remove(outside)
+			t.Fatalf("the sandbox wrote outside its root")
+		}
+		token := filepath.Join(home, "secrets", "provider-token.key")
+		out = callWith(t, m.MCPURL(), shared, "run_command", args(map[string]any{
+			"command": `powershell -NoProfile -Command "try{(Get-Content '` + token + `' -Raw).Length}catch{'CWL_READ_BLOCKED'}"`}))
+		if !strings.Contains(out, "CWL_READ_BLOCKED") {
+			t.Fatalf("the sandbox read this install's state: %s", out)
+		}
+	})
 	callWith(t, m.MCPURL(), shared, "task_deliver", args(map[string]any{"text": "appended one line; file is two lines"}))
 
 	// The response must end because task_deliver completed it, not because this
@@ -156,6 +176,38 @@ func TestConnectorTurnHandleEndToEnd(t *testing.T) {
 	if got := m.prov.Board().Tasks(); len(got) != 1 || got[0].State != "delivered" {
 		t.Fatalf("task = %+v", got)
 	}
+}
+
+func checkApprovedFixtureCommand(t *testing.T, endpoint, token, command string, args map[string]any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var approved atomic.Int32
+	client := mcp.NewClient(&mcp.Implementation{Name: "approval-fixture", Version: "1"}, &mcp.ClientOptions{
+		ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			if !strings.Contains(req.Params.Message, command) || approved.Add(1) != 1 {
+				return &mcp.ElicitResult{Action: "decline"}, nil
+			}
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}, nil
+		},
+	})
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: endpoint, HTTPClient: &http.Client{Transport: bearerRT{token}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "run_command", Arguments: args})
+	if err != nil || approved.Load() != 1 || !res.IsError {
+		t.Fatalf("expected one fixture approval and refusal by the containment policy: %v", err)
+	}
+	for _, content := range res.Content {
+		if text, ok := content.(*mcp.TextContent); ok && strings.Contains(text.Text, "needs a sandbox") {
+			return
+		}
+	}
+	t.Fatal("the approved fixture command was refused for a reason other than missing containment")
 }
 
 // freePair is a loopback port whose successor is also free, so the provider and

@@ -26,10 +26,10 @@ func sandboxForTest(t *testing.T, root string) *proc.Sandbox {
 	}
 	sb := &proc.Sandbox{Codex: bin, Workdir: root,
 		Roots: []string{filepath.Join(root, ".cwl-cache")},
-		Deny:  []string{integration.Home(), integration.StateDir()},
+		Deny:  []string{t.TempDir(), t.TempDir()},
 		Shell: workspace.ShellCommand}
 	if !sb.Detect() {
-		t.Skip("this host's Codex sandbox does not run here")
+		t.Skipf("this host's Codex sandbox could not be verified: %s", sb.DetectionReason())
 	}
 	return sb
 }
@@ -38,10 +38,11 @@ func runIn(t *testing.T, sb *proc.Sandbox, command string) (string, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	exe, args, extra, err := sb.Command(command)
+	exe, args, extra, cleanup, err := sb.Command(command)
 	if err != nil {
 		t.Fatalf("command: %v", err)
 	}
+	defer cleanup()
 	p, err := proc.Start(ctx, exe, sb.Workdir, args, append(proc.ChildEnv(), extra...))
 	if err != nil {
 		t.Fatalf("start: %v", err)

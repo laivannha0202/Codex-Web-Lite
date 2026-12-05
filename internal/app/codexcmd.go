@@ -57,7 +57,7 @@ func metaCommand(args []string) bool {
 		"login", "logout", "completion", "apply", "mcp", "uninstall":
 		return true
 	}
-	return strings.HasPrefix(args[0], "-") && !strings.HasPrefix(args[0], "--cd")
+	return false
 }
 
 // hasFlag reports whether args already select a profile, so a forwarded

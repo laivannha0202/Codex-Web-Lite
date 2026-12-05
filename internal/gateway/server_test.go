@@ -53,14 +53,14 @@ func form(t *testing.T, s *Server, path string, cookie *http.Cookie, values url.
 func pending(t *testing.T, s *Server, needle string) *task {
 	t.Helper()
 	for i := 0; i < 500; i++ {
-		s.mu.Lock()
-		for _, t := range s.tasks {
+		s.manual.mu.Lock()
+		for _, t := range s.manual.tasks {
 			if strings.Contains(t.Prompt, needle) {
-				s.mu.Unlock()
+				s.manual.mu.Unlock()
 				return t
 			}
 		}
-		s.mu.Unlock()
+		s.manual.mu.Unlock()
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("no pending handoff for %q", needle)
@@ -158,7 +158,7 @@ func TestSecurityAndProviderFailure(t *testing.T) {
 		{"GET", "/ready", "", "", 200},
 		{"GET", "/v1/models", "wrong", "", 401},
 		{"GET", "/v1/models", key, "", 200},
-		{"POST", "/v1/messages/count_tokens", key, "{}", 501},
+		{"POST", "/v1/messages/count_tokens", key, `{"model":"chatgpt-web-manual","messages":[{"role":"user","content":"fixture"}]}`, 200},
 		{"POST", "/v1/messages", key, `{"model":"unknown","max_tokens":10,"messages":[{"role":"user","content":"fixture"}]}`, 404},
 		{"POST", "/v1/messages", key, `{"model":"chatgpt-web-manual","max_tokens":10,"messages":[{"role":"user","content":[]}]}`, 400},
 		{"POST", "/v1/messages", key, `{"model":"chatgpt-web-manual","max_tokens":10,"messages":[{"role":"user","content":"will time out"}]}`, 504},
@@ -181,7 +181,7 @@ func TestSecurityAndProviderFailure(t *testing.T) {
 		t.Fatalf("unauthenticated admin returned %d", w.Code)
 	}
 	s.mu.Lock()
-	id := s.keys[sha256.Sum256([]byte(key))]
+	id := s.keys[sha256.Sum256([]byte(key))].ID
 	s.mu.Unlock()
 	if w := form(t, s, "/admin/keys", cookie, url.Values{"action": {"revoke"}, "id": {id}}, base); w.Code != 303 {
 		t.Fatalf("revoke returned %d", w.Code)

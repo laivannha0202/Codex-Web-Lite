@@ -1,8 +1,7 @@
-// Package gateway serves a local manual ChatGPT Web handoff.
+// Package gateway translates loopback inference protocols for standalone providers.
 package gateway
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,23 +18,9 @@ import (
 )
 
 const (
-	Route    = "chatgpt-web-manual"
-	maxBody  = 1 << 20
-	maxTasks = 8
-	maxKeys  = 32
+	maxBody = 1 << 20
+	maxKeys = 32
 )
-
-type task struct {
-	ID      string
-	Prompt  string
-	request messageRequest
-	result  chan handoffResult
-}
-
-type handoffResult struct {
-	blocks []block
-	err    string
-}
 
 type Server struct {
 	host          string
@@ -43,11 +29,27 @@ type Server struct {
 	sessionExpiry time.Time
 	timeout       time.Duration
 	mu            sync.Mutex
-	keys          map[[32]byte]string
-	tasks         map[string]*task
+	keys          map[[32]byte]apiKey
+	audit         []activity
+	history       []taskRecord
+	stateFault    bool
+	statePath     string
+	settings      gatewaySettings
+	provider      Provider
+	manual        *manualProvider
+	mcp           *MCPManager
+	stop          func()
+	harness       http.Handler
 }
 
+// SetShutdown enables authenticated shutdown from Web Admin.
+func (s *Server) SetShutdown(stop func()) { s.stop = stop }
+
 func New(host, adminPassword string, timeout time.Duration) (*Server, error) {
+	return NewWithProvider(host, adminPassword, timeout, &manualProvider{tasks: make(map[string]*task)})
+}
+
+func NewWithProvider(host, adminPassword string, timeout time.Duration, provider Provider) (*Server, error) {
 	name, port, err := net.SplitHostPort(host)
 	number, portErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || portErr != nil || number == 0 || port != strconv.FormatUint(number, 10) || !net.ParseIP(name).IsLoopback() {
@@ -56,12 +58,13 @@ func New(host, adminPassword string, timeout time.Duration) (*Server, error) {
 	if len(adminPassword) < 24 || len(adminPassword) > 1024 {
 		return nil, errors.New("GATEWAY_ADMIN_PASSWORD must contain between 24 and 1024 bytes")
 	}
-	if timeout <= 0 {
-		return nil, errors.New("gateway requires a positive handoff timeout")
+	if timeout <= 0 || provider == nil {
+		return nil, errors.New("gateway requires a provider and positive timeout")
 	}
+	manual, _ := provider.(*manualProvider)
 	return &Server{
 		host: host, adminHash: sha256.Sum256([]byte(adminPassword)),
-		timeout: timeout, keys: make(map[[32]byte]string), tasks: make(map[string]*task),
+		timeout: timeout, keys: make(map[[32]byte]apiKey), provider: provider, manual: manual,
 	}, nil
 }
 
@@ -74,28 +77,34 @@ func token() string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"status": "ok", "provider": "manual_handoff", "web_automation": "AUTOMATIC_WEB_BACKEND_BLOCKED"})
+		caps := s.provider.Capabilities()
+		writeJSON(w, 200, map[string]any{"status": "ok", "provider": caps.Mode, "capabilities": caps, "web_automation": "AUTOMATIC_WEB_BACKEND_BLOCKED"})
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		if len(s.keys) == 0 || len(s.tasks) >= maxTasks {
+		hasKeys := len(s.keys) != 0 && !s.stateFault
+		s.mu.Unlock()
+		if !hasKeys || !s.provider.Capabilities().Ready {
 			writeJSON(w, 503, map[string]string{"status": "unavailable"})
 			return
 		}
-		writeJSON(w, 200, map[string]string{"status": "ready_for_manual_handoff"})
+		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("GET /{$}", s.admin)
 	mux.HandleFunc("POST /admin/login", s.login)
 	mux.HandleFunc("POST /admin/keys", s.adminKeys)
 	mux.HandleFunc("POST /admin/tasks", s.adminTasks)
+	mux.HandleFunc("POST /admin/mcp", s.adminMCP)
+	mux.HandleFunc("POST /admin/models", s.adminModels)
+	mux.HandleFunc("POST /admin/stop", s.adminStop)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))
 	mux.HandleFunc("POST /v1/messages", s.authorize(s.messages))
 	mux.HandleFunc("POST /v1/chat/completions", s.authorize(s.openAI))
 	mux.HandleFunc("POST /v1/responses", s.authorize(s.openAI))
-	mux.HandleFunc("POST /v1/messages/count_tokens", s.authorize(func(w http.ResponseWriter, r *http.Request) {
-		writeAPIError(w, 501, "api_error", "TOKEN_COUNT_UNAVAILABLE", "The manual Web handoff does not expose a tokenizer.")
-	}))
+	if s.harness != nil {
+		mux.Handle("/mcp", s.harness)
+	}
+	mux.HandleFunc("POST /v1/messages/count_tokens", s.authorize(s.countTokens))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -137,61 +146,63 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	models := s.catalog()
+	data := make([]map[string]any, 0, len(models))
 	if r.Header.Get("Anthropic-Version") == "" && r.Header.Get("X-API-Key") == "" {
-		writeJSON(w, 200, map[string]any{"object": "list", "data": []any{
-			map[string]any{"id": Route, "object": "model", "created": 1796342400, "owned_by": "local-manual-handoff"},
-		}})
+		for _, m := range models {
+			data = append(data, map[string]any{"id": m.ID, "object": "model", "created": m.Created.Unix(), "owned_by": m.Owner})
+		}
+		writeJSON(w, 200, map[string]any{"object": "list", "data": data})
 		return
 	}
-	writeJSON(w, 200, map[string]any{
-		"data":     []any{map[string]any{"id": Route, "type": "model", "display_name": "Manual ChatGPT Web handoff", "created_at": "2026-12-04T00:00:00Z"}},
-		"has_more": false, "first_id": Route, "last_id": Route,
-	})
+	var first, last any
+	for _, m := range models {
+		data = append(data, map[string]any{"id": m.ID, "type": "model", "display_name": m.Name, "created_at": m.Created.UTC().Format(time.RFC3339)})
+	}
+	if len(models) > 0 {
+		first, last = models[0].ID, models[len(models)-1].ID
+	}
+	writeJSON(w, 200, map[string]any{"data": data, "has_more": false, "first_id": first, "last_id": last})
 }
 
-func (s *Server) enqueue(prompt string, request messageRequest) (*task, func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.tasks) >= maxTasks {
-		return nil, nil
-	}
-	t := &task{ID: "msg_" + token(), Prompt: prompt, request: request, result: make(chan handoffResult, 1)}
-	s.tasks[t.ID] = t
-	return t, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.tasks, t.ID)
-	}
+func (s *Server) hasModel(id string) bool {
+	return s.resolveModel(id) != ""
 }
 
-func (s *Server) complete(t *task, result handoffResult) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tasks[t.ID] != t {
-		return false
-	}
-	delete(s.tasks, t.ID)
-	t.result <- result
-	return true
-}
-
-func (s *Server) wait(ctx context.Context, t *task, ping func() error) handoffResult {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case result := <-t.result:
-			return result
-		case <-ctx.Done():
-			return handoffResult{err: "RESPONSE_TIMEOUT"}
-		case <-ticker.C:
-			if ping != nil && ping() != nil {
-				return handoffResult{err: "STREAM_INTERRUPTED"}
-			}
+func findModel(models []Model, id string) Model {
+	for _, m := range models {
+		if m.ID == id {
+			return m
 		}
 	}
+	return Model{}
+}
+
+func (s *Server) resolveModel(id string) string {
+	models := s.provider.Models()
+	if findModel(models, id).ID != "" {
+		return id
+	}
+	s.mu.Lock()
+	target := s.settings.Aliases[id]
+	s.mu.Unlock()
+	return findModel(models, target).ID
+}
+
+func (s *Server) catalog() []Model {
+	models := append([]Model(nil), s.provider.Models()...)
+	aliases := make([]Model, 0)
+	s.mu.Lock()
+	for id, target := range s.settings.Aliases {
+		m := findModel(models, target)
+		if m.ID != "" && findModel(models, id).ID == "" {
+			m.Name, m.ID = m.Name+" ("+target+")", id
+			aliases = append(aliases, m)
+		}
+	}
+	s.mu.Unlock()
+	sort.Slice(aliases, func(i, j int) bool { return aliases[i].ID < aliases[j].ID })
+	return append(models, aliases...)
 }
 
 func decode(r io.Reader, value any) error {

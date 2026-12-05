@@ -120,7 +120,12 @@ func Run(ctx context.Context, env Env, args []string) int {
 	case "autostart":
 		return runAutostart(ctx, env, args[1:])
 	case "codex":
+		if len(args) > 1 && args[1] == "route" {
+			return chooseRoute(ctx, env, args[2:])
+		}
 		return runCodex(ctx, env, args[1:])
+	case "launch-codex", "launch-native":
+		return runLauncher(ctx, env, args[1:], args[0] == "launch-native")
 	case "up":
 		return runUp(ctx, env, args[1:])
 	case "down":

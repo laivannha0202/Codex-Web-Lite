@@ -15,6 +15,16 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
 )
 
+// StartDetached starts a local runtime with no inherited console streams.
+func StartDetached(cmd *exec.Cmd) error {
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
 // ProviderUp reports whether a provider answers its health route at addr. It is
 // exported for the CLI's status command, which must not start one to ask.
 func ProviderUp(addr string) bool { return providerUp(context.Background(), addr) }

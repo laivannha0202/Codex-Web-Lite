@@ -1,5 +1,8 @@
 # Ma trận tính năng V10
 
+[Ma trận nghiệm thu standalone Gateway V2](GPT-WEB-GATEWAY-V2.md#cổng-kỹ-thuật-và-phạm-vi-còn-lại)
+có trạng thái riêng cho Claude Code, provider, MCP Manager, persistence và launcher.
+
 Đối chiếu nguồn miuuyy 6.2.1 tại `7e18e5217b468393b84dbd648fb26def90f468f1`. Trạng thái áp dụng cho cột mục tiêu. Bằng chứng fixture là `PASS-MOCK` dù dùng tiến trình Codex thật. [Nguồn upstream](UPSTREAM.md).
 
 | Tính năng | Tham chiếu | CWL hiện tại → Mục tiêu | Module và test/evidence | Live, trạng thái và blocker |

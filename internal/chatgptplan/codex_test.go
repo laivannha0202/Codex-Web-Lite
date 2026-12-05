@@ -67,8 +67,9 @@ func TestCatalogMergesBundledCapabilities(t *testing.T) {
 			t.Fatalf("merged catalog missing %q:\n%s", want, s)
 		}
 	}
-	if strings.Count(s, `"multi_agent_version": "v2"`) != 2 {
-		t.Fatalf("unknown model did not get the native harness default:\n%s", s)
+	if strings.Count(s, `"multi_agent_version": "v2"`) != 1 || strings.Contains(s, `"default_reasoning_level"`) ||
+		strings.Contains(s, `"context_window"`) || strings.Contains(s, `"apply_patch_tool_type"`) {
+		t.Fatalf("catalog added unverified capabilities:\n%s", s)
 	}
 	if !strings.Contains(s, "These instructions come from Codex Web") {
 		t.Fatalf("unknown model did not get a fallback prompt:\n%s", s)

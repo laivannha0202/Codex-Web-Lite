@@ -325,24 +325,7 @@ func (b *Broker) ensureLocked(ctx context.Context, root string) error {
 	if b.sess != nil {
 		b.dropLocked()
 	}
-	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec, Sandbox: b.sandboxFor(root), Home: b.opt.Home}
-	if b.opt.Trusted {
-		// One policy, not three: the operator chose "autonomous inside a trusted
-		// root", so the workspace layer must not also wait for a human. A nil
-		// approver is the documented unattended behaviour.
-		pol.Approve = nil
-		// Unattended, so a command needs measured read isolation, not only a
-		// workspace-write boundary: nobody answers for a read of the operator's
-		// credentials if the sandbox allows one.
-		pol.ExecRequiresIsolation = true
-	} else {
-		// "Manual approval" asks once per kind of side effect and then remembers
-		// that answer for this session, so a 40-file refactor is one answer, not
-		// forty. The remembered set is per broker (per provider run) and dies
-		// with it.
-		pol.AllowApprove = b.RememberedTool
-	}
-	w, err := workspace.Open(root, pol)
+	w, err := workspace.Open(root, b.turnPolicy(root))
 	if err != nil {
 		return err
 	}

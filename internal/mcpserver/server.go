@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the MCP server version advertised to hosts.
-const Version = "0.6.2-rc.1"
+const Version = "0.7.0-rc.1"
 
 // promptSpec is an MCP prompt the host can offer to the user.
 type promptSpec struct {
@@ -97,7 +97,7 @@ func instructionsPolicy(w *workspace.Workspace, localApproval, trusted bool) str
 		switch {
 		case isolated:
 			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, no network, no read of this install's state or the operator's Codex home)"
-		case w.Policy.ExecRequiresIsolation && !contained:
+		case w.Policy.ExecRequiresIsolation:
 			policy += ", command execution is refused on this host: it needs a sandbox that also refuses reads outside the workspace (MXC), and this machine has none"
 		case contained:
 			policy += ", command execution enabled inside the operator's Codex sandbox (workspace writable, no network; reads elsewhere on the disk are allowed on this host, so a command runs only after a human approves it)"

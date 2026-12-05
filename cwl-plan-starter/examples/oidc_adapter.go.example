@@ -1,0 +1,26 @@
+// Reference adapter: add a maintained OIDC library (go-oidc/v3) to the actual
+// CWL repository and review this adapter before use. This file is NOT compiled
+// by the offline starter, and the library could not be fetched here.
+package chatgptplan
+
+import (
+    "context"
+    "crypto/subtle"
+    "errors"
+    "github.com/coreos/go-oidc/v3/oidc"
+)
+
+func NewOIDCVerifier(ctx context.Context) (VerifyIdentity, error) {
+    provider, err := oidc.NewProvider(ctx, "https://auth.openai.com")
+    if err != nil { return nil, errors.New("OIDC discovery failed") }
+    return func(ctx context.Context, raw, clientID, nonce string) (Identity,error) {
+        token, err := provider.Verifier(&oidc.Config{ClientID: clientID}).Verify(ctx,raw)
+        if err != nil { return Identity{},errors.New("invalid ID token") }
+        if nonce == "" || subtle.ConstantTimeCompare([]byte(token.Nonce),[]byte(nonce)) != 1 || token.Subject == "" {
+            return Identity{},errors.New("invalid identity or nonce")
+        }
+        var claims struct { Email string `json:"email"` }
+        if err := token.Claims(&claims); err != nil { return Identity{},errors.New("invalid identity claims") }
+        return Identity{Subject:token.Subject,Email:claims.Email},nil
+    },nil
+}

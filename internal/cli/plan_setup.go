@@ -1,11 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -24,6 +24,9 @@ func planSetup(ctx context.Context, env Env, args []string) int {
 	blocked := func(err error) int {
 		fmt.Fprintf(env.Stderr, "cwl plan setup: BLOCKED: %s\n", oneLine(err))
 		return 1
+	}
+	if *model == "" {
+		return blocked(fmt.Errorf("select an authorized model with --model SLUG; list models with cwl plan models"))
 	}
 	if err := chatgptplan.ValidateProxyAddr(*addr); err != nil {
 		return blocked(err)
@@ -51,43 +54,31 @@ func planSetup(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return blocked(err)
 	}
-	slug, _, err := installPlanProfile(ctx, st, a, *model, *addr, true)
-	if err != nil {
-		return blocked(err)
-	}
-	token, err := st.ProxyToken()
-	if err != nil {
-		return blocked(err)
-	}
-	stop, err := ensurePlanProxy(ctx, env, st, a.Label, token, *addr)
-	if err != nil {
-		return blocked(err)
-	}
-	defer stop()
-
-	fmt.Fprintf(env.Stdout, "ChatGPT Plan: %s, smoke model %s\n", info.Version, slug)
+	route := launcherRoute{Provider: "plan", Account: a.Label, Model: *model, Addr: *addr}
+	fmt.Fprintf(env.Stdout, "ChatGPT Plan: %s, smoke model %s (uses account allowance)\n", info.Version, *model)
 	smoke, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	work, err := os.MkdirTemp("", "cwl-plan-setup-")
 	if err != nil {
 		return blocked(err)
 	}
-	defer os.Remove(work)
-	cmd := exec.CommandContext(smoke, info.Bin, "-p", chatgptplan.ProfileName, "exec",
+	defer os.RemoveAll(work)
+	var out bytes.Buffer
+	smokeEnv := Env{Stdout: &out, Stderr: env.Stderr, Stdin: strings.NewReader("")}
+	if code := launchPlan(smoke, smokeEnv, route, false, []string{"exec", "-C", work,
 		"--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-		"Reply with exactly CWL_PLAN_READY. No tools are needed.")
-	cmd.Dir = work
-	cmd.Env = chatgptplan.CodexEnv(os.Environ(), token)
-	cmd.Stdin = strings.NewReader("")
-	cmd.Stderr = env.Stderr
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return blocked(fmt.Errorf("Codex smoke: %w", err))
+		"Reply with exactly CWL_PLAN_READY. No tools are needed."}, info.Bin); code != 0 {
+		return blocked(fmt.Errorf("Codex smoke exited %d", code))
 	}
-	if strings.TrimSpace(string(out)) != "CWL_PLAN_READY" {
+	if strings.TrimSpace(out.String()) != "CWL_PLAN_READY" {
 		return blocked(fmt.Errorf("Codex smoke returned an unexpected reply"))
 	}
-	fmt.Fprintln(env.Stdout, "READY — cwl plan codex")
+	if err := chatgptplan.InstallAgents(info.Home); err != nil {
+		return blocked(err)
+	}
+	if err := saveRoute(route); err != nil {
+		return blocked(err)
+	}
+	fmt.Fprintln(env.Stdout, "READY — codex uses ChatGPT Plan when the CWL launcher is on PATH")
 	return 0
 }

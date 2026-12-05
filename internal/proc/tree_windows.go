@@ -98,11 +98,15 @@ func (j *treeGuard) handle() syscall.Handle {
 
 // kill ends every process in the job.
 func (j *treeGuard) kill() error {
-	h := j.handle()
-	if h == 0 {
+	if j == nil {
 		return nil
 	}
-	r, _, err := procTerminateJobObject.Call(uintptr(h), 1)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.h == 0 {
+		return nil
+	}
+	r, _, err := procTerminateJobObject.Call(uintptr(j.h), 1)
 	if r == 0 {
 		return err
 	}

@@ -45,6 +45,8 @@ func runPlan(ctx context.Context, env Env, args []string) int {
 		return planModels(ctx, env, args[1:])
 	case "infer":
 		return planInfer(ctx, env, args[1:])
+	case "runtime":
+		return planRuntime(ctx, env, args[1:])
 	case "serve":
 		return planServe(ctx, env, args[1:])
 	case "codex":
@@ -506,112 +508,39 @@ func planUninstall(ctx context.Context, env Env, args []string) int {
 
 func planCodex(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("plan codex", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
 	account := fs.String("account", "", "saved account label (default: active)")
-	model := fs.String("model", "", "model slug (default: account default or first listed)")
+	model := fs.String("model", "", "model slug (default: saved account model)")
 	addr := fs.String("addr", chatgptplan.DefaultProxyAddr, "loopback provider address")
-	noAgents := fs.Bool("no-subagents", false, "do not install the cwl agent files")
-	if ok, code := parse(fs, env, args); !ok {
-		return code
-	}
-	extra := fs.Args()
-	st, err := planStore()
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
-	}
-	a, err := planAccount(st, *account)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
-	}
-	slug, _, err := installPlanProfile(ctx, st, a, *model, *addr, !*noAgents)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
-	}
-	token, err := st.ProxyToken()
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
-	}
-	stop, err := ensurePlanProxy(ctx, env, st, a.Label, token, *addr)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
-	}
-	defer stop()
-	info := integration.Discover(integration.Home())
-	if info.Bin == "" {
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %s\n", firstNonEmptyCLI(info.Err, "Codex not found; install Codex CLI or set "+integration.EnvBin))
-		return 1
-	}
-	argv := append([]string{"-p", chatgptplan.ProfileName}, extra...)
-	cmd := exec.CommandContext(ctx, info.Bin, argv...)
-	cmd.Stdin = env.input()
-	cmd.Stdout = env.Stdout
-	cmd.Stderr = env.Stderr
-	cmd.Env = chatgptplan.CodexEnv(os.Environ(), token)
-	fmt.Fprintf(env.Stdout, "ChatGPT plan: %s, model %s, account %s\n", info.Version, slug, a.Label)
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode()
+	noAgents := fs.Bool("no-subagents", false, "disable native subagents for this session")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
 		}
-		fmt.Fprintf(env.Stderr, "cwl plan codex: %v\n", err)
-		return 1
+		return 2
 	}
-	return 0
+	route := launcherRoute{Provider: "plan", Account: *account, Model: *model, Addr: *addr}
+	if nativeMetadata(fs.Args()) {
+		return launchNative(ctx, env, fs.Args())
+	}
+	return launchPlan(ctx, env, route, !*noAgents, fs.Args(), "")
 }
 
 func planAppServer(ctx context.Context, env Env, args []string) int {
 	fs := flag.NewFlagSet("plan app-server", flag.ContinueOnError)
 	account := fs.String("account", "", "saved account label (default: active)")
 	native := fs.String("native", "", "absolute path to the native Codex executable")
-	model := fs.String("model", "", "model slug (default: account default or first listed)")
+	model := fs.String("model", "", "model slug (default: saved account model)")
 	addr := fs.String("addr", chatgptplan.DefaultProxyAddr, "loopback provider address")
 	if ok, code := parse(fs, env, args); !ok {
 		return code
 	}
-	bin := *native
-	if bin == "" {
-		bin = integration.Discover(integration.Home()).Bin
-	}
-	if bin == "" || !filepath.IsAbs(bin) {
-		fmt.Fprintln(env.Stderr, "cwl plan app-server: an absolute native Codex path is required (--native PATH)")
+	if *native != "" && !filepath.IsAbs(*native) {
+		fmt.Fprintln(env.Stderr, "cwl plan app-server: an absolute native Codex path is required")
 		return 2
 	}
-	st, err := planStore()
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	a, err := planAccount(st, *account)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	slug, _, err := installPlanProfile(ctx, st, a, *model, *addr, true)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	token, err := st.ProxyToken()
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	stop, err := ensurePlanProxy(ctx, env, st, a.Label, token, *addr)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	defer stop()
-	catalog := filepath.Join(st.Dir(), "codex-catalog.json")
-	if err := chatgptplan.RunAppServer(ctx, bin, token, *addr, catalog, slug, env.input(), env.Stdout); err != nil {
-		fmt.Fprintf(env.Stderr, "cwl plan app-server: %v\n", err)
-		return 1
-	}
-	return 0
+	route := launcherRoute{Provider: "plan", Account: *account, Model: *model, Addr: *addr}
+	return launchPlan(ctx, env, route, true, nil, *native, "app-server", "--listen", "stdio://")
 }
 
 // installPlanProfile writes the account catalog and Codex profile, then
@@ -693,53 +622,6 @@ func planCatalog(ctx context.Context, st *chatgptplan.Store, label string) ([]ch
 	rctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	return c.Models(rctx)
-}
-
-// ensurePlanProxy reuses a healthy proxy for this account or starts one on the
-// requested loopback address. The returned stop function only stops a proxy
-// this call started.
-func ensurePlanProxy(ctx context.Context, env Env, st *chatgptplan.Store, account, token, addr string) (func(), error) {
-	if err := chatgptplan.ValidateProxyAddr(addr); err != nil {
-		return nil, err
-	}
-	matches := func(h map[string]any) bool {
-		return h["ok"] == true && h["backend"] == "chatgpt-plan" &&
-			h["account"] == account && h["instance"] == chatgptplan.TokenID(token)
-	}
-	if h := proxyHealth(ctx, addr); h != nil {
-		if matches(h) {
-			return func() {}, nil
-		}
-		return nil, fmt.Errorf("another service owns %s; stop it or choose another --addr", addr)
-	}
-	proxy, err := chatgptplan.NewProxy(token, st, account)
-	if err != nil {
-		return nil, err
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	errCh := make(chan error, 1)
-	go func() { errCh <- proxy.Serve(runCtx, addr) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			cancel()
-			return nil, ctx.Err()
-		case err := <-errCh:
-			cancel()
-			return nil, fmt.Errorf("proxy did not start: %w", err)
-		default:
-		}
-		if matches(proxyHealth(ctx, addr)) {
-			return func() {
-				cancel()
-				<-errCh
-			}, nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	cancel()
-	return nil, fmt.Errorf("proxy did not answer on %s", addr)
 }
 
 // proxyHealth reads the unauthenticated loopback health record. It returns nil

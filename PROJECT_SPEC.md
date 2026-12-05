@@ -1,7 +1,8 @@
 # Codex Web Lite — implementation specification
 
-The standalone GPT Web Gateway manual handoff is tracked in
-[its own protocol and setup guide](docs/GPT-WEB-GATEWAY.md). Its Go binary
+The standalone GPT Web Gateway has a
+[V2 specification and acceptance matrix](docs/GPT-WEB-GATEWAY-V2.md)
+and a [setup guide](docs/GPT-WEB-GATEWAY.md). Its Go binary
 serves loopback API and Web Admin independently of the three CWL paths below.
 It never holds a model grant or executes tools.
 

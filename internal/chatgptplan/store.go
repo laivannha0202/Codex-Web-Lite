@@ -263,6 +263,11 @@ func secretName(label string) string { return "plan-account-" + label }
 // ProxyToken returns this install's loopback bearer, generating it on first
 // use. It is not an OpenAI credential and never leaves this machine.
 func (s *Store) ProxyToken() (string, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	const name = "plan-provider-token"
 	if v, err := s.secrets.Get(name); err == nil && len(v) >= 32 {
 		return v, nil

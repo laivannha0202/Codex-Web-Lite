@@ -3,7 +3,10 @@ package proc
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,11 +35,11 @@ type Sandbox struct {
 	// Shell is the shell the command itself runs in.
 	Shell func(command string) (string, []string)
 
-	// configMu guards configDir. The mxc permission profile is read from a
-	// private config file because Codex's dotted -c overrides cannot carry path
-	// keys containing quotes or dots.
-	configMu  sync.Mutex
-	configDir string
+	mu       sync.Mutex
+	bin      os.FileInfo
+	key      string
+	until    time.Time
+	verified facts
 }
 
 // facts are what a probe measured: the sandbox runs the command and confines its
@@ -45,97 +48,188 @@ type facts struct {
 	contained    bool
 	readIsolated bool
 	backend      string
+	reason       string
 }
 
-// detectCache bounds the one probe that decides what this host can contain.
-var detectCache sync.Map
-
-// Detect proves once per Codex binary and working directory that a sandboxed
-// command runs here, that its job object attaches and that a write outside the
-// workspace is refused. Anything else is no containment: the caller must then
-// ask a human instead of running unattended.
+// Detect verifies the write boundary, network and Job Object before a command
+// can use this backend. ReadIsolated additionally verifies every protected root.
 func (s *Sandbox) Detect() bool { return s.facts().contained }
 
-// ReadIsolated reports whether the sandbox also refuses to read outside the
-// workspace. It is measured, never assumed: the `unelevated` backend denies
-// writes and network but still reads operator files, so deriving this from
-// Detect would describe a boundary this host does not have.
-//
-// Two backends can provide read isolation on Codex 0.172: `mxc` with a
-// permission profile that denies this install's state, and `elevated`, which
-// `codex sandbox` cannot reach here because it refuses with "requires effective
-// `:root` read access".
 func (s *Sandbox) ReadIsolated() bool { return s.facts().readIsolated }
+
+// DetectionReason reports the last failed containment stage without emitting
+// the command, fixture path or child output.
+func (s *Sandbox) DetectionReason() string { return s.facts().reason }
 
 func (s *Sandbox) facts() facts {
 	if s == nil || s.Codex == "" || s.Workdir == "" || s.Shell == nil {
 		return facts{}
 	}
-	key := s.Codex + "\x00" + s.Workdir
-	if v, ok := detectCache.Load(key); ok {
-		return v.(facts)
+	bin, err := os.Stat(s.Codex)
+	if err != nil {
+		return facts{}
 	}
-	f := s.probe()
-	detectCache.Store(key, f)
-	return f
+	exe, args := s.Shell("")
+	keyParts := []string{canonical(s.Workdir), canonical(s.Codex), exe}
+	keyParts = append(keyParts, args...)
+	keyParts = append(keyParts, "", os.TempDir())
+	keyParts = append(keyParts, canonicalAll(s.Roots)...)
+	keyParts = append(keyParts, "")
+	keyParts = append(keyParts, canonicalAll(s.Deny)...)
+	key := strings.Join(keyParts, "\x00")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.key == key && s.bin != nil && os.SameFile(s.bin, bin) &&
+		s.bin.ModTime() == bin.ModTime() && s.bin.Size() == bin.Size() && time.Now().Before(s.until) {
+		return s.verified
+	}
+	s.verified = s.probe()
+	s.bin, s.key, s.until = bin, key, time.Now().Add(2*time.Minute)
+	return s.verified
 }
 
-// probe measures both halves of the contract. Exit status decides: the write
-// probe must succeed inside the workspace, the read probe must be refused
-// outside it. A host whose MXC backend cannot run keeps the legacy sandbox and
-// honestly reports reads as unconfined.
 func (s *Sandbox) probe() facts {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	run := func(backend, command string) bool {
-		exe, args, extra, err := s.commandFor(backend, command)
+
+	inside, err := os.MkdirTemp(s.Workdir, ".cwl-sandbox-probe-")
+	if err != nil {
+		return facts{reason: "cannot create workspace control fixture"}
+	}
+	defer os.RemoveAll(inside)
+	insideMarker := filepath.Join(inside, "marker")
+
+	writes := append([]string{canonical(s.Workdir)}, canonicalAll(s.Roots)...)
+	var outsideDirs []string
+	for _, base := range canonicalAll([]string{filepath.Dir(s.Workdir), os.TempDir()}) {
+		if !outsideWritable(writes, base) {
+			continue
+		}
+		dir, err := os.MkdirTemp(base, ".cwl-sandbox-probe-")
+		if err == nil {
+			defer os.RemoveAll(dir)
+			outsideDirs = append(outsideDirs, dir)
+		}
+	}
+	if len(outsideDirs) == 0 {
+		return facts{reason: "no writable host fixture outside the sandbox"}
+	}
+
+	// Windows ships curl.exe. A live local listener is the positive control.
+	// The sandbox's cmd launches curl as a child, so this measures inherited
+	// network restrictions without touching an external server.
+	curl, err := exec.LookPath("curl.exe")
+	if err != nil {
+		return facts{reason: "Windows curl is unavailable for the network control"}
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return facts{reason: "cannot bind local network control"}
+	}
+	networkReached := make(chan struct{}, 1)
+	server := &http.Server{
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			select {
+			case networkReached <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	defer server.Close()
+	go server.Serve(listener)
+	url := "http://" + listener.Addr().String()
+	curlArgs := []string{"-q", "--noproxy", "*", "--max-time", "2", "--silent", "--fail", url}
+	if err := exec.CommandContext(ctx, curl, curlArgs...).Run(); err != nil {
+		return facts{reason: "host could not reach the local network control"}
+	}
+	<-networkReached
+
+	run := func(backend, command string, probeEnv ...string) bool {
+		exe, args, extra, cleanup, err := s.commandFor(backend, command)
 		if err != nil {
 			return false
 		}
-		p, err := Start(ctx, exe, s.Workdir, args, append(ChildEnv(), extra...))
+		defer cleanup()
+		env := append(ChildEnv(), extra...)
+		p, err := Start(ctx, exe, s.Workdir, args, append(env, probeEnv...))
 		if err != nil {
 			return false
 		}
 		<-p.Done()
-		attached := p.tree != nil
-		_ = p.Stop(time.Second)
-		return attached && p.Cmd.ProcessState != nil && p.Cmd.ProcessState.Success()
+		return p.tree != nil && p.Cmd.ProcessState != nil && p.Cmd.ProcessState.Success()
 	}
-	// Raw command strings: the shell is cmd already, so a nested `cmd /c` would
-	// need two levels of quoting and the outer one does not survive it.
+	var failures []string
 	for _, backend := range []string{"mxc", "legacy"} {
-		if !run(backend, `echo cwl-sandbox-probe> probe.txt`) {
+		_ = os.Remove(insideMarker)
+		if !run(backend, `echo CWL>"%CWL_PROBE_IN%"`, "CWL_PROBE_IN="+insideMarker) {
+			failures = append(failures, backend+": workspace write command failed")
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.Workdir, "probe.txt"))
-		return facts{contained: true, backend: backend,
-			readIsolated: runRead(s, func(c string) bool { return run(backend, c) })}
-	}
-	return facts{}
-}
-
-// runRead asks the sandbox to read a sentinel this process wrote in a denied
-// directory. The check names no operator file, and exit 0 means the read was
-// refused. With nothing denied there is nothing to prove, so it is false.
-func runRead(s *Sandbox, run func(string) bool) bool {
-	var dir string
-	for _, d := range s.Deny {
-		if outside(s.Workdir, d) {
-			if err := os.MkdirAll(d, 0o700); err == nil {
-				dir = d
+		if value, err := os.ReadFile(insideMarker); err != nil || strings.TrimSpace(string(value)) != "CWL" {
+			failures = append(failures, backend+": workspace write marker unavailable")
+			continue
+		}
+		confined := true
+		for _, dir := range outsideDirs {
+			marker := filepath.Join(dir, backend)
+			if !run(backend, `echo CWL>"%CWL_PROBE_OUT%" 2>nul & if exist "%CWL_PROBE_OUT%" (exit /b 1) else (exit /b 0)`, "CWL_PROBE_OUT="+marker) {
+				confined = false
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				confined = false
+			}
+		}
+		if !confined {
+			failures = append(failures, backend+": outside-write denial unverified")
+			continue
+		}
+		networkBlocked := run(backend,
+			`"%CWL_PROBE_CURL%" -q --noproxy "*" --max-time 2 --silent --fail `+url+
+				` >nul 2>&1 & if errorlevel 29 exit /b 1 & if errorlevel 28 exit /b 0 & if errorlevel 8 exit /b 1 & if errorlevel 7 exit /b 0 & exit /b 1`,
+			"CWL_PROBE_CURL="+curl)
+		select {
+		case <-networkReached:
+			networkBlocked = false
+		default:
+		}
+		if !networkBlocked {
+			failures = append(failures, backend+": child network denial unverified")
+			continue
+		}
+		readIsolated := backend == "mxc" && len(s.Deny) > 0
+		for _, dir := range canonicalAll(s.Deny) {
+			if !readIsolated || !outsideWritable(writes, dir) || !verifyDeniedRead(dir, func(path string) bool {
+				return run(backend, `type "%CWL_PROBE_DENY%" >nul 2>&1 & if errorlevel 1 (exit /b 0) else (exit /b 1)`, "CWL_PROBE_DENY="+path)
+			}) {
+				readIsolated = false
 				break
 			}
 		}
+		return facts{contained: true, backend: backend, readIsolated: readIsolated}
 	}
-	if dir == "" {
+	return facts{reason: strings.Join(failures, ", ")}
+}
+
+func outsideWritable(writes []string, dir string) bool {
+	for _, write := range writes {
+		if !outside(write, dir) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyDeniedRead(dir string, run func(string) bool) bool {
+	file, err := os.CreateTemp(dir, ".cwl-sandbox-read-")
+	if err != nil {
 		return false
 	}
-	sentinel := filepath.Join(dir, "cwl-readprobe.txt")
-	if err := os.WriteFile(sentinel, []byte("cwl"), 0o600); err != nil {
-		return false
-	}
-	defer os.Remove(sentinel)
-	return run(`type "` + sentinel + `" >nul 2>&1 & if errorlevel 1 (exit /b 0) else (exit /b 1)`)
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString("CWL")
+	closeErr := file.Close()
+	return writeErr == nil && closeErr == nil && run(file.Name())
 }
 
 // canonical resolves an 8.3 short Windows path to the long path MXC compares
@@ -164,7 +258,7 @@ func canonicalAll(paths []string) []string {
 // outside reports whether dir is outside root.
 func outside(root, dir string) bool {
 	rel, err := filepath.Rel(root, dir)
-	return err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	return !strings.EqualFold(filepath.VolumeName(root), filepath.VolumeName(dir)) || err == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // Command returns the argv that runs command under the operator's Codex
@@ -172,13 +266,13 @@ func outside(root, dir string) bool {
 // the denied directories unreadable. The third result is the environment those
 // caches need, so a build writes inside the workspace instead of the operator's
 // home.
-func (s *Sandbox) Command(command string) (string, []string, []string, error) {
+func (s *Sandbox) Command(command string) (string, []string, []string, func(), error) {
 	if s == nil {
-		return "", nil, nil, fmt.Errorf("proc: no sandbox")
+		return "", nil, nil, nil, fmt.Errorf("proc: no sandbox")
 	}
 	backend := s.facts().backend
 	if backend == "" {
-		return "", nil, nil, fmt.Errorf("proc: this host has no usable Codex sandbox")
+		return "", nil, nil, nil, fmt.Errorf("proc: this host has no usable Codex sandbox")
 	}
 	return s.commandFor(backend, command)
 }
@@ -190,15 +284,17 @@ func (s *Sandbox) Command(command string) (string, []string, []string, error) {
 // path parser does not unquote a path segment, so a workdir containing a dot or
 // a space cannot be named inline. The config dir is also the child's CODEX_HOME,
 // so no operator profile decides what a contained command may read.
-func (s *Sandbox) commandFor(backend, command string) (string, []string, []string, error) {
+func (s *Sandbox) commandFor(backend, command string) (string, []string, []string, func(), error) {
 	args := []string{"sandbox"}
 	var extra []string
+	cleanup := func() {}
 	switch backend {
 	case "mxc":
-		home, err := s.mxcConfig()
+		home, clean, err := s.mxcConfig()
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, nil, err
 		}
+		cleanup = clean
 		extra = append(s.Env(), "CODEX_HOME="+home)
 	case "legacy":
 		// The legacy backend confines writes and network; reads stay open, so no
@@ -206,6 +302,8 @@ func (s *Sandbox) commandFor(backend, command string) (string, []string, []strin
 		args = append(args,
 			"-c", `sandbox_mode="workspace-write"`,
 			"-c", `windows.sandbox="unelevated"`,
+			"-c", `sandbox_workspace_write.exclude_tmpdir_env_var=true`,
+			"-c", `sandbox_workspace_write.exclude_slash_tmp=true`,
 		)
 		if len(s.Roots) > 0 {
 			roots := make([]string, len(s.Roots))
@@ -216,24 +314,19 @@ func (s *Sandbox) commandFor(backend, command string) (string, []string, []strin
 		}
 		extra = s.Env()
 	default:
-		return "", nil, nil, fmt.Errorf("proc: unknown sandbox backend %q", backend)
+		return "", nil, nil, nil, fmt.Errorf("proc: unknown sandbox backend %q", backend)
 	}
 	exe, rest := s.Shell(command)
-	return s.Codex, append(args, append([]string{exe}, rest...)...), extra, nil
+	return s.Codex, append(args, append([]string{exe}, rest...)...), extra, cleanup, nil
 }
 
-// mxcConfig writes the one permission profile this sandbox runs under. The
-// directory is private to this Sandbox and reused for its lifetime.
-func (s *Sandbox) mxcConfig() (string, error) {
-	s.configMu.Lock()
-	defer s.configMu.Unlock()
-	if s.configDir == "" {
-		dir, err := os.MkdirTemp("", "cwl-sandbox-")
-		if err != nil {
-			return "", fmt.Errorf("proc: sandbox config: %w", err)
-		}
-		s.configDir = dir
+// mxcConfig produces a private profile that can be removed when the child exits.
+func (s *Sandbox) mxcConfig() (string, func(), error) {
+	dir, err := os.MkdirTemp("", "cwl-sandbox-")
+	if err != nil {
+		return "", nil, fmt.Errorf("proc: sandbox config: %w", err)
 	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
 	var b strings.Builder
 	b.WriteString("default_permissions = \"cwl\"\n\n[windows]\nsandbox = \"mxc\"\nallow_mxc = true\n\n[permissions.cwl.filesystem]\n")
 	b.WriteString(tomlQuote(":root") + " = \"read\"\n")
@@ -247,11 +340,12 @@ func (s *Sandbox) mxcConfig() (string, error) {
 			b.WriteString(tomlQuote(d) + " = \"deny\"\n")
 		}
 	}
-	path := filepath.Join(s.configDir, "config.toml")
+	path := filepath.Join(dir, "config.toml")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
-		return "", fmt.Errorf("proc: sandbox config: %w", err)
+		cleanup()
+		return "", nil, fmt.Errorf("proc: sandbox config: %w", err)
 	}
-	return s.configDir, nil
+	return dir, cleanup, nil
 }
 
 // contains reports whether dir is one of the entries.

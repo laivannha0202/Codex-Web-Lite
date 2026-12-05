@@ -1,5 +1,65 @@
 # Nghiệm thu CWL 0.6.2-rc.1 · 2026-12-03
 
+## Nghiệm thu riêng của GPT Web Gateway V2 · 2026-12-04
+
+Baseline `e39082589e0f5d0259b7ff766c167477b9e6e53b`, Windows amd64,
+Go 1.27.4. [Đặc tả và ma trận V2](GPT-WEB-GATEWAY-V2.md).
+
+| Gate | Trạng thái | Bằng chứng |
+|---|---|---|
+| Claude Code chính thức | PASS-LOCAL | `2.1.336 (Claude Code)`; SHA-256 theo manifest chính thức và chữ ký Authenticode hợp lệ của Anthropic. |
+| Kết nối và coding loop | PASS-MOCK | `TestClaudeCodeFixtureCodingTask` dùng Claude Code thật và fixture loopback, không có Claude OAuth hay Anthropic API key. Catalog GET và bốn lượt Messages SSE, tool results tăng 0 → 2 → 3 → 4. Hai Read, một Write và Bash; file Go đã sửa, suite Go fixture PASS và CLI trả session ID. |
+| Tính tương thích đã quan sát | PASS-MOCK | `anthropic-version: 2023-06-01`, beta `claude-code-20250219`, `interleaved-thinking-2025-05-14`, `effort-2025-11-24`; system blocks, metadata, output_config, 3 tool schema và `max_tokens: 32000`. Khi không hỗ trợ thinking, fixture đặt `MAX_THINKING_TOKENS=0`. |
+| MCP discovery | PASS-LOCAL | `TestMCPManagerDiscoversStandaloneCatalog` dùng MCP SDK client và Streamable HTTP test server. |
+| Gateway Read Harness | PASS-LOCAL | `TestGatewayReadHarnessBindsToolsAndDeliveryToTurn` chạy MCP HTTP thật, kiểm tra bearer tách biệt, file read, path traversal, cách ly hai lượt, trả kết quả một lần và thu hồi capability sau hủy. |
+| Persistence | PASS-LOCAL | `TestPersistentKeysAndInterruptedTurn` tạo, đổi tên, xoay, thu hồi khóa, reload từ đĩa và chuyển Running thành Interrupted. |
+| Runtime và giao diện Windows | PASS-LOCAL | `TestRuntimeOwnsInstanceOnLoopback` kiểm thử listener, health, instance proof và graceful shutdown. Binary không đối số với APPDATA cô lập mở tab Web Admin trong Edge và hộp thoại bootstrap. Lượt mở thứ hai kết thúc với exit 0 trong khi instance đầu vẫn giữ cổng. Chưa thao tác double-click trong Explorer. |
+| HTTP smoke từ artifact Windows | PASS-LOCAL | Hai lần chạy binary đóng gói với cùng thư mục fixture. Health 200, API thiếu key 401, key cũ còn hoạt động, catalog và số token có nhãn estimated đúng, POST dừng admin trả 202 và cả hai tiến trình exit 0. |
+| Release | PASS-LOCAL | `go run ./scripts/release` tạo sáu binary Gateway CGO=0 tại `dist/gateway/`. SHA-256 khớp manifest. CWL có artifact và manifest riêng. Runtime ngoài Windows amd64 chưa chạy. |
+| CWL connector containment | PARTIAL | `TestConnectorTurnHandleEndToEnd/native_containment` xác nhận từ chối trước side effect, kể cả sau fixture elicitation đúng yêu cầu, do host thiếu read isolation. |
+| Go suite và race | PASS-LOCAL | `go test -count=1 ./...` gồm Claude fixture và `go test -race -count=1 ./...` chạy thành công trên Windows với thư mục tạm ngoài cây Git. |
+| Fuzz parsers | PASS-LOCAL | 3 giây mỗi parser. `FuzzPatchPaths` 33.253 lượt, `FuzzReadFileWindow` 6.341 lượt. |
+| CWL MCP probe | PASS-LOCAL | `cwl mcp-probe --invoke workspace_status` tìm 19 tool, 14 read-only, và invoke thành công. |
+| CWL Plan và Handoff smoke | PASS-MOCK | Hai bài `TestCodexConsumesPlanProxy` và `TestCodexConsumesWebHandoff` chạy Codex thật với fixture trong cấu hình cô lập. |
+| Live Gateway inference chỉ qua ChatGPT Web tự động | BLOCKED | `AUTOMATIC_WEB_BACKEND_BLOCKED`. Chưa xác minh được giao diện công khai cho Gateway gửi lượt từ Claude Code vào chat Web thường và nhận streaming inference qua cùng một luồng. Chưa chạy bài coding với model thật. |
+
+### Xác minh quyền cho luồng ChatGPT Web tự động
+
+- ChatGPT gọi các tool của plugin MCP. Quyền cài plugin, quyền workspace
+  và phê duyệt tool chỉ cấp quyền cho các thao tác đó. Chúng không cấp
+  quyền inference từ Claude Code qua một cuộc chat Web.
+  [Kết nối MCP trong ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+- OpenAI có `ui/message` cho UI plugin. Phạm vi Web của đặc tả Extended
+  Message Sending là Work, loại trừ ChatGPT cổ điển. Tài liệu đã kiểm tra
+  không xác nhận một hợp đồng inference và SSE cho Gateway bên ngoài.
+  [Đặc tả OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#platform-support).
+- Sign in with ChatGPT có thể cấp `chatgpt.tokens.use.direct` qua OAuth
+  cho yêu cầu Responses API đủ điều kiện. Grant này không cấp quyền truy
+  cập chat Web và nằm ngoài phạm vi nghiệm thu chỉ dùng Web chat.
+  [OpenAI SIWC](https://developers.openai.com/siwc/token-sharing-open-source).
+- Anthropic công bố không hỗ trợ dùng model ngoài Claude qua Claude Code.
+  OpenAI hạn chế việc tự động trích xuất output từ dịch vụ người dùng.
+  [Anthropic gateway](https://code.claude.com/docs/en/llm-gateway)
+  · [OpenAI Terms of Use](https://openai.com/policies/terms-of-use/).
+
+Không có OAuth consent hoặc credential nào cần yêu cầu người dùng cung
+cấp cho luồng hiện tại. Điều kiện mở lại nghiệm thu là một giao diện được
+OpenAI công bố hoặc cấp quyền rõ cho lượt Web chat khởi phát từ Gateway
+và trả kết quả theo request. Lần xác minh này chưa gọi inference hay bật
+billing và không thay đổi kết quả fixture.
+
+### Phạm vi file của Gateway V2
+
+- Launcher và kiểm thử Windows trong `cmd/gpt-web-gateway/{main.go,main_test.go,instance.go,instance_windows.go,instance_nonwindows.go}`.
+- Provider, Messages, OpenAI, Web Admin, MCP Manager, persistence và các
+  bài kiểm thử trong `internal/gateway/{admin.go,claude_test.go,harness.go,harness_test.go,manual.go,mcp.go,mcp_test.go,messages.go,openai.go,provider.go,provider_test.go,server.go,server_test.go,state.go,state_test.go}`.
+- Tái sử dụng cấu hình thư mục riêng trong `internal/config/config.go`.
+  Fixture approval và fail-closed trong `internal/app/conn_e2e_test.go`.
+- Release và CI trong `scripts/release/{main.go,gateway.go}` và
+  `.github/workflows/ci.yml`.
+- Hướng dẫn, đặc tả và sổ nghiệm thu trong `README.md`, `PROJECT_SPEC.md`
+  và `docs/{GPT-WEB-GATEWAY.md,GPT-WEB-GATEWAY-V2.md,ACCEPTANCE-REPORT.md,FEATURE-PARITY.md,PROGRESS.md,UPSTREAM.md}`.
+
 Windows amd64, Go 1.27.4, Codex CLI 0.173.0-alpha.4.1. Source gốc
 `ece95d4` với bản vá V10 trên `codex/v10-runtime-hardening`. Mức nghiệm thu
 hiện tại là RC cục bộ. [Phạm vi tính năng](FEATURE-PARITY.md).

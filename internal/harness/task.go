@@ -113,7 +113,8 @@ func (b *Broker) Deliver(handle, text string) error {
 func (b *Broker) turnPolicy(root string) workspace.Policy {
 	pol := workspace.Policy{Write: b.opt.AllowWrite, Exec: b.opt.AllowExec, Sandbox: b.sandboxFor(root), Home: b.opt.Home}
 	if b.opt.Trusted {
-		return pol // no approver: the trusted root and these flags were the consent
+		pol.ExecRequiresIsolation = true
+		return pol
 	}
 	pol.AllowApprove = b.RememberedTool
 	return pol

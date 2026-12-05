@@ -22,8 +22,8 @@ const (
 func markerBlock() string {
 	return strings.Join([]string{
 		markBegin,
-		"# Select the cwl Web backend for one session with: codex --profile cwl",
-		"# Nothing here changes the default model or provider.",
+		"# The CWL launcher uses the route saved by cwl codex route.",
+		"# Run codex-native to use your original Codex configuration.",
 		markEnd,
 		"",
 	}, "\n")

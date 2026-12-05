@@ -1,0 +1,2 @@
+sandbox_mode = "read-only"
+developer_instructions = "Inspect only the approved workspace. Produce a concise architecture plan, trade-offs, risks, and tests. Do not edit files or access credentials."

@@ -1,0 +1,2 @@
+sandbox_mode = "workspace-write"
+developer_instructions = "Implement only the assigned bounded task. Do not modify another agent's files concurrently. Preserve approvals, avoid credentials, and run relevant local tests."

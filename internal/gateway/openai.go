@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -36,7 +38,8 @@ func (s *Server) openAI(w http.ResponseWriter, r *http.Request) {
 	var model string
 	var stream bool
 	var history []textMessage
-	var prompt any
+	var instructions string
+	var maxTokens int
 	invalid := func() {
 		writeRequestError(w, r, 400, "invalid_request_error", "INVALID_REQUEST", "Expected a supported text-only stateless request.")
 	}
@@ -46,7 +49,8 @@ func (s *Server) openAI(w http.ResponseWriter, r *http.Request) {
 			invalid()
 			return
 		}
-		model, stream, history, prompt = request.Model, request.Stream, request.Messages, request
+		model, stream, history = request.Model, request.Stream, request.Messages
+		maxTokens = max(request.MaxTokens, request.MaxCompletionTokens)
 	} else {
 		var request responsesRequest
 		if decode(body, &request) != nil || request.MaxOutputTokens < 0 || request.Store {
@@ -60,15 +64,19 @@ func (s *Server) openAI(w http.ResponseWriter, r *http.Request) {
 			invalid()
 			return
 		}
-		model, stream, prompt = request.Model, request.Stream, request
+		model, stream, instructions, maxTokens = request.Model, request.Stream, request.Instructions, request.MaxOutputTokens
 	}
-	if model != Route {
-		writeRequestError(w, r, 404, "invalid_request_error", "MODEL_NOT_AVAILABLE", "Select the manual handoff route explicitly.")
+	if !s.hasModel(model) {
+		writeRequestError(w, r, 404, "invalid_request_error", "MODEL_NOT_AVAILABLE", "Select a model listed by this gateway.")
 		return
 	}
 	if len(history) == 0 {
 		invalid()
 		return
+	}
+	inference := InferenceRequest{Model: model, MaxTokens: maxTokens, TextOnly: true}
+	if instructions != "" {
+		inference.System = []block{{Type: "text", Text: instructions}}
 	}
 	for _, m := range history {
 		switch m.Role {
@@ -81,38 +89,51 @@ func (s *Server) openAI(w http.ResponseWriter, r *http.Request) {
 			invalid()
 			return
 		}
+		inference.Messages = append(inference.Messages, Message{Role: m.Role, Content: []block{{Type: "text", Text: m.Content}}})
 	}
-	data, _ := json.MarshalIndent(prompt, "", "  ")
-	t, remove := s.enqueue("Manual text handoff. Use the request below as context. Return only a JSON array like [{\"type\":\"text\",\"text\":\"your answer\"}].\n\n"+string(data), messageRequest{})
-	if t == nil {
-		writeRequestError(w, r, 429, "rate_limit_error", "GATEWAY_BUSY", "All manual handoff slots are occupied.")
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	defer cancel()
+	turn, err := s.openTurn(ctx, inference)
+	if err != nil {
+		failure := providerError(err)
+		writeRequestError(w, r, failure.Status, "api_error", failure.Code, failure.Detail)
 		return
 	}
-	defer remove()
+	defer turn.Close()
+	id := turn.ID()
 	w.Header().Set("X-Gateway-Token-Usage", "unavailable")
-	w.Header().Set("X-Gateway-Handoff", "manual")
+	if s.manual != nil {
+		w.Header().Set("X-Gateway-Handoff", "manual")
+	}
 	if stream {
-		s.streamOpenAI(w, r, t, chat)
+		streamOpenAI(w, r, ctx, turn, model, chat)
 		return
 	}
-	result := s.wait(r.Context(), t, nil)
+	result, err := collect(ctx, turn, textOnly)
 	if r.Context().Err() != nil {
 		return
 	}
-	if result.err != "" {
-		status, detail := handoffError(result.err)
-		writeRequestError(w, r, status, "api_error", result.err, detail)
+	if err != nil {
+		failure := providerError(err)
+		writeRequestError(w, r, failure.Status, "api_error", failure.Code, failure.Detail)
 		return
 	}
 	if chat {
 		writeJSON(w, 200, map[string]any{
-			"id": "chatcmpl_" + strings.TrimPrefix(t.ID, "msg_"), "object": "chat.completion", "created": time.Now().Unix(), "model": model,
+			"id": "chatcmpl_" + strings.TrimPrefix(id, "msg_"), "object": "chat.completion", "created": time.Now().Unix(), "model": model,
 			"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": joinedText(result.blocks)}, "finish_reason": "stop", "logprobs": nil}},
 		})
 		return
 	}
-	item := responseItem(t.ID, "completed", []any{outputText(joinedText(result.blocks))})
-	writeJSON(w, 200, response(t.ID, time.Now().Unix(), "completed", nil, []any{item}))
+	item := responseItem(id, "completed", []any{outputText(joinedText(result.blocks))})
+	writeJSON(w, 200, response(id, model, time.Now().Unix(), "completed", nil, []any{item}))
+}
+
+func textOnly(event InferenceEvent) error {
+	if event.Kind == BlockStart && event.Block.Type != "text" {
+		return errors.New("text-only endpoint received a tool call")
+	}
+	return nil
 }
 
 func joinedText(content []block) string {
@@ -131,19 +152,20 @@ func responseItem(id, status string, content []any) map[string]any {
 	return map[string]any{"id": id, "type": "message", "role": "assistant", "status": status, "content": content}
 }
 
-func response(id string, created int64, status string, failure any, output []any) map[string]any {
+func response(id, model string, created int64, status string, failure any, output []any) map[string]any {
 	return map[string]any{
 		"id": "resp_" + strings.TrimPrefix(id, "msg_"), "object": "response", "created_at": created,
-		"model": Route, "status": status, "error": failure, "incomplete_details": nil, "usage": nil, "output": output,
+		"model": model, "status": status, "error": failure, "incomplete_details": nil, "usage": nil, "output": output,
 	}
 }
 
-func (s *Server) streamOpenAI(w http.ResponseWriter, r *http.Request, t *task, chat bool) {
+func streamOpenAI(w http.ResponseWriter, r *http.Request, ctx context.Context, turn Turn, model string, chat bool) {
 	stream := newEventStream(w)
+	id := turn.ID()
 	created := time.Now().Unix()
 	chunk := func(delta map[string]any, finish any) error {
 		return stream.send("", map[string]any{
-			"id": "chatcmpl_" + strings.TrimPrefix(t.ID, "msg_"), "object": "chat.completion.chunk", "created": created, "model": Route,
+			"id": "chatcmpl_" + strings.TrimPrefix(id, "msg_"), "object": "chat.completion.chunk", "created": created, "model": model,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}},
 		})
 	}
@@ -157,54 +179,67 @@ func (s *Server) streamOpenAI(w http.ResponseWriter, r *http.Request, t *task, c
 		if chunk(map[string]any{"role": "assistant"}, nil) != nil {
 			return
 		}
-	} else if event("response.created", map[string]any{"response": response(t.ID, created, "in_progress", nil, []any{})}) != nil {
+	} else if event("response.created", map[string]any{"response": response(id, model, created, "in_progress", nil, []any{})}) != nil {
 		return
 	}
-	result := s.wait(r.Context(), t, func() error { return stream.frame(": waiting for manual handoff\n\n") })
-	if r.Context().Err() != nil || result.err == "STREAM_INTERRUPTED" {
+	part := func(kind, field string, value any) error {
+		return event(kind, map[string]any{"output_index": 0, "item_id": id, "content_index": 0, field: value})
+	}
+	started := false
+	result, err := collect(ctx, turn, func(update InferenceEvent) error {
+		if err := textOnly(update); err != nil {
+			return err
+		}
+		switch update.Kind {
+		case KeepAlive:
+			return stream.frame(": waiting for provider\n\n")
+		case BlockStart:
+			if !chat && !started {
+				started = true
+				active := responseItem(id, "in_progress", []any{})
+				if err := event("response.output_item.added", map[string]any{"output_index": 0, "item": active}); err != nil {
+					return err
+				}
+				return part("response.content_part.added", "part", outputText(""))
+			}
+		case TextDelta:
+			if chat {
+				return chunk(map[string]any{"content": update.Delta}, nil)
+			}
+			return event("response.output_text.delta", map[string]any{"output_index": 0, "item_id": id, "content_index": 0, "delta": update.Delta, "logprobs": []any{}})
+		}
+		return nil
+	})
+	if r.Context().Err() != nil {
 		return
 	}
-	if result.err != "" {
-		_, detail := handoffError(result.err)
-		failure := map[string]any{"code": result.err, "message": detail}
+	if err != nil {
+		failed := providerError(err)
+		failure := map[string]any{"code": failed.Code, "message": failed.Detail}
 		if chat {
 			failure["type"] = "api_error"
 			_ = stream.send("", map[string]any{"error": failure})
 		} else {
-			_ = event("response.failed", map[string]any{"response": response(t.ID, created, "failed", failure, []any{})})
+			_ = event("response.failed", map[string]any{"response": response(id, model, created, "failed", failure, []any{})})
 		}
 		return
 	}
 	if chat {
-		for _, b := range result.blocks {
-			if chunk(map[string]any{"content": b.Text}, nil) != nil {
-				return
-			}
-		}
 		if chunk(map[string]any{}, "stop") == nil {
 			_ = stream.frame("data: [DONE]\n\n")
 		}
 		return
 	}
-	active := responseItem(t.ID, "in_progress", []any{})
 	text := joinedText(result.blocks)
-	final := responseItem(t.ID, "completed", []any{outputText(text)})
-	part := func(kind, field string, value any) error {
-		return event(kind, map[string]any{"output_index": 0, "item_id": t.ID, "content_index": 0, field: value})
-	}
-	if event("response.output_item.added", map[string]any{"output_index": 0, "item": active}) != nil ||
-		part("response.content_part.added", "part", outputText("")) != nil {
+	final := responseItem(id, "completed", []any{outputText(text)})
+	if !started {
+		_ = event("response.completed", map[string]any{"response": response(id, model, created, "completed", nil, []any{})})
 		return
 	}
-	for _, b := range result.blocks {
-		if event("response.output_text.delta", map[string]any{"output_index": 0, "item_id": t.ID, "content_index": 0, "delta": b.Text, "logprobs": []any{}}) != nil {
-			return
-		}
-	}
-	if event("response.output_text.done", map[string]any{"output_index": 0, "item_id": t.ID, "content_index": 0, "text": text, "logprobs": []any{}}) != nil ||
+	if event("response.output_text.done", map[string]any{"output_index": 0, "item_id": id, "content_index": 0, "text": text, "logprobs": []any{}}) != nil ||
 		part("response.content_part.done", "part", outputText(text)) != nil ||
 		event("response.output_item.done", map[string]any{"output_index": 0, "item": final}) != nil {
 		return
 	}
-	_ = event("response.completed", map[string]any{"response": response(t.ID, created, "completed", nil, []any{final})})
+	_ = event("response.completed", map[string]any{"response": response(id, model, created, "completed", nil, []any{final})})
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/integration"
@@ -85,7 +87,22 @@ func (m *Manager) RunCodex(ctx context.Context, dir string, args []string) (int,
 	if err != nil {
 		return 1, err
 	}
+	if !metaCommand(args) {
+		if err := m.verifyWebProvider(ctx, tok); err != nil {
+			return 1, err
+		}
+	}
 	cmd := codexCommand(info.Bin, dir, args, tok)
+	if !metaCommand(args) {
+		cmd.Args = append([]string{info.Bin, "--no-daemon",
+			"-c", `model_provider="cwl"`,
+			"-c", "model_providers.cwl.base_url=" + fmt.Sprintf("%q", m.baseURL()),
+			"-c", `model_providers.cwl.env_key="CWL_LOCAL_TOKEN"`,
+			"-c", `model_providers.cwl.requires_openai_auth=false`,
+			"-c", `model_providers.cwl.supports_websockets=false`,
+			"-c", `shell_environment_policy.exclude=["CWL_LOCAL_TOKEN"]`,
+		}, cmd.Args[1:]...)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
@@ -95,6 +112,27 @@ func (m *Manager) RunCodex(ctx context.Context, dir string, args []string) (int,
 		return 1, fmt.Errorf("codex: %w", err)
 	}
 	return 0, nil
+}
+
+func (m *Manager) verifyWebProvider(ctx context.Context, token string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL()+"/models", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("Web Handoff provider refused its loopback credential (HTTP %d)", res.StatusCode)
+	}
+	return nil
 }
 
 // SetProviderFlag records that the Codex integration exists, so the dashboard

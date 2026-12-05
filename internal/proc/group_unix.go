@@ -12,3 +12,11 @@ import (
 func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
+
+func startGuarded(cmd *exec.Cmd) (*treeGuard, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	tree, _ := attachTree(cmd.Process)
+	return tree, nil
+}

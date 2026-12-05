@@ -1,0 +1,33 @@
+Independent starter — offline tests, not original repository CI
+go version go1.23.2 linux/amd64
+?   	github.com/laivannha0202/codex-web-lite/cmd/cwl-plan	[no test files]
+=== RUN   TestAuthExchange
+--- PASS: TestAuthExchange (0.00s)
+=== RUN   TestRejectMissingVerifierOrClient
+--- PASS: TestRejectMissingVerifierOrClient (0.00s)
+=== RUN   TestRefresh
+--- PASS: TestRefresh (0.00s)
+=== RUN   TestClientBindingAndIdentity
+--- PASS: TestClientBindingAndIdentity (0.00s)
+=== RUN   TestGrant
+--- PASS: TestGrant (0.00s)
+=== RUN   TestModelsAndStream
+--- PASS: TestModelsAndStream (0.00s)
+=== RUN   TestRateLimitNoFallback
+--- PASS: TestRateLimitNoFallback (0.00s)
+=== RUN   TestStreamFailure
+--- PASS: TestStreamFailure (0.00s)
+=== RUN   TestCancelDelta
+--- PASS: TestCancelDelta (0.00s)
+=== RUN   TestNoRedirect
+--- PASS: TestNoRedirect (0.00s)
+=== RUN   TestChildEnv
+--- PASS: TestChildEnv (0.00s)
+=== RUN   TestCallbackHandler
+--- PASS: TestCallbackHandler (0.00s)
+PASS
+ok  	github.com/laivannha0202/codex-web-lite/internal/chatgptplan	0.013s
+?   	github.com/laivannha0202/codex-web-lite/cmd/cwl-plan	[no test files]
+ok  	github.com/laivannha0202/codex-web-lite/internal/chatgptplan	1.027s
+go vet PASS
+Linux amd64, Windows amd64, Darwin arm64 cross-build: PASS (not runtime tested on Windows/Darwin)

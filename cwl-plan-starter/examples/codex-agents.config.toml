@@ -1,0 +1,17 @@
+# Mẫu cấu hình native Codex, chưa test với binary 0.172.0.
+# Merge vào profile mới được phê duyệt, KHÔNG ghi đè config.toml hiện tại.
+[agents]
+enabled = true
+max_threads = 3
+
+[agents.architect]
+description = "Analyze architecture and requirements, read-only. Produce implementation plan and explicit assumptions."
+config_file = "agents/architect.toml"
+
+[agents.developer]
+description = "Implement a bounded task in the approved workspace; coordinate changes and respect sandbox/approval."
+config_file = "agents/developer.toml"
+
+[agents.reviewer]
+description = "Review changes, inspect regressions and security risks, report evidence; do not edit code."
+config_file = "agents/reviewer.toml"

@@ -838,3 +838,22 @@ source pin and protocol sources are recorded in [UPSTREAM.md](UPSTREAM.md).
 - BLOCKED — live Claude Code and account-backed tests. The binary remains a
   preview. See the [acceptance report](ACCEPTANCE-REPORT.md) for evidence and
   [feature matrix](FEATURE-PARITY.md) for remaining scope.
+
+## GPT Web Gateway V2 · 2026-12-04
+
+- Continued from `e39082589e0f5d0259b7ff766c167477b9e6e53b` with existing
+  worktree changes. Read the reference tag at
+  `7e18e5217b468393b84dbd648fb26def90f468f1`.
+- Claude Code 2.1.336 reached the local Gateway in a credential-isolated
+  fixture. It discovered the catalog, consumed incremental SSE, read two
+  files, wrote the Go correction and ran the fixture tests through Bash.
+  The Go project passed independently after the CLI exited. PASS-MOCK.
+- Added provider-owned routing, manual event adapter, stream cancellation,
+  bounded persistence for keys, aliases and MCP settings, MCP catalog
+  discovery and a turn-bound read harness, standalone admin views,
+  launcher instance ownership and six Gateway release targets.
+- Live inference remains blocked on explicit provider authorization and
+  model selection. Gateway write/exec approvals, live compaction/subagents,
+  Explorer double-click acceptance and broader settings work are tracked in the
+  [V2 specification](GPT-WEB-GATEWAY-V2.md) and
+  [acceptance report](ACCEPTANCE-REPORT.md).

@@ -54,6 +54,7 @@ type Proxy struct {
 	cacheGrant [sha256.Size]byte
 	at         time.Time
 	instance   string
+	binding    string
 }
 
 // NewProxy validates the loopback bearer and account.
@@ -132,7 +133,7 @@ func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	profile, err := p.Store.EnsureGrant(ctx, p.Account)
+	profile, err := p.ensureGrant(ctx)
 	if err != nil {
 		writeProxyError(w, http.StatusForbidden, "plan_unavailable", err)
 		return
@@ -147,6 +148,14 @@ func (p *Proxy) models(w http.ResponseWriter, r *http.Request) {
 		data = append(data, map[string]any{"id": m.Slug, "object": "model", "created": 0, "owned_by": "openai", "priority": i, "display_name": firstNonEmpty(m.DisplayName, m.Slug)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+func (p *Proxy) ensureGrant(ctx context.Context) (Profile, error) {
+	profile, err := p.Store.EnsureGrant(ctx, p.Account)
+	if err == nil && p.binding != "" && p.binding != registrationBinding(profile.Registration.Subject, profile.Registration.ClientID) {
+		return Profile{}, errors.New("plan account registration changed; start a new session")
+	}
+	return profile, err
 }
 
 func (p *Proxy) catalog(ctx context.Context, profile Profile) ([]Model, error) {
@@ -211,7 +220,7 @@ func (p *Proxy) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	profile, err := p.Store.EnsureGrant(ctx, p.Account)
+	profile, err := p.ensureGrant(ctx)
 	if err != nil {
 		writeProxyError(w, http.StatusForbidden, "plan_unavailable", err)
 		return
@@ -281,6 +290,9 @@ func (p *Proxy) send(ctx context.Context, profile Profile, model string, body []
 	next, refreshErr := p.Store.refreshRejectedGrant(ctx, p.Account, profile.Grant.AccessToken)
 	if refreshErr != nil {
 		return err
+	}
+	if p.binding != "" && p.binding != registrationBinding(next.Registration.Subject, next.Registration.ClientID) {
+		return &APIError{Status: http.StatusForbidden, Code: "account_registration_changed"}
 	}
 	known, err := p.knownModel(ctx, next, model)
 	if err != nil {
@@ -375,6 +387,10 @@ func ValidateProxyAddr(addr string) error {
 
 // Serve runs the proxy on loopback until ctx is cancelled.
 func (p *Proxy) Serve(ctx context.Context, addr string) error {
+	return p.serve(ctx, addr, p.Handler())
+}
+
+func (p *Proxy) serve(ctx context.Context, addr string, handler http.Handler) error {
 	if err := ValidateProxyAddr(addr); err != nil {
 		return err
 	}
@@ -383,7 +399,7 @@ func (p *Proxy) Serve(ctx context.Context, addr string) error {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           p.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
