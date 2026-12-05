@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -13,19 +12,13 @@ import (
 )
 
 func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
 	dir := filepath.Join(t.TempDir(), "gateway")
 	opened := make(chan string, 2)
 	browser := func(target string) error {
 		opened <- target
 		return nil
 	}
-	options := runtimeOptions{address: addr, dataDir: dir, provider: "plan", timeout: time.Second, browser: browser}
+	options := runtimeOptions{address: "127.0.0.1:0", dataDir: dir, provider: "plan", timeout: time.Second, browser: browser}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, options) }()
@@ -41,7 +34,7 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 		}
 	})
 	base, err := runningInstance(ctx, dir)
-	if err != nil || base != "http://"+addr {
+	if err != nil || base == "http://"+options.address {
 		t.Fatalf("instance proof: %q %v", base, err)
 	}
 	headless := options

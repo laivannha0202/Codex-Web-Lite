@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sort"
@@ -25,6 +26,7 @@ const (
 
 type Server struct {
 	host          string
+	origin        string
 	bootstrapKey  string
 	usedTickets   map[string]int64
 	session       string
@@ -43,7 +45,11 @@ type Server struct {
 	stop          func()
 	restart       func()
 	harness       http.Handler
+	diagnostics   *slog.Logger
 }
+
+// SetDiagnostics enables redacted browser diagnostics before serving.
+func (s *Server) SetDiagnostics(logger *slog.Logger) { s.diagnostics = logger }
 
 // SetShutdown enables authenticated shutdown from Web Admin.
 func (s *Server) SetShutdown(stop func()) { s.stop = stop }
@@ -86,8 +92,10 @@ func NewWithProvider(host, bootstrapKey string, timeout time.Duration, provider 
 		return nil, errors.New("gateway requires a provider and positive timeout")
 	}
 	manual, _ := provider.(*manualProvider)
+	// Browsers omit the default HTTP port when serializing an origin.
+	origin := "http://" + strings.TrimSuffix(host, ":80")
 	return &Server{
-		host: host, bootstrapKey: bootstrapKey, usedTickets: make(map[string]int64),
+		host: host, origin: origin, bootstrapKey: bootstrapKey, usedTickets: make(map[string]int64),
 		timeout: timeout, keys: make(map[[32]byte]apiKey), provider: provider, manual: manual,
 	}, nil
 }
@@ -136,16 +144,40 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if r.Host != s.host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+s.host) {
-			http.Error(w, "host or origin denied", http.StatusForbidden)
+		if !s.matchesHost(r.Host) {
+			s.adminDiagnostic(r, "host_denied")
+			http.Error(w, "host denied", http.StatusForbidden)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/admin/") && r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+s.host {
-			http.Error(w, "admin forms require the gateway origin", http.StatusForbidden)
+		if !s.allowsOrigin(r) {
+			s.adminDiagnostic(r, "origin_denied")
+			http.Error(w, "origin denied", http.StatusForbidden)
 			return
 		}
+		s.adminDiagnostic(r, "routed")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) matchesHost(host string) bool {
+	return host == s.host || "http://"+host == s.origin
+}
+
+func (s *Server) allowsOrigin(r *http.Request) bool {
+	origin := r.Header.Values("Origin")
+	canonical := len(origin) == 1 && origin[0] == s.origin
+	if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/admin/") {
+		return len(origin) == 0 || canonical
+	}
+	site := r.Header.Values("Sec-Fetch-Site")
+	sameOrigin := len(site) == 1 && site[0] == "same-origin"
+	if len(site) != 0 && !sameOrigin {
+		return false
+	}
+	// Privacy policy can suppress Origin on a navigation. Only explicit
+	// same-origin browser metadata can stand in for it. The form handler still
+	// requires a live session and its CSRF token in every case.
+	return canonical || sameOrigin && (len(origin) == 0 || len(origin) == 1 && origin[0] == "null")
 }
 
 func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {

@@ -2,6 +2,28 @@
 
 Ngày 2026-12-05. Windows 11 24H2 x64 build 26100.9974, Go 1.27.4, baselined tại `5e75b595c95165369446b6d1e10822dd15277e94` với thay đổi V3 trong working tree. Claude Code native 2.1.336.
 
+## P0 Dashboard và Sign in with ChatGPT · 2026-12-06
+
+| Kiểm tra | Trạng thái | Bằng chứng |
+|---|---|---|
+| Tái hiện trên Edge thật | FAIL trước bản sửa | Bản trước sửa, có instrumentation, trả 403 cho `POST /admin/plan` tại `127.0.0.1:53762`. Log ghi `host_match=true origin=null fetch_site=same-origin referer_present=false admin_cookie_present=true decision=host_or_origin_denied`. Header `Referrer-Policy: no-referrer` của HTML làm trình duyệt gửi `Origin: null` khi submit form. [Fetch Standard](https://fetch.spec.whatwg.org/#origin-header) |
+| Build, thay phiên bản và double-click | PASS | Hai tiến trình cũ ở `53761` và `53762` trả 202 từ thao tác thoát có xác thực và đã dừng. `go run ./scripts/release -gateway-only` tạo EXE Windows x64. Double-click trong Explorer mở thẳng Dashboard ở Edge tại `127.0.0.1:8787`, không có form mật khẩu. |
+| Restart và đổi cổng | PASS | Nút Khởi động lại mở Dashboard mới ở cổng mặc định. Với `-listen 127.0.0.1:0`, Edge gửi form restart tại `62029`, Gateway bind lại `60212`, đổi vé và mở Dashboard mới. Hai GET bootstrap log `origin=absent`. |
+| POST quản trị và OAuth launch | PASS | Sau khi đổi cổng, POST thật từ Edge tới `/admin/plan` log `host_match=true origin=canonical fetch_site=same-origin admin_cookie_present=true`, sau đó `admin_form_ok` và `oauth_browser_opened`. Edge chuyển sang `auth.openai.com`. |
+| HTTP smoke trên EXE chạy thật | PASS | Cổng cũ `62029` đã đóng. Trên `60212`, `/health` trả 200, GET `/admin/plan` trả 405, Origin từ cổng cũ và Host `localhost` bị từ chối 403. |
+| Kiểm tra bảo mật qua fixture | PASS | `TestDesktopBootstrapBoundaries`, `TestDashboardPostRequiresOriginSessionAndCSRF`, `TestRuntimeOwnsInstanceOnLoopback`, `TestCallbackHandler` và bộ test trao đổi code/PKCE/OIDC. Form có CSRF riêng theo phiên, kể cả logout. Origin trống hoặc `null` cần `Sec-Fetch-Site: same-origin`. GET `/admin/plan` trả 405. Callback GET riêng kiểm tra Host, state một lần và chuyển code sang token exchange với PKCE. [SIWC](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) |
+| Consent và callback live | PASS | Trong hai lần người vận hành thử lại trên Edge, Gateway nhận callback hợp lệ rồi chuyển sang `oauth_token_exchange_failed`. Ảnh Edge xác nhận phản hồi callback, còn Dashboard vẫn ở `AUTH_REQUIRED`. Log `.tmp/gateway-p0-oauth-edge.stderr.log` chỉ chứa trạng thái đã lọc. |
+| Đổi mã OAuth lấy token | FAIL | Thất bại trong hai lần cấp quyền thực tế. Probe Go riêng chỉ gửi `grant_type` tới token endpoint và nhận HTTP 400 JSON như một form thiếu dữ liệu. Probe chỉ xác minh kết nối, chưa giải thích lỗi của request có mã OAuth. |
+| Catalog và Golden live | BLOCKED | Workspace `.tmp/golden-p0-bb0027abe3` đã xác nhận hai test gốc lỗi có chủ đích. Cần grant và model do người vận hành chọn để chạy Golden. |
+
+EXE chạy các thao tác Edge trong bảng có SHA-256 `e8ce983eea6ce2b025e94b734c4ddd754d0eb033b98f7f30c5f0e6b494985f10`. Bản phát hành sau đó bổ sung mã giai đoạn OAuth, có SHA-256 `1818e67e7aab1bd87eef8713a7c4c1a157e5b5a72f9fea8ee70fd90fd1757966`. Go format, tidy/verify, vet, unit và race đều đạt trên Windows native. Các log chẩn đoán đã lọc nằm ở `.tmp/gateway-p0-edge-53762.stderr.log`, `.tmp/gateway-p0-fixed-edge.stderr.log` và `.tmp/gateway-p0-oauth-edge.stderr.log`. Log chỉ có route đã biết, phương thức, listener, phân loại header, giai đoạn OAuth và quyết định kiểm tra. Query, body, referrer gốc và giá trị credential không xuất hiện trong log.
+
+Smoke fixture sau sửa gồm Claude Code 2.1.336 với native tools và MCP, Codex Plan, và cả hai lượt Web handoff (MCP `task_deliver` và fallback CLI với `claim/push/finish`). Web handoff đạt trên Codex CLI 0.172.0 với home cô lập. CWL `mcp-probe --invoke workspace_status` thấy 19 tools, 14 read-only. Fuzz ngắn thực thi 162.820 lượt `FuzzPatchPaths` và 52.571 lượt `FuzzReadFileWindow` không gặp crasher.
+
+Bản EXE `7ab955ced2ef9bd99b8c25917d3290e4a2bdac8324a1d212c7d9e86641f0169b` bổ sung HTTP status và mã lỗi token theo danh sách cho phép. Sau callback đã xác minh state, Gateway trả 303 đến `/auth/received` để đưa người dùng sang địa chỉ không chứa tham số OAuth. Fixture xác minh redirect, replay, `no-referrer` và log đã lọc. Lượt OAuth chẩn đoán từ Edge trước khi cài bản này hết hạn ở `callback_wait` và chưa gửi callback mới. Cần lượt consent mới để nhận kết quả HTTP của token exchange thực tế.
+
+Lượt cấp quyền thực tế lúc 06:05 nhận `HTTP 400 · invalid_grant` từ token endpoint, theo `.tmp/gateway-p0-clean-edge.stderr.log`. Bản cũ chỉ báo lỗi và lần bấm tiếp theo khởi tạo đăng ký mới. Bản EXE `c3412e9b6775a3c61264472003bd2ccf0f805268e67830552ae060be9d6b0f2b` thực hiện đúng hướng dẫn phục hồi: giữ issued client ID trong bộ nhớ, bắt đầu lại đúng một lần với state, nonce và PKCE mới rồi mới xác minh danh tính và lưu grant. Fixture native `TestSignInRecoversInvalidGrantWithSameIssuedClient` kiểm tra đăng ký mới, tài khoản đã lưu và trường hợp nhà cung cấp từ chối lần hai. Cần cấp quyền lại trên bản này để xác nhận catalog thật. [Tài liệu OAuth SIWC](https://developers.openai.com/siwc/token-sharing-open-source/sign-in#3-handle-the-callback-and-exchange-the-code)
+
 ## Dashboard tự mở trên Windows
 
 | Check | Trạng thái | Bằng chứng |

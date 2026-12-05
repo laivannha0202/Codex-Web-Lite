@@ -4,13 +4,47 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestTokenExchangeDiagnosticsRedactProviderContent(t *testing.T) {
+	const privateValue = "private-response-content"
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+		challenge        bool
+	}{
+		{name: "standard OAuth error", body: `{"error":"invalid_grant","error_description":"` + privateValue + `"}`, status: 400, want: "invalid_grant"},
+		{name: "unknown provider value", body: `{"error":"` + privateValue + `"}`, status: 400, want: "http_error"},
+		{name: "challenge", body: privateValue, status: 403, challenge: true, want: "http_challenge"},
+		{name: "successful status with malformed JSON", body: privateValue, status: 200, want: "invalid_json"},
+		{name: "expiry out of bounds", body: `{"access_token":"` + privateValue + `","token_type":"Bearer","expires_in":0}`, status: 200, want: "invalid_expiry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.challenge {
+					w.Header().Set("Cf-Mitigated", "challenge")
+				}
+				w.Header().Set("X-Request-Id", privateValue)
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer s.Close()
+			_, err := exchangeToken(t.Context(), s.Client(), s.URL, url.Values{"grant_type": {"authorization_code"}})
+			var failure *TokenExchangeError
+			if !errors.As(err, &failure) || failure.Status != tc.status || failure.Kind != tc.want || strings.Contains(err.Error(), privateValue) {
+				t.Fatal("probe did not receive the expected redacted token error")
+			}
+		})
+	}
+}
 
 func TestAuthExchange(t *testing.T) {
 	host, err := NewHostID()

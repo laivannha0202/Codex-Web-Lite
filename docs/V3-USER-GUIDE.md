@@ -19,7 +19,8 @@ Dùng `-claude-bin 'C:\Path\To\claude.exe'` khi native Claude chưa nằm trên 
 
 - **Khởi động lại** và **Thoát Gateway** nằm trong Web Admin. Chạy lại EXE để mở Dashboard của instance đang chạy. Nếu trang Dashboard đã hết phiên, mở lại EXE để thiết lập phiên mới. Khi nâng cấp, thoát phiên Gateway cũ trước khi thay EXE.
 - Bật logon start sau khi đã chạy lần đầu. `-autostart enable`, `-autostart status` và `-autostart disable` thao tác trên một giá trị HKCU. Logon start dùng tuyến Plan. Mở EXE thủ công để quay lại Web Admin.
-- `-data-dir` chọn vùng dữ liệu riêng. `-listen` nhận địa chỉ loopback số, mặc định `127.0.0.1:8787`. Truyền cùng `-data-dir` cho launcher Claude khi dùng một instance riêng.
+- `-data-dir` chọn vùng dữ liệu riêng. `-listen` nhận địa chỉ loopback số, mặc định `127.0.0.1:8787`. Dùng `-listen 127.0.0.1:0` để Windows cấp cổng khi khởi động. Khi Gateway đổi cổng, Dashboard tự mở ở địa chỉ mới. Truyền cùng `-data-dir` cho launcher Claude khi dùng một instance riêng.
+- Khi điều tra lỗi Dashboard, chạy EXE với `-diagnostics` để ghi các quyết định Host, Origin, phiên và CSRF vào stderr dưới dạng đã lọc. Log không chứa cookie, vé bootstrap, token CSRF, OAuth URL, nội dung form hoặc giá trị referrer.
 - `-provider manual` chọn handoff. Cờ `-read-harness` chỉ dùng được cùng manual và một `GATEWAY_MCP_TOKEN` riêng. MCP client cần đúng Bearer và capability theo task.
 - Để gỡ bản portable, thoát Gateway, tắt autostart, thu hồi account từ Web Admin nếu cần, rồi xóa bản EXE. Windows DPAPI gắn dữ liệu credential với người dùng và máy. Giữ thư mục dữ liệu khi muốn dùng lại cấu hình.
 

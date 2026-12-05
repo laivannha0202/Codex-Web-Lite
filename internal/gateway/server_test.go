@@ -46,8 +46,14 @@ func fixtureAdminCookie(t *testing.T, s *Server) *http.Cookie {
 
 func form(t *testing.T, s *Server, path string, cookie *http.Cookie, values url.Values, origin string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequest("POST", "http://"+s.host+path, strings.NewReader(values.Encode()))
-	r.Header.Set("Origin", origin)
+	payload, _ := url.ParseQuery(values.Encode())
+	if cookie != nil {
+		payload.Set("csrf", s.adminCSRF(cookie.Value))
+	}
+	r := httptest.NewRequest("POST", "http://"+s.host+path, strings.NewReader(payload.Encode()))
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if cookie != nil {
 		r.AddCookie(cookie)

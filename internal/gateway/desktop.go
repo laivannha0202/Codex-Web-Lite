@@ -83,7 +83,16 @@ func (s *Server) validAdminLocked(r *http.Request, now time.Time) bool {
 	return err == nil && now.Before(s.sessionExpiry) && hmac.Equal([]byte(cookie.Value), []byte(s.session))
 }
 
+func (s *Server) adminCSRF(session string) string {
+	mac := hmac.New(sha256.New, []byte(s.bootstrapKey))
+	_, _ = io.WriteString(mac, "gateway-admin-csrf-v1\x00"+s.origin+"\x00"+session)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (s *Server) logoutAdmin(w http.ResponseWriter, r *http.Request) {
+	if !s.adminForm(w, r, 4096) {
+		return
+	}
 	s.mu.Lock()
 	if s.validAdminLocked(r, time.Now()) {
 		s.session, s.sessionExpiry = "", time.Time{}

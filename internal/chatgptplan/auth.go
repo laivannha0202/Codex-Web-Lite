@@ -139,6 +139,10 @@ func Begin(reg Registration, redirect string) (*Attempt, string, error) {
 // returning sign-in may send. Both are only ever placed in the authorization
 // URL, which is opened in the system browser and never logged by this package.
 func BeginWithHints(reg Registration, redirect, idTokenHint, loginHint string) (*Attempt, string, error) {
+	return beginWithHints(reg, redirect, idTokenHint, loginHint, "")
+}
+
+func beginWithHints(reg Registration, redirect, idTokenHint, loginHint, retryClientID string) (*Attempt, string, error) {
 	u, err := url.Parse(redirect)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Path != "/auth/callback" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return nil, "", errors.New("callback must be http://127.0.0.1:PORT/auth/callback")
@@ -149,6 +153,13 @@ func BeginWithHints(reg Registration, redirect, idTokenHint, loginHint string) (
 	}
 	if strings.TrimSpace(reg.HostID) == "" || reg.ClientID == InitialClient || (reg.ClientID != "" && reg.Subject == "") {
 		return nil, "", errors.New("persisted host ID and valid registration required")
+	}
+	if retryClientID != "" {
+		if retryClientID == InitialClient || (reg.ClientID != "" && reg.ClientID != retryClientID) {
+			return nil, "", errors.New("OAuth retry client ID mismatch")
+		}
+		// The issued ID belongs to this sign-in until its identity is verified.
+		reg.ClientID = retryClientID
 	}
 	st, err := randomString()
 	if err != nil {
@@ -238,20 +249,24 @@ func (a *Attempt) exchange(ctx context.Context, callback url.Values, verify Veri
 		"resource":      {API},
 	})
 	if err != nil {
-		return Profile{}, err
+		var failure *TokenExchangeError
+		if errors.As(err, &failure) && failure.Status == http.StatusBadRequest && failure.Kind == "invalid_grant" {
+			failure.retryClientID = issued
+		}
+		return Profile{}, &SignInError{"token_exchange", err}
 	}
 	if tok.IDToken == "" {
-		return Profile{}, errors.New("ID token missing")
+		return Profile{}, &SignInError{"token_response", errors.New("ID token missing")}
 	}
 	if tok.RefreshToken == "" {
-		return Profile{}, errors.New("refresh token missing")
+		return Profile{}, &SignInError{"token_response", errors.New("refresh token missing")}
 	}
 	id, err := verify(ctx, tok.IDToken, issued, a.nonce)
 	if err != nil || id.Subject == "" {
-		return Profile{}, errors.New("ID token verification failed")
+		return Profile{}, &SignInError{"identity_verification", errors.New("ID token verification failed")}
 	}
 	if a.reg.Subject != "" && id.Subject != a.reg.Subject {
-		return Profile{}, errors.New("OAuth account identity changed")
+		return Profile{}, &SignInError{"identity_verification", errors.New("OAuth account identity changed")}
 	}
 	return Profile{
 		Registration: Registration{HostID: a.reg.HostID, ClientID: issued, Subject: id.Subject},
@@ -279,6 +294,19 @@ func authHTTP() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// TokenExchangeError reports a safe classification for a failed token request.
+// Kind is a local identifier and Status is the provider's HTTP status, if any.
+type TokenExchangeError struct {
+	Kind          string
+	Status        int
+	Reason        string
+	cause         error
+	retryClientID string
+}
+
+func (e *TokenExchangeError) Error() string { return "OAuth token exchange failed: " + e.Kind }
+func (e *TokenExchangeError) Unwrap() error { return e.cause }
+
 func exchangeToken(ctx context.Context, hc *http.Client, endpoint string, fields url.Values) (tokenResponse, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(fields.Encode()))
 	if err != nil {
@@ -290,24 +318,63 @@ func exchangeToken(ctx context.Context, hc *http.Client, endpoint string, fields
 		if ctx.Err() != nil {
 			return tokenResponse{}, ctx.Err()
 		}
-		return tokenResponse{}, errors.New("OAuth transport failed")
+		return tokenResponse{}, &TokenExchangeError{Kind: "transport_failed"}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		var b struct {
-			Error string `json:"error"`
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
 		}
 		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&b)
-		return tokenResponse{}, &APIError{Status: res.StatusCode, Code: safe(b.Error), RequestID: safe(res.Header.Get("x-request-id"))}
+		kind := "http_error"
+		switch b.Error {
+		case "invalid_request", "invalid_grant", "invalid_client", "invalid_scope", "invalid_token",
+			"unsupported_grant_type", "unauthorized_client", "access_denied", "server_error", "temporarily_unavailable":
+			kind = b.Error
+		}
+		if res.Header.Get("Cf-Mitigated") == "challenge" {
+			kind = "http_challenge"
+		}
+		cause := &APIError{Status: res.StatusCode, Code: safe(b.Error), RequestID: safe(res.Header.Get("x-request-id"))}
+		return tokenResponse{}, &TokenExchangeError{Kind: kind, Status: res.StatusCode, Reason: grantRejectionReason(kind, b.Description), cause: cause}
 	}
 	var t tokenResponse
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&t); err != nil {
-		return tokenResponse{}, errors.New("invalid token response")
+		return tokenResponse{}, &TokenExchangeError{Kind: "invalid_json", Status: res.StatusCode}
 	}
-	if !strings.EqualFold(t.TokenType, "Bearer") || t.ExpiresIn < 1 || t.ExpiresIn > 86400 || t.AccessToken == "" {
-		return tokenResponse{}, errors.New("invalid or incomplete token response")
+	switch {
+	case !strings.EqualFold(t.TokenType, "Bearer"):
+		return tokenResponse{}, &TokenExchangeError{Kind: "invalid_token_type", Status: res.StatusCode}
+	case t.ExpiresIn < 1 || t.ExpiresIn > 86400:
+		return tokenResponse{}, &TokenExchangeError{Kind: "invalid_expiry", Status: res.StatusCode}
+	case strings.TrimSpace(t.AccessToken) == "":
+		return tokenResponse{}, &TokenExchangeError{Kind: "missing_access_token", Status: res.StatusCode}
 	}
 	return t, nil
+}
+
+// Use only fixed labels in diagnostics. The description itself can contain
+// information from the authorization request and must stay out of logs.
+func grantRejectionReason(kind, description string) string {
+	if kind != "invalid_grant" {
+		return ""
+	}
+	desc := strings.ToLower(description)
+	switch {
+	case strings.Contains(desc, "code_verifier"), strings.Contains(desc, "code verifier"), strings.Contains(desc, "pkce"):
+		return "pkce"
+	case strings.Contains(desc, "redirect_uri"), strings.Contains(desc, "redirect uri"):
+		return "redirect_uri"
+	case strings.Contains(desc, "client_id"), strings.Contains(desc, "client id"), strings.Contains(desc, "another client"), strings.Contains(desc, "different client"):
+		return "client_binding"
+	case strings.Contains(desc, "expired"):
+		return "expired_code"
+	case strings.Contains(desc, "already used"), strings.Contains(desc, "already redeemed"), strings.Contains(desc, "already consumed"):
+		return "used_code"
+	default:
+		return ""
+	}
 }
 
 // Refresh returns a replacement record. The caller MUST serialize this

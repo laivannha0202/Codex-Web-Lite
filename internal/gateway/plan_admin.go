@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -24,7 +25,7 @@ func (p *PlanProvider) adminView() *planAdminView {
 	return view
 }
 
-func (p *PlanProvider) signIn(ctx context.Context, label string) error {
+func (p *PlanProvider) signIn(ctx context.Context, label string, diagnostic func(string)) error {
 	host, err := p.store.HostID()
 	if err != nil {
 		return err
@@ -39,15 +40,54 @@ func (p *PlanProvider) signIn(ctx context.Context, label string) error {
 	}
 	oidc, err := chatgptplan.NewOIDC(ctx, chatgptplan.Issuer)
 	if err != nil {
-		return err
+		diagnostic("oauth_discovery_failed")
+		return &inferenceError{502, "OAUTH_DISCOVERY_FAILED", "Could not load the OpenAI sign-in configuration."}
 	}
-	profile, err := chatgptplan.SignIn(ctx, reg, p.browser, oidc.Verify)
+	browserOpened := false
+	browser := func(target string) error {
+		if p.browser == nil {
+			return errors.New("system browser opener required")
+		}
+		if err := p.browser(target); err != nil {
+			return err
+		}
+		if browserOpened {
+			diagnostic("oauth_invalid_grant_retry_browser_opened")
+		} else {
+			diagnostic("oauth_browser_opened")
+		}
+		browserOpened = true
+		return nil
+	}
+	profile, err := chatgptplan.SignIn(ctx, reg, browser, oidc.Verify)
 	if err != nil {
 		if errors.Is(err, chatgptplan.ErrConsentDeclined) {
+			diagnostic("oauth_consent_declined")
 			return &inferenceError{403, "CONSENT_REQUIRED", "ChatGPT authorization was declined."}
 		}
-		return err
+		var stage *chatgptplan.SignInError
+		if !errors.As(err, &stage) {
+			return err
+		}
+		diagnostic("oauth_" + stage.Stage + "_failed")
+		var tokenFailure *chatgptplan.TokenExchangeError
+		if errors.As(err, &tokenFailure) {
+			detail := tokenFailure.Kind
+			if tokenFailure.Status != 0 {
+				detail = fmt.Sprintf("HTTP %d · %s", tokenFailure.Status, detail)
+			}
+			if tokenFailure.Reason != "" {
+				detail += " · " + tokenFailure.Reason
+			}
+			diagnostic("oauth_token_" + detail)
+			return &inferenceError{502, "OAUTH_TOKEN_EXCHANGE_FAILED", detail}
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return &inferenceError{502, "OAUTH_SIGN_IN_FAILED", "OpenAI sign-in stopped at " + stage.Stage + ". Start a fresh sign-in from the Dashboard."}
 	}
+	diagnostic("oauth_identity_verified")
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -57,8 +97,10 @@ func (p *PlanProvider) signIn(ctx context.Context, label string) error {
 	p.replace(planState{status: "AUTH_REQUIRED"})
 	account, err := p.store.Save(profile, label)
 	if err != nil {
+		diagnostic("oauth_profile_save_failed")
 		return err
 	}
+	diagnostic("oauth_profile_saved")
 	return p.loadCatalog(ctx, account.Label)
 }
 
@@ -99,7 +141,7 @@ func (s *Server) adminPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !p.admin.TryLock() {
-		s.renderAdmin(w, true, 409, "", "Một thao tác tài khoản khác đang chạy.")
+		s.renderAdmin(w, r, 409, "", "Một thao tác tài khoản khác đang chạy.")
 		return
 	}
 	defer p.admin.Unlock()
@@ -111,14 +153,15 @@ func (s *Server) adminPlan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	var err error
+	diagnostic := func(decision string) { s.adminDiagnostic(r, decision) }
 	switch action {
 	case "add":
-		err = p.signIn(ctx, "")
+		err = p.signIn(ctx, "", diagnostic)
 	case "login":
 		if label == "" {
 			err = &inferenceError{400, "AUTH_REQUIRED", "Select a saved account."}
 		} else {
-			err = p.signIn(ctx, label)
+			err = p.signIn(ctx, label, diagnostic)
 		}
 	case "catalog":
 		err = p.clearReceipt()
@@ -137,9 +180,11 @@ func (s *Server) adminPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.adminDiagnostic(r, "plan_action_failed")
 		failure := providerError(err)
-		s.renderAdmin(w, true, failure.Status, "", failure.Code+" · "+failure.Detail)
+		s.renderAdmin(w, r, failure.Status, "", failure.Code+" · "+failure.Detail)
 		return
 	}
+	s.adminDiagnostic(r, "plan_action_ok")
 	http.Redirect(w, r, "/#accounts", http.StatusSeeOther)
 }

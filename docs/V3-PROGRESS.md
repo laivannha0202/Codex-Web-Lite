@@ -1,5 +1,13 @@
 # Tiến độ Gateway V3 Windows x64
 
+## P0 đăng nhập Dashboard · 2026-12-06
+
+Đã tái hiện lỗi trên Edge và xác nhận form gửi `Origin: null` do Dashboard dùng `Referrer-Policy: no-referrer`. Dashboard có phiên xác thực nay dùng `same-origin` và gửi token CSRF theo phiên trên mọi POST quản trị. Vé bootstrap và callback OAuth giữ `no-referrer`. Gateway lấy Host và Origin từ listener đã bind, gồm `-listen 127.0.0.1:0`. Callback kiểm tra Host, GET và state một lần trước khi trao đổi code dùng PKCE và xác minh OIDC.
+
+EXE mới đã thay bản cũ sau khi instance thoát có xác thực. Đã đo double-click, restart và đổi cổng trên Edge. Người vận hành hoàn thành consent và Gateway nhận callback, sau đó lỗi ở bước đổi mã lấy token. Lần chẩn đoán tiếp theo chỉ ghi HTTP status và mã lỗi OAuth đã lọc. Catalog và Golden còn chờ grant. [Bằng chứng P0](V3-ACCEPTANCE-REPORT.md#p0-dashboard-và-sign-in-with-chatgpt--2026-12-06).
+
+Log live xác nhận `HTTP 400 · invalid_grant`. Gateway bổ sung một lượt cấp quyền mới bằng đúng issued client ID trong bộ nhớ, kèm state, nonce và PKCE mới. EXE đã build và khởi động lại. Fixture xác minh phục hồi và dừng sau lần từ chối thứ hai. Kết quả cấp quyền thực tế trên bản sửa đang chờ xác nhận.
+
 ## Hoàn thành trong lần triển khai này
 
 - Xác minh remote baseline `5e75b595c95165369446b6d1e10822dd15277e94` và upstream v6.2.1. Áp dụng Windows-only vào [Master Prompt](V3-MASTER-WINDOWS.md) và ghi [đối chiếu source](V3-UPSTREAM-FULL-AUDIT.md).

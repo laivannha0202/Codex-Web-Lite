@@ -2,8 +2,8 @@
 
 | Ranh giới | Kiểm soát |
 |---|---|
-| Browser → Gateway | Loopback số và listener riêng. Launcher xác minh instance bằng thử thách HMAC, ký vé cho đúng Host với thời hạn một phút. Gateway đánh dấu vé đã dùng, đặt session HttpOnly/SameSite Strict và chuyển hướng về URL Dashboard. HTTP loại bỏ referrer và tắt cache. POST quản trị vẫn kiểm tra Origin và session. |
-| Gateway → OAuth | Consent do người vận hành khởi tạo. PKCE S256, state một lần, callback loopback, OIDC xác minh chữ ký, issuer, audience, nonce và subject. Địa chỉ callback và token chỉ dùng trong luồng OAuth. |
+| Browser → Gateway | Loopback số với listener riêng. Host và Origin lấy từ địa chỉ bind thực tế. Launcher xác minh instance qua HMAC, ký vé có hạn một phút. Gateway đánh dấu vé đã dùng, đặt cookie HttpOnly/SameSite Strict và dùng 303 về Dashboard. Bootstrap dùng `no-referrer`. Dashboard đã xác thực dùng `same-origin`. POST quản trị yêu cầu phiên còn hạn, origin chuẩn và CSRF token theo phiên. Khi thiếu Origin hoặc nhận `null`, cần có `Sec-Fetch-Site: same-origin` cùng phiên và CSRF hợp lệ. |
+| Gateway → OAuth | Consent do người vận hành khởi tạo. Listener callback loopback riêng chỉ nhận GET đúng Host và đường dẫn. State dùng một lần, PKCE S256 cho code exchange, OIDC xác minh chữ ký, issuer, audience, hết hạn, nonce và subject. Phản hồi callback dùng `no-referrer` và `no-store`. |
 | Grant → Responses | Scope direct bắt buộc, HTTPS tới endpoint chính thức, cấm redirect, giới hạn refresh pre-stream một lần. Khi hết quyền hoặc hạn mức cần điều tra account và xác minh lại. |
 | Gateway → Claude Code | Client key `gw_` gắn account, chỉ lưu hash. Launcher đặt local bearer trong môi trường child, giữ cơ chế phê duyệt của Claude Code, sở hữu cây process bằng Windows Job Object. |
 | Data at rest | ACL riêng cho khóa bootstrap của instance và current-user DPAPI cho OAuth record. Metadata gồm ID, model, trạng thái và thời gian. Cookie và nội dung yêu cầu/response không nằm trong metadata state. |

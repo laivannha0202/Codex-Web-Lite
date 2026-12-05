@@ -872,3 +872,17 @@ The standalone manual mode remains separately selectable.
   real local MCP transport.
 - Live Golden requires operator consent and an explicitly selected model.
   See [V3 progress](V3-PROGRESS.md) and [V3 acceptance](V3-ACCEPTANCE-REPORT.md).
+
+## GPT Web Gateway V3 P0 · 2026-12-06
+
+Reproduced `POST /admin/plan` returning 403 in Windows Edge with correct Host,
+an admin cookie and `Origin: null` under the Dashboard's referrer policy.
+The authenticated Dashboard now emits same-origin form requests with a
+session-bound CSRF token. Bootstrap and the dedicated SIWC callback keep
+`no-referrer`. The Gateway derives its address from the bound listener, and
+Edge verified Explorer launch, a new port after restart and OpenAI sign-in
+launch. The operator then completed live consent and Edge reached the local
+callback. The exchange at OpenAI's token endpoint failed before the account
+could be verified. The Gateway now reports redacted token endpoint failure
+classes. Live catalog and Golden remain blocked on a valid grant.
+See [V3 acceptance](V3-ACCEPTANCE-REPORT.md).

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ type runtimeOptions struct {
 	provider, mcpToken                    string
 	timeout                               time.Duration
 	browser                               func(string) error
+	diagnostics                           bool
 }
 
 func main() {
@@ -37,10 +39,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "GPT Web Gateway requires Windows 10/11 x64")
 		os.Exit(1)
 	}
-	addr := flag.String("listen", "127.0.0.1:8787", "numeric loopback address")
+	addr := flag.String("listen", "127.0.0.1:8787", "numeric loopback address (port 0 selects an available port)")
 	timeout := flag.Duration("timeout", 10*time.Minute, "time allowed for a manual handoff")
 	data := flag.String("data-dir", "", "private Gateway data directory")
 	noBrowser := flag.Bool("no-browser", false, "serve without opening Web Admin")
+	diagnostics := flag.Bool("diagnostics", false, "emit redacted Dashboard request diagnostics to stderr")
 	mcpURL := flag.String("mcp-url", "", "save a numeric loopback MCP endpoint for discovery, or 'off' to clear it")
 	harnessRoot := flag.String("read-harness", "", "use the Gateway-owned read-only MCP harness rooted at this directory")
 	provider := flag.String("provider", "plan", "plan or manual")
@@ -66,7 +69,7 @@ func main() {
 	} else {
 		options := runtimeOptions{
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
-			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout,
+			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout, diagnostics: *diagnostics,
 		}
 		if !*noBrowser {
 			options.browser = openAdmin
@@ -88,7 +91,7 @@ func main() {
 func validAddress(addr string) bool {
 	host, port, err := net.SplitHostPort(addr)
 	n, portErr := strconv.ParseUint(port, 10, 16)
-	return err == nil && portErr == nil && n != 0 && port == strconv.FormatUint(n, 10) && net.ParseIP(host).IsLoopback()
+	return err == nil && portErr == nil && port == strconv.FormatUint(n, 10) && net.ParseIP(host).IsLoopback()
 }
 
 func gatewayDir(dir string) (string, error) {
@@ -124,6 +127,12 @@ func run(ctx context.Context, o runtimeOptions) error {
 		return err
 	}
 	defer instanceLock.Close()
+	listener, err := loopnet.Listen(addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	addr = listener.Addr().String()
 	active := instance{Address: addr, Proof: rand.Text() + rand.Text(), Bootstrap: true}
 	var gw *gateway.Server
 	switch o.provider {
@@ -155,6 +164,9 @@ func run(ctx context.Context, o runtimeOptions) error {
 		return err
 	}
 	gw.SetShutdown(stop)
+	if o.diagnostics {
+		gw.SetDiagnostics(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	}
 	restart := make(chan struct{}, 1)
 	gw.SetRestart(func() {
 		select {
@@ -163,11 +175,6 @@ func run(ctx context.Context, o runtimeOptions) error {
 		}
 		stop()
 	})
-	listener, err := loopnet.Listen(addr)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
 	if err := gw.OpenState(dir); err != nil {
 		return err
 	}

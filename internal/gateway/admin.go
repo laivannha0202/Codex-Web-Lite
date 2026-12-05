@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/hmac"
 	"html/template"
 	"maps"
 	"net/http"
@@ -9,7 +10,7 @@ import (
 	"time"
 )
 
-var page = template.Must(template.New("admin").Parse(`<!doctype html>
+var page = template.Must(template.New("admin").Parse(`{{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{if .Authorized}}Dashboard · {{end}}GPT Web Gateway</title><style>
 :root{color-scheme:light dark;font:1rem system-ui;--canvas:light-dark(#f3f5f7,#111720);--line:light-dark(#c6ced8,#394759);--accent:light-dark(#15478e,#99c5ff)}
@@ -30,7 +31,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 {{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
 {{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
-<form method="post" action="/admin/logout"><button>Đóng phiên Dashboard</button></form>
+<form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button>Đóng phiên Dashboard</button></form>
 </nav><main>
 <section id="overview"><h2>Tổng quan</h2>
 <dl><dt>Provider</dt><dd><code>{{.Capabilities.Mode}}</code></dd>
@@ -38,19 +39,19 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <dt>Thực thi tool</dt><dd>{{if .Capabilities.GatewayReadHarness}}Gateway Read Harness qua MCP{{else}}Claude Code Native Harness{{end}}</dd>
 <dt>Nhận thêm yêu cầu</dt><dd>{{if .Ready}}Có{{else}}Chưa sẵn sàng{{end}}</dd>
 <dt>Token count</dt><dd>{{.Capabilities.TokenCounting}}</dd></dl>
-{{if .CanStop}}<form method="post" action="/admin/stop"><button name="action" value="stop">Thoát Gateway</button>
+{{if .CanStop}}<form method="post" action="/admin/stop">{{template "csrf" .CSRF}}<button name="action" value="stop">Thoát Gateway</button>
 {{if .CanRestart}}<button name="action" value="restart">Khởi động lại</button>{{end}}</form>{{end}}</section>
 {{if .Plan}}<section id="accounts"><h2>Tài khoản ChatGPT</h2>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-<form method="post" action="/admin/plan"><button name="action" value="add">Đăng nhập với ChatGPT</button></form>
-{{range .Plan.Accounts}}<form method="post" action="/admin/plan">
+<form method="post" action="/admin/plan">{{template "csrf" .CSRF}}<button name="action" value="add">Đăng nhập với ChatGPT</button></form>
+{{range .Plan.Accounts}}<form method="post" action="/admin/plan">{{template "csrf" $.CSRF}}
 <input type="hidden" name="account" value="{{.Label}}">
 <p>{{.Label}} {{if .PlanEnabled}}· Đã cấp scope Plan{{end}}</p>
 <button name="action" value="catalog">Tải model của tài khoản này</button>
 <button name="action" value="login">Cấp quyền lại</button>
 <button name="action" value="logout">Thu hồi và đăng xuất</button>
 </form>{{end}}
-{{if .Plan.Models}}<form method="post" action="/admin/plan">
+{{if .Plan.Models}}<form method="post" action="/admin/plan">{{template "csrf" .CSRF}}
 <label>Model của {{.Plan.Account}} <select name="model" required><option value="">Chọn model</option>
 {{range .Plan.Models}}<option value="{{.ID}}">{{.Name}} · {{.ID}}</option>{{end}}</select></label>
 <p>Kiểm tra gửi một yêu cầu suy luận qua quyền của gói đã cấp. SIWC Preview đặt giới hạn đầu ra ở provider.</p>
@@ -58,11 +59,11 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 </form>{{end}}</section>{{end}}
 <section id="models"><h2>Models</h2>
 {{range .Models}}<p>{{.Name}} · <code>{{.ID}}</code></p>{{else}}<p>Provider chưa có model.</p>{{end}}
-{{if .Models}}<form method="post" action="/admin/models">
+{{if .Models}}<form method="post" action="/admin/models">{{template "csrf" .CSRF}}
 <label>Alias <input name="id" maxlength="64" required></label>
 <label>Model đích <select name="target">{{range .Models}}<option value="{{.ID}}">{{.ID}}</option>{{end}}</select></label>
 <button name="action" value="save">Lưu alias</button></form>{{end}}
-{{range $id,$target := .Aliases}}<form method="post" action="/admin/models"><code>{{$id}}</code> → <code>{{$target}}</code>
+{{range $id,$target := .Aliases}}<form method="post" action="/admin/models">{{template "csrf" $.CSRF}}<code>{{$id}}</code> → <code>{{$target}}</code>
 <input name="id" type="hidden" value="{{$id}}"><button name="action" value="remove">Xóa alias</button></form>{{end}}
 </section>
 <section id="integration"><h2>Claude Code</h2>
@@ -88,8 +89,8 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 {{if .Key}}<label>API key mới
 <input type="text" value="{{.Key}}" size="52" readonly autocomplete="off"></label>
 <p>Lưu khóa ngay. Khóa chỉ hiện một lần.</p>{{end}}
-<form method="post" action="/admin/keys"><label>Tên khóa <input name="name" maxlength="80"></label><button name="action" value="create">Tạo API key</button></form>
-{{range .Keys}}<form method="post" action="/admin/keys"><input type="hidden" name="id" value="{{.ID}}">
+<form method="post" action="/admin/keys">{{template "csrf" .CSRF}}<label>Tên khóa <input name="name" maxlength="80"></label><button name="action" value="create">Tạo API key</button></form>
+{{range .Keys}}<form method="post" action="/admin/keys">{{template "csrf" $.CSRF}}<input type="hidden" name="id" value="{{.ID}}">
 <code>{{.ID}}</code>{{if .Account}} · {{.Account}}{{end}} <label>Tên khóa <input name="name" value="{{.Name}}" maxlength="80"></label>
 <button name="action" value="rename">Đổi tên</button> <button name="action" value="rotate">Thay khóa</button>
 <button name="action" value="revoke">Thu hồi</button></form>{{end}}
@@ -98,7 +99,7 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <p>Sao chép prompt vào cuộc trò chuyện ChatGPT của bạn. Dán lại mảng JSON nhận được vào đúng yêu cầu.</p>
 <form method="get" action="/"><button>Làm mới danh sách</button></form>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-{{range .Tasks}}<form method="post" action="/admin/tasks">
+{{range .Tasks}}<form method="post" action="/admin/tasks">{{template "csrf" $.CSRF}}
 <input type="hidden" name="id" value="{{.ID}}">
 <label>Prompt · <code>{{.ID}}</code><textarea rows="8" readonly>{{.Prompt}}</textarea></label>
 <label>Phản hồi JSON<textarea name="reply" rows="4"></textarea></label>
@@ -107,9 +108,9 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 </section>{{end}}
 <section id="mcp"><h2>MCP</h2>
 {{if .Capabilities.GatewayReadHarness}}<p>Gateway Read Harness · <code>{{.Base}}/mcp</code></p>{{end}}
-<form action="/admin/mcp" method="post"><label>Endpoint loopback <input name="endpoint" value="{{.MCPURL}}" placeholder="http://127.0.0.1:8765/mcp"></label>
+<form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}<label>Endpoint loopback <input name="endpoint" value="{{.MCPURL}}" placeholder="http://127.0.0.1:8765/mcp"></label>
 <button name="action" value="save">Lưu endpoint</button></form>
-{{if .MCP}}<form action="/admin/mcp" method="post"><button>Kiểm tra danh sách công cụ</button></form>
+{{if .MCP}}<form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}<button>Kiểm tra danh sách công cụ</button></form>
 {{if .MCPChecked}}<p>{{.MCPStatus}}</p>{{range .Tools}}<p><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</p>{{end}}{{end}}
 {{else}}<p>Chưa cấu hình MCP.</p>{{end}}</section>
 <section id="activity"><h2>Hoạt động</h2>
@@ -124,6 +125,7 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 
 type adminPage struct {
 	Authorized                              bool
+	CSRF                                    string
 	Base, Route, Key, Error                 string
 	PowerShellModel, BashModel              string
 	Keys                                    []apiKey
@@ -141,19 +143,28 @@ type adminPage struct {
 	History                                 []taskRecord
 }
 
-func (s *Server) isAdmin(r *http.Request) bool {
+func (s *Server) adminSession(r *http.Request) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.validAdminLocked(r, time.Now())
+	if s.validAdminLocked(r, time.Now()) {
+		return s.session
+	}
+	return ""
 }
 
-func (s *Server) renderAdmin(w http.ResponseWriter, signedIn bool, status int, key, detail string) {
-	s.renderAdminView(w, status, adminPage{Authorized: signedIn, Key: key, Error: detail})
+func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, status int, key, detail string) {
+	s.renderAdminView(w, r, status, adminPage{Key: key, Error: detail})
 }
 
-func (s *Server) renderAdminView(w http.ResponseWriter, status int, view adminPage) {
-	view.Base = "http://" + s.host
+func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status int, view adminPage) {
+	view.Base = s.origin
+	session := s.adminSession(r)
+	view.Authorized = session != ""
 	if view.Authorized {
+		view.CSRF = s.adminCSRF(session)
+		// Send the canonical Origin on form POSTs without sending Referer to
+		// other origins. Bootstrap and OAuth callback keep no-referrer.
+		w.Header().Set("Referrer-Policy", "same-origin")
 		view.Capabilities, view.Models = s.provider.Capabilities(), s.provider.Models()
 		if plan, ok := s.provider.(*PlanProvider); ok {
 			view.Plan = plan.adminView()
@@ -195,7 +206,7 @@ func (s *Server) renderAdminView(w http.ResponseWriter, status int, view adminPa
 }
 
 func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
-	s.renderAdmin(w, s.isAdmin(r), http.StatusOK, "", "")
+	s.renderAdmin(w, r, http.StatusOK, "", "")
 }
 
 func (s *Server) adminMCP(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +215,7 @@ func (s *Server) adminMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.PostForm.Get("action") == "save" {
 		if err := s.ConfigureMCP(strings.TrimSpace(r.PostForm.Get("endpoint"))); err != nil {
-			s.renderAdminView(w, 400, adminPage{Authorized: true, MCPChecked: true, MCPStatus: "Endpoint không hợp lệ hoặc không lưu được cấu hình."})
+			s.renderAdminView(w, r, 400, adminPage{MCPChecked: true, MCPStatus: "Endpoint không hợp lệ hoặc không lưu được cấu hình."})
 			return
 		}
 		http.Redirect(w, r, "/#mcp", http.StatusSeeOther)
@@ -218,11 +229,11 @@ func (s *Server) adminMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list, err := manager.List(r.Context())
-	view := adminPage{Authorized: true, MCPChecked: true, Tools: list, MCPStatus: "Đã nhận danh sách tool."}
+	view := adminPage{MCPChecked: true, Tools: list, MCPStatus: "Đã nhận danh sách tool."}
 	if err != nil {
 		view.MCPStatus = "Không lấy được danh sách tool từ endpoint đã cấu hình."
 	}
-	s.renderAdminView(w, 200, view)
+	s.renderAdminView(w, r, 200, view)
 }
 
 func (s *Server) adminModels(w http.ResponseWriter, r *http.Request) {
@@ -268,11 +279,23 @@ func parseForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
 }
 
 func (s *Server) adminForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
-	if !s.isAdmin(r) {
+	session := s.adminSession(r)
+	if session == "" {
+		s.adminDiagnostic(r, "admin_session_denied")
 		http.Error(w, "Open GPT-Web-Gateway.exe to open the Dashboard.", http.StatusUnauthorized)
 		return false
 	}
-	return parseForm(w, r, limit)
+	if !parseForm(w, r, limit) {
+		return false
+	}
+	csrf := r.PostForm["csrf"]
+	if len(csrf) != 1 || !hmac.Equal([]byte(csrf[0]), []byte(s.adminCSRF(session))) {
+		s.adminDiagnostic(r, "csrf_denied")
+		http.Error(w, "Invalid Dashboard form. Reload the Dashboard and try again.", http.StatusForbidden)
+		return false
+	}
+	s.adminDiagnostic(r, "admin_form_ok")
+	return true
 }
 
 func (s *Server) adminKeys(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +321,7 @@ func (s *Server) adminKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key != "" {
-		s.renderAdmin(w, true, http.StatusCreated, key, "")
+		s.renderAdmin(w, r, http.StatusCreated, key, "")
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -326,11 +349,11 @@ func (s *Server) adminTasks(w http.ResponseWriter, r *http.Request) {
 	case "deliver":
 		reply := r.PostForm.Get("reply")
 		if len(reply) > maxBody || decode(strings.NewReader(reply), &result.blocks) != nil {
-			s.renderAdmin(w, true, http.StatusBadRequest, "", "Phản hồi phải là một mảng JSON hợp lệ.")
+			s.renderAdmin(w, r, http.StatusBadRequest, "", "Phản hồi phải là một mảng JSON hợp lệ.")
 			return
 		}
 		if err := t.request.validateReply(result.blocks); err != nil {
-			s.renderAdmin(w, true, http.StatusBadRequest, "", err.Error())
+			s.renderAdmin(w, r, http.StatusBadRequest, "", err.Error())
 			return
 		}
 		for i := range result.blocks {

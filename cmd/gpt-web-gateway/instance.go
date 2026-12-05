@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/gateway"
@@ -81,7 +82,7 @@ func findRunningInstance(ctx context.Context, dir string) (instance, error) {
 		if err == nil {
 			err = json.NewDecoder(io.LimitReader(file, 1024)).Decode(&active)
 			file.Close()
-			if err == nil && active.Proof != "" && validAddress(active.Address) {
+			if err == nil && active.Proof != "" && validAddress(active.Address) && !strings.HasSuffix(active.Address, ":0") {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+active.Address+"/instance-proof", nil)
 				if err != nil {
 					return instance{}, err
