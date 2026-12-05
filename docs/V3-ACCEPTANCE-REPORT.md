@@ -2,7 +2,17 @@
 
 Ngày 2026-12-05. Windows 11 24H2 x64 build 26100.9974, Go 1.27.4, baselined tại `5e75b595c95165369446b6d1e10822dd15277e94` với thay đổi V3 trong working tree. Claude Code native 2.1.336.
 
-## Kết quả native Windows
+## Dashboard tự mở trên Windows
+
+| Check | Trạng thái | Bằng chứng |
+|---|---|---|
+| Artifact cập nhật | PASS-LOCAL | `go run ./scripts/release -gateway-only`, 13.248.512 byte. SHA-256 `807078012017a4ea7b5b6e4a63b82235432faf965f07b40e836be44f560a9e58`. |
+| Mở EXE và mở lại | PASS-LOCAL | Chạy EXE qua Windows với trình duyệt mặc định. Tiêu đề cửa sổ chuyển thành `Dashboard · GPT Web Gateway`. Lần chạy sau mở Dashboard của runtime đang hoạt động. |
+| Phiên quản trị | PASS-LOCAL | Smoke EXE xác minh vé chỉ dùng một lần, HTTP 303 về `/`, Dashboard hiện ngay và thư mục mới không tạo kho mật khẩu cũ. Test Go chặn vé giả, hết hạn, HEAD, prefetch, Host và Origin sai. |
+| CSRF, API key và restart | PASS-LOCAL | EXE kiểm tra Origin của POST quản trị. Cookie Dashboard không cấp quyền API. API key đã cấp tiếp tục dùng được sau restart, phiên quản trị cũ hết hiệu lực, thoát sạch. |
+| Regression | PASS-LOCAL / PASS-MOCK | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, bộ test Go Windows, race cho Gateway và CLI, fixture Claude Code 2.1.336 với MCP cục bộ. |
+
+## Kết quả native Windows của baseline V3
 
 | Check | Trạng thái | Bằng chứng |
 |---|---|---|
@@ -37,7 +47,7 @@ SIWC Preview giới hạn một số tham số như `max_output_tokens`, hosted 
 
 | ID | Mong đợi | Kết quả và trạng thái |
 |---|---|---|
-| T01 | Khởi động và Admin | PASS-LOCAL cho HTTP Admin trên EXE. Explorer double-click và tab trình duyệt chưa được quan sát. |
+| T01 | Khởi động và Admin | PASS-LOCAL. EXE mở cửa sổ có tiêu đề Dashboard, lần mở lại dùng runtime đang chạy. |
 | T02 | Consent và grant thật | BLOCKED. Chờ người vận hành cấp quyền. |
 | T03 | Catalog account thật | BLOCKED. Cần grant. |
 | T04 | Chọn model có quyền | BLOCKED live. Fixture chọn được model fixture. |

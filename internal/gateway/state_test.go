@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -20,7 +19,7 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gateway")
 	start := func() *Server {
 		t.Helper()
-		s, err := New(addr, fixturePassword, time.Second)
+		s, err := New(addr, fixtureBootstrapKey, time.Second)
 		if err == nil {
 			err = s.OpenState(dir)
 		}
@@ -29,14 +28,6 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 		}
 		return s
 	}
-	signin := func(s *Server) *http.Cookie {
-		t.Helper()
-		w := form(t, s, "/admin/login", nil, url.Values{"password": {fixturePassword}}, base)
-		if w.Code != http.StatusSeeOther {
-			t.Fatalf("login: %d", w.Code)
-		}
-		return w.Result().Cookies()[0]
-	}
 	selectKey := regexp.MustCompile(`gw_[a-f0-9]{64}`).FindString
 	valid := func(s *Server, key string) bool {
 		w := httptest.NewRecorder()
@@ -44,7 +35,7 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 		return w.Code == 200
 	}
 	first := start()
-	cookie := signin(first)
+	cookie := fixtureAdminCookie(t, first)
 	key := selectKey(form(t, first, "/admin/keys", cookie, url.Values{"action": {"create"}}, base).Body.String())
 	id := first.keys[sha256.Sum256([]byte(key))].ID
 	if id == "" || !valid(first, key) {
@@ -71,7 +62,7 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 		t.Fatal("restart did not restore the alias and MCP endpoint")
 	}
 	// The old in-memory turn belongs to the simulated crashed server.
-	cookie = signin(restarted)
+	cookie = fixtureAdminCookie(t, restarted)
 	renamed := form(t, restarted, "/admin/keys", cookie, url.Values{"action": {"rename"}, "id": {id}, "name": {"Build fixture"}}, base)
 	if renamed.Code != 303 {
 		t.Fatalf("rename returned %d", renamed.Code)
@@ -87,7 +78,7 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("persisted alias did not route: %d", w.Code)
 	}
-	out := form(t, rotated, "/admin/keys", signin(rotated), url.Values{"action": {"revoke"}, "id": {id}}, base)
+	out := form(t, rotated, "/admin/keys", fixtureAdminCookie(t, rotated), url.Values{"action": {"revoke"}, "id": {id}}, base)
 	if out.Code != 303 || valid(start(), replacement) {
 		t.Fatal("revocation did not survive restart")
 	}

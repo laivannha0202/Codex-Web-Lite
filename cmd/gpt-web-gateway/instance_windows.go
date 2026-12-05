@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -90,12 +89,4 @@ func lease(path string) (*os.File, error) {
 		return nil, err
 	}
 	return file, nil
-}
-
-func showAdminPassword(password string) {
-	title, _ := windows.UTF16PtrFromString("GPT Web Gateway")
-	body, _ := windows.UTF16PtrFromString("Mật khẩu Web Admin cho lần chạy này:\n\n" + password +
-		"\n\nNhấn Ctrl+C để sao chép nội dung hộp thoại.")
-	show := windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW")
-	_, _, _ = show.Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x40|0x10000)
 }

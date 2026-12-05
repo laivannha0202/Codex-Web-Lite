@@ -1141,7 +1141,7 @@ Mục tiêu trải nghiệm Windows:
 
 1. Người dùng mở GPT Web Gateway.
 2. Gateway khởi động.
-3. Web Admin mở.
+3. Web Admin mở thẳng Dashboard. Launcher xác minh instance cục bộ và cấp phiên qua bootstrap dùng một lần. Khi Gateway đã chạy, EXE mở lại Dashboard của instance đó. Giữ Host, Origin, CSRF và API key của Claude Code.
 4. Người dùng đăng nhập ChatGPT lần đầu.
 5. Gateway xác minh quyền.
 6. Gateway tải model catalog.

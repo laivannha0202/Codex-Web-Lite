@@ -218,12 +218,12 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 	}
 
 	host := listener.Addr().String()
-	s, err := NewWithProvider(host, fixturePassword, 30*time.Second, provider)
+	s, err := NewWithProvider(host, fixtureBootstrapKey, 30*time.Second, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := "http://" + host
-	cookie := form(t, s, "/admin/login", nil, url.Values{"password": {fixturePassword}}, base).Result().Cookies()[0]
+	cookie := fixtureAdminCookie(t, s)
 	keyResponse := form(t, s, "/admin/keys", cookie, url.Values{"action": {"create"}}, base).Body.String()
 	_, tail, ok := strings.Cut(keyResponse, "gw_")
 	if !ok || len(tail) < 64 {

@@ -2,7 +2,7 @@
 
 ## Khởi động và cấp quyền
 
-1. Chép `GPT-Web-Gateway.exe` vào một thư mục cố định. Kiểm tra SHA-256 theo manifest lấy từ cùng nguồn đã tin cậy. Double-click EXE để mở Web Admin và hộp thoại mật khẩu. Dữ liệu mặc định nằm ở `%APPDATA%\GPT Web Gateway`.
+1. Chép `GPT-Web-Gateway.exe` vào một thư mục cố định. Kiểm tra SHA-256 theo manifest lấy từ cùng nguồn đã tin cậy. Double-click EXE để vào Dashboard. Gateway tự thiết lập phiên quản trị cục bộ. Dữ liệu mặc định nằm ở `%APPDATA%\GPT Web Gateway`.
 2. Trong **Tài khoản ChatGPT**, chọn đăng nhập rồi xác nhận account, workspace và quyền dùng gói trên trang OpenAI. Tải catalog của account đó, chọn đúng model và bấm **Dùng gói ChatGPT để xác minh model**. Thao tác này gửi một yêu cầu suy luận ngắn. Kiểm tra trạng thái `VERIFIED` trong Web Admin.
 3. Tạo API key của Gateway và giữ khóa cho lần cấu hình Claude Code. Key gắn với account đã xác minh. Các key tạo ở bản manual không cấp quyền inference cho tài khoản Plan.
 4. Claude Code phải được cài riêng cho luồng coding. Chạy lệnh sau từ PowerShell hoặc Windows Terminal và thay đường dẫn cùng model theo cấu hình.
@@ -17,7 +17,7 @@ Dùng `-claude-bin 'C:\Path\To\claude.exe'` khi native Claude chưa nằm trên 
 
 ## Vòng đời Windows
 
-- **Khởi động lại** và **Thoát Gateway** nằm trong Web Admin. Chạy EXE lần nữa để Start. Hai lần chạy cùng thư mục dữ liệu dùng một runtime.
+- **Khởi động lại** và **Thoát Gateway** nằm trong Web Admin. Chạy lại EXE để mở Dashboard của instance đang chạy. Nếu trang Dashboard đã hết phiên, mở lại EXE để thiết lập phiên mới. Khi nâng cấp, thoát phiên Gateway cũ trước khi thay EXE.
 - Bật logon start sau khi đã chạy lần đầu. `-autostart enable`, `-autostart status` và `-autostart disable` thao tác trên một giá trị HKCU. Logon start dùng tuyến Plan. Mở EXE thủ công để quay lại Web Admin.
 - `-data-dir` chọn vùng dữ liệu riêng. `-listen` nhận địa chỉ loopback số, mặc định `127.0.0.1:8787`. Truyền cùng `-data-dir` cho launcher Claude khi dùng một instance riêng.
 - `-provider manual` chọn handoff. Cờ `-read-harness` chỉ dùng được cùng manual và một `GATEWAY_MCP_TOKEN` riêng. MCP client cần đúng Bearer và capability theo task.

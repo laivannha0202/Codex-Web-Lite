@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"html/template"
 	"maps"
 	"net/http"
@@ -13,7 +11,7 @@ import (
 
 var page = template.Must(template.New("admin").Parse(`<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GPT Web Gateway</title><style>
+<title>{{if .Authorized}}Dashboard · {{end}}GPT Web Gateway</title><style>
 :root{color-scheme:light dark;font:1rem system-ui;--canvas:light-dark(#f3f5f7,#111720);--line:light-dark(#c6ced8,#394759);--accent:light-dark(#15478e,#99c5ff)}
 body{max-width:88rem;margin:0 auto;padding:1rem 2rem 3rem;background:var(--canvas)}
 header{border-bottom:1px solid var(--line);margin-bottom:1.5rem}h1,h2{line-height:1.2}h1{font-size:1.6rem}h2{font-size:1.25rem}
@@ -32,7 +30,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 {{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
 {{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
-<form method="post" action="/admin/login"><button name="action" value="logout">Đăng xuất</button></form>
+<form method="post" action="/admin/logout"><button>Đóng phiên Dashboard</button></form>
 </nav><main>
 <section id="overview"><h2>Tổng quan</h2>
 <dl><dt>Provider</dt><dd><code>{{.Capabilities.Mode}}</code></dd>
@@ -121,8 +119,7 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 {{range .Audit}}<tr><td><code>{{.ID}}</code></td><td>{{.Action}}</td><td>{{.At.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có thay đổi.</td></tr>{{end}}</tbody></table>
 </section></main></div>
 {{else}}
-<form class="login" method="post" action="/admin/login"><label>Mật khẩu quản trị
-<input type="password" name="password" required autocomplete="current-password"></label><button>Đăng nhập</button></form>
+<section class="login"><p>Mở GPT-Web-Gateway.exe để vào Dashboard.</p></section>
 {{end}}</body></html>`))
 
 type adminPage struct {
@@ -145,13 +142,9 @@ type adminPage struct {
 }
 
 func (s *Server) isAdmin(r *http.Request) bool {
-	cookie, err := r.Cookie("gateway_admin")
-	if err != nil {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return time.Now().Before(s.sessionExpiry) && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(s.session)) == 1
+	return s.validAdminLocked(r, time.Now())
 }
 
 func (s *Server) renderAdmin(w http.ResponseWriter, signedIn bool, status int, key, detail string) {
@@ -274,39 +267,9 @@ func parseForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
 	return true
 }
 
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if !parseForm(w, r, 4096) {
-		return
-	}
-	cookie := &http.Cookie{Name: "gateway_admin", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
-	if r.PostForm.Get("action") == "logout" {
-		if s.isAdmin(r) {
-			s.mu.Lock()
-			if current, err := r.Cookie("gateway_admin"); err == nil && s.session == current.Value {
-				s.session, s.sessionExpiry = "", time.Time{}
-			}
-			s.mu.Unlock()
-		}
-		cookie.MaxAge = -1
-	} else {
-		candidate := sha256.Sum256([]byte(r.PostForm.Get("password")))
-		if subtle.ConstantTimeCompare(candidate[:], s.adminHash[:]) != 1 {
-			http.Error(w, "invalid admin credential", http.StatusUnauthorized)
-			return
-		}
-		cookie.Value = token()
-		cookie.Expires = time.Now().Add(8 * time.Hour)
-		s.mu.Lock()
-		s.session, s.sessionExpiry = cookie.Value, cookie.Expires
-		s.mu.Unlock()
-	}
-	http.SetCookie(w, cookie)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
 func (s *Server) adminForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
 	if !s.isAdmin(r) {
-		http.Error(w, "admin login required", http.StatusUnauthorized)
+		http.Error(w, "Open GPT-Web-Gateway.exe to open the Dashboard.", http.StatusUnauthorized)
 		return false
 	}
 	return parseForm(w, r, limit)

@@ -10,6 +10,8 @@
 
 ## Bằng chứng và công việc còn mở
 
+- EXE tự thiết lập phiên Dashboard bằng vé HMAC dùng một lần, giữ kiểm tra Host/Origin, CSRF và API key tách riêng. Đã xác minh cửa sổ Dashboard trong trình duyệt mặc định và mở lại cùng instance trên Windows. [Nghiệm thu bootstrap](V3-ACCEPTANCE-REPORT.md#dashboard-tự-mở-trên-windows).
+
 Go format, mod tidy/verify, vet, unit, race, fuzz, EXE loopback smoke và regression CWL đã được chạy. Claude Code 2.1.336 đã đi hết một vòng Read song song, Bash fail, Write, Bash pass và MCP với provider fixture. Phiên Windows 11 24H2 dùng EXE thật xác nhận key gate, single-instance, restart và exit. [Chi tiết kiểm thử](V3-ACCEPTANCE-REPORT.md).
 
 Lát cắt P0 còn chờ consent trên Gateway và lựa chọn model của người vận hành. Sau đó mới chạy Golden và các gate live tool permissions, replay, compaction, subagents và rate limits. Gateway-owned write/exec, tray, installer/update/rollback và benchmark dài còn ở backlog với trạng thái trong [ma trận V3](V3-FEATURE-PARITY.md).

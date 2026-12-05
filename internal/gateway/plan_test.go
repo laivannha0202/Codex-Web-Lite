@@ -19,7 +19,7 @@ func TestPlanKeyCannotFollowAnAccountSwitch(t *testing.T) {
 	}
 	t.Cleanup(p.Close)
 	const host = "127.0.0.1:8787"
-	s, err := NewWithProvider(host, fixturePassword, time.Second, p)
+	s, err := NewWithProvider(host, fixtureBootstrapKey, time.Second, p)
 	if err != nil {
 		t.Fatal(err)
 	}

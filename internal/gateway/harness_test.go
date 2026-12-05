@@ -36,7 +36,7 @@ func TestGatewayReadHarnessBindsToolsAndDeliveryToTurn(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	addr, base := listener.Addr().String(), "http://"+listener.Addr().String()
-	s, err := New(addr, fixturePassword, 10*time.Second)
+	s, err := New(addr, fixtureBootstrapKey, 10*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestGatewayReadHarnessBindsToolsAndDeliveryToTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = closeRoot() })
-	cookie := form(t, s, "/admin/login", nil, url.Values{"password": {fixturePassword}}, base).Result().Cookies()[0]
+	cookie := fixtureAdminCookie(t, s)
 	issued := form(t, s, "/admin/keys", cookie, url.Values{"action": {"create"}}, base)
 	key := regexp.MustCompile(`gw_[a-f0-9]{64}`).FindString(issued.Body.String())
 	if key == "" {

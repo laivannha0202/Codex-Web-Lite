@@ -7,24 +7,15 @@ provider, trạng thái lưu và kết quả Claude Code thật. Phần cấu h�
 ## Chạy trên Windows
 
 Chạy `go run ./scripts/release -gateway-only` bằng Go 1.27.4 từ thư mục
-gốc. Mở `dist/gateway/GPT-Web-Gateway-windows-amd64.exe` hoặc bản ARM64
-tương ứng. Gateway dùng cổng loopback 8787, mở Web Admin và hiển thị mật
-khẩu ngẫu nhiên cho lần chạy trong hộp thoại Windows. Dùng **Dừng Gateway**
-trong Admin để kết thúc tiến trình.
-
-Trong PowerShell, nhập một mật khẩu quản trị ngẫu nhiên ít nhất 24 byte.
-Lệnh dưới đây chuyển mật khẩu qua môi trường tiến trình và xóa biến khi
-gateway kết thúc. Cửa sổ terminal không in mật khẩu.
+gốc. [Hướng dẫn V3](V3-USER-GUIDE.md) mô tả tuyến Plan mặc định. Để dùng
+tuyến manual trong tài liệu này, chạy EXE Windows x64 từ PowerShell.
 
 ```powershell
-$env:GATEWAY_ADMIN_PASSWORD = Read-Host 'Mật khẩu quản trị gateway' -MaskInput
-try { .\dist\gateway\GPT-Web-Gateway-windows-amd64.exe -no-browser } finally {
-  Remove-Item Env:GATEWAY_ADMIN_PASSWORD -ErrorAction SilentlyContinue
-}
+.\dist\gateway\GPT-Web-Gateway.exe -provider manual
 ```
 
-Mở `http://127.0.0.1:8787/` trong trình duyệt, đăng nhập và chọn **Tạo API
-key**. Khóa đầy đủ xuất hiện một lần. Admin hiển thị Base URL
+Gateway mở Dashboard và thiết lập phiên cục bộ. Chọn **Tạo API key**.
+Khóa đầy đủ xuất hiện một lần. Admin hiển thị Base URL
 `http://127.0.0.1:8787` và Model Name `chatgpt-web-manual`. Với SDK OpenAI,
 chọn `http://127.0.0.1:8787/v1` làm base URL.
 
@@ -41,7 +32,7 @@ Có thể lưu alias model và endpoint MCP trực tiếp trong Web Admin.
 ### Gateway Read Harness
 
 Mặc định Claude Code giữ quyền thực thi toàn bộ native tools. Để thử Gateway
-Read Harness, chạy Gateway với `-read-harness <thư-mục>` và cung cấp bearer
+Read Harness, chạy Gateway với `-provider manual -read-harness <thư-mục>` và cung cấp bearer
 riêng `GATEWAY_MCP_TOKEN` qua môi trường tiến trình. Dùng đường dẫn workspace
 tách khỏi thư mục dữ liệu Gateway. MCP client kết nối `/mcp` với bearer
 đó. Khi admin chuyển prompt của một lượt cho đúng cuộc trò chuyện, prompt

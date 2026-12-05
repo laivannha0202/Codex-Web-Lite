@@ -20,7 +20,6 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/gateway"
 	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
-	"github.com/laivannha0202/codex-web-lite/internal/secret"
 )
 
 var errInstanceRunning = errors.New("another Gateway instance owns the data directory")
@@ -28,9 +27,9 @@ var errRestart = errors.New("restart requested")
 
 type runtimeOptions struct {
 	address, dataDir, mcpURL, harnessRoot string
-	provider, password, mcpToken          string
+	provider, mcpToken                    string
 	timeout                               time.Duration
-	browser                               bool
+	browser                               func(string) error
 }
 
 func main() {
@@ -67,10 +66,11 @@ func main() {
 	} else {
 		options := runtimeOptions{
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
-			provider: *provider, password: os.Getenv("GATEWAY_ADMIN_PASSWORD"), mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"),
-			timeout: *timeout, browser: !*noBrowser,
+			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout,
 		}
-		_ = os.Unsetenv("GATEWAY_ADMIN_PASSWORD")
+		if !*noBrowser {
+			options.browser = openAdmin
+		}
 		_ = os.Unsetenv("GATEWAY_MCP_TOKEN")
 		for {
 			err = run(ctx, options)
@@ -117,25 +117,14 @@ func run(ctx context.Context, o runtimeOptions) error {
 		return err
 	}
 	instanceLock, err := lease(filepath.Join(dir, "gateway.lock"))
-	if errors.Is(err, errInstanceRunning) && o.browser {
-		url, err := runningInstance(ctx, dir)
-		if err != nil {
-			return err
-		}
-		return openAdmin(url)
+	if errors.Is(err, errInstanceRunning) && o.browser != nil {
+		return openRunningDashboard(ctx, dir, o.browser)
 	}
 	if err != nil {
 		return err
 	}
 	defer instanceLock.Close()
-	password := o.password
-	localPassword := password == ""
-	if password == "" {
-		password, err = adminPassword(dir)
-		if err != nil {
-			return err
-		}
-	}
+	active := instance{Address: addr, Proof: rand.Text() + rand.Text(), Bootstrap: true}
 	var gw *gateway.Server
 	switch o.provider {
 	case "plan":
@@ -153,12 +142,12 @@ func run(ctx context.Context, o runtimeOptions) error {
 			<-done
 			plan.Close()
 		}()
-		gw, err = gateway.NewWithProvider(addr, password, o.timeout, plan)
+		gw, err = gateway.NewWithProvider(addr, active.Proof, o.timeout, plan)
 		if err != nil {
 			return err
 		}
 	case "manual":
-		gw, err = gateway.New(addr, password, o.timeout)
+		gw, err = gateway.New(addr, active.Proof, o.timeout)
 	default:
 		return errors.New("-provider must be plan or manual")
 	}
@@ -197,7 +186,6 @@ func run(ctx context.Context, o runtimeOptions) error {
 		}
 		defer closeHarness()
 	}
-	active := instance{Address: addr, Proof: rand.Text()}
 	if err := config.WriteAtomic(filepath.Join(dir, "instance.json"), active); err != nil {
 		return err
 	}
@@ -217,18 +205,11 @@ func run(ctx context.Context, o runtimeOptions) error {
 		}
 	}()
 	fmt.Fprintln(os.Stdout, "GPT Web Gateway · http://"+addr)
-	if o.browser {
+	if o.browser != nil {
 		// Verify the actual listening handler before handing the URL to the desktop.
 		go func() {
-			url, err := runningInstance(ctx, dir)
-			if err == nil {
-				err = openAdmin(url)
-			}
-			if err != nil {
+			if err := openRunningDashboard(ctx, dir, o.browser); err != nil {
 				fmt.Fprintln(os.Stderr, "Web Admin:", err)
-			}
-			if localPassword && ctx.Err() == nil {
-				showAdminPassword(password)
 			}
 		}()
 	}
@@ -242,18 +223,4 @@ func run(ctx context.Context, o runtimeOptions) error {
 	default:
 	}
 	return nil
-}
-
-func adminPassword(dir string) (string, error) {
-	vault, err := secret.OpenAt(filepath.Join(dir, "desktop-secrets"))
-	if err != nil {
-		return "", err
-	}
-	const key = "web-admin"
-	password, err := vault.Get(key)
-	if !errors.Is(err, secret.ErrNotFound) {
-		return password, err
-	}
-	password = rand.Text() + rand.Text()
-	return password, vault.Set(key, password)
 }

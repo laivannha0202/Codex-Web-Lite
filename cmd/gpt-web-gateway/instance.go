@@ -13,15 +13,21 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/gateway"
 )
 
 type instance struct {
-	Address string
-	Proof   string
+	Address   string
+	Proof     string
+	Bootstrap bool
 }
 
 func (i instance) sign(challenge string) string {
 	mac := hmac.New(sha256.New, []byte(i.Proof))
+	if i.Bootstrap {
+		_, _ = io.WriteString(mac, "gateway-instance-proof-v1\x00")
+	}
 	_, _ = io.WriteString(mac, challenge)
 	return hex.EncodeToString(mac.Sum(nil))
 }
@@ -33,7 +39,7 @@ func (i instance) wrap(handler http.Handler) http.Handler {
 			return
 		}
 		challenge := r.Header.Get("X-Gateway-Challenge")
-		if r.Host != i.Address || r.Method != http.MethodGet || len(challenge) != len(i.Proof) {
+		if r.Host != i.Address || r.Method != http.MethodGet || len(challenge) < 26 || len(challenge) > 64 {
 			http.NotFound(w, r)
 			return
 		}
@@ -43,6 +49,25 @@ func (i instance) wrap(handler http.Handler) http.Handler {
 }
 
 func runningInstance(ctx context.Context, dir string) (string, error) {
+	active, err := findRunningInstance(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return "http://" + active.Address, nil
+}
+
+func openRunningDashboard(ctx context.Context, dir string, open func(string) error) error {
+	active, err := findRunningInstance(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if !active.Bootstrap || len(active.Proof) < 32 {
+		return errors.New("exit the previous Gateway version before starting this build")
+	}
+	return open(gateway.DesktopBootstrapURL(active.Address, active.Proof))
+}
+
+func findRunningInstance(ctx context.Context, dir string) (instance, error) {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
@@ -57,10 +82,9 @@ func runningInstance(ctx context.Context, dir string) (string, error) {
 			err = json.NewDecoder(io.LimitReader(file, 1024)).Decode(&active)
 			file.Close()
 			if err == nil && active.Proof != "" && validAddress(active.Address) {
-				url := "http://" + active.Address
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/instance-proof", nil)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+active.Address+"/instance-proof", nil)
 				if err != nil {
-					return "", err
+					return instance{}, err
 				}
 				challenge := rand.Text()
 				req.Header.Set("X-Gateway-Challenge", challenge)
@@ -68,16 +92,16 @@ func runningInstance(ctx context.Context, dir string) (string, error) {
 					body, readErr := io.ReadAll(io.LimitReader(resp.Body, 65))
 					resp.Body.Close()
 					if resp.StatusCode == 200 && readErr == nil && hmac.Equal(body, []byte(active.sign(challenge))) {
-						return url, nil
+						return active, nil
 					}
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return instance{}, ctx.Err()
 		case <-until.C:
-			return "", errors.New("another Gateway process owns this data directory but did not prove its loopback identity")
+			return instance{}, errors.New("another Gateway process owns this data directory but did not prove its loopback identity")
 		case <-tick.C:
 		}
 	}

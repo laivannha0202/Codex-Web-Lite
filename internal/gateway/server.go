@@ -25,7 +25,8 @@ const (
 
 type Server struct {
 	host          string
-	adminHash     [32]byte
+	bootstrapKey  string
+	usedTickets   map[string]int64
 	session       string
 	sessionExpiry time.Time
 	timeout       time.Duration
@@ -68,25 +69,25 @@ func (s *Server) hasClientKeyLocked() bool {
 	return false
 }
 
-func New(host, adminPassword string, timeout time.Duration) (*Server, error) {
-	return NewWithProvider(host, adminPassword, timeout, &manualProvider{tasks: make(map[string]*task)})
+func New(host, bootstrapKey string, timeout time.Duration) (*Server, error) {
+	return NewWithProvider(host, bootstrapKey, timeout, &manualProvider{tasks: make(map[string]*task)})
 }
 
-func NewWithProvider(host, adminPassword string, timeout time.Duration, provider Provider) (*Server, error) {
+func NewWithProvider(host, bootstrapKey string, timeout time.Duration, provider Provider) (*Server, error) {
 	name, port, err := net.SplitHostPort(host)
 	number, portErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || portErr != nil || number == 0 || port != strconv.FormatUint(number, 10) || !net.ParseIP(name).IsLoopback() {
 		return nil, errors.New("gateway requires a numeric loopback host and port")
 	}
-	if len(adminPassword) < 24 || len(adminPassword) > 1024 {
-		return nil, errors.New("GATEWAY_ADMIN_PASSWORD must contain between 24 and 1024 bytes")
+	if len(bootstrapKey) < 32 {
+		return nil, errors.New("Gateway requires an instance bootstrap key")
 	}
 	if timeout <= 0 || provider == nil {
 		return nil, errors.New("gateway requires a provider and positive timeout")
 	}
 	manual, _ := provider.(*manualProvider)
 	return &Server{
-		host: host, adminHash: sha256.Sum256([]byte(adminPassword)),
+		host: host, bootstrapKey: bootstrapKey, usedTickets: make(map[string]int64),
 		timeout: timeout, keys: make(map[[32]byte]apiKey), provider: provider, manual: manual,
 	}, nil
 }
@@ -114,7 +115,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("GET /{$}", s.admin)
-	mux.HandleFunc("POST /admin/login", s.login)
+	mux.HandleFunc("GET /admin/bootstrap", s.bootstrapAdmin)
+	mux.HandleFunc("POST /admin/logout", s.logoutAdmin)
 	mux.HandleFunc("POST /admin/keys", s.adminKeys)
 	mux.HandleFunc("POST /admin/tasks", s.adminTasks)
 	mux.HandleFunc("POST /admin/mcp", s.adminMCP)

@@ -15,26 +15,33 @@ import (
 	"time"
 )
 
-const fixturePassword = "fixture-only-password-123456"
+const fixtureBootstrapKey = "fixture-only-bootstrap-key-0123456789"
 
 func fixture(t *testing.T, timeout time.Duration) (*Server, string, *http.Cookie, string) {
 	t.Helper()
 	const base = "http://127.0.0.1:8787"
-	s, err := New("127.0.0.1:8787", fixturePassword, timeout)
+	s, err := New("127.0.0.1:8787", fixtureBootstrapKey, timeout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	signin := form(t, s, "/admin/login", nil, url.Values{"password": {fixturePassword}}, base)
-	if signin.Code != 303 || len(signin.Result().Cookies()) != 1 {
-		t.Fatalf("login returned %d", signin.Code)
-	}
-	cookie := signin.Result().Cookies()[0]
+	cookie := fixtureAdminCookie(t, s)
 	out := form(t, s, "/admin/keys", cookie, url.Values{"action": {"create"}}, base)
 	key := regexp.MustCompile(`gw_[a-f0-9]{64}`).FindString(out.Body.String())
 	if out.Code != 201 || key == "" {
 		t.Fatalf("create key returned %d", out.Code)
 	}
 	return s, base, cookie, key
+}
+
+func fixtureAdminCookie(t *testing.T, s *Server) *http.Cookie {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", DesktopBootstrapURL(s.host, fixtureBootstrapKey), nil))
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || len(cookies) != 1 {
+		t.Fatalf("desktop bootstrap returned %d", w.Code)
+	}
+	return cookies[0]
 }
 
 func form(t *testing.T, s *Server, path string, cookie *http.Cookie, values url.Values, origin string) *httptest.ResponseRecorder {
@@ -270,7 +277,7 @@ func TestStreamTimeoutAndAdminLogout(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(events, "event: error") || !strings.Contains(events, "RESPONSE_TIMEOUT") || strings.Contains(events, "event: message_stop") {
 		t.Fatalf("unexpected timeout events %s", events)
 	}
-	if logout := form(t, s, "/admin/login", cookie, url.Values{"action": {"logout"}}, base); logout.Code != 303 {
+	if logout := form(t, s, "/admin/logout", cookie, nil, base); logout.Code != 303 {
 		t.Fatalf("logout returned %d", logout.Code)
 	}
 	if replay := form(t, s, "/admin/keys", cookie, url.Values{"action": {"create"}}, base); replay.Code != 401 {
