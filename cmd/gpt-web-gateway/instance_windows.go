@@ -20,6 +20,73 @@ func openAdmin(url string) error {
 	return windows.ShellExecute(0, nil, target, nil, nil, windows.SW_SHOWNORMAL)
 }
 
+func configureExplorer(action, addr, dataDir string) error {
+	const path = `Software\Classes\Directory\shell\GPTWebGateway`
+	const owner = "CodexWebLite.GPTWebGateway"
+	if action != "enable" && action != "disable" {
+		return errors.New("-explorer requires enable or disable")
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE|registry.SET_VALUE|registry.CREATE_SUB_KEY)
+	if err == nil {
+		defer key.Close()
+		value, _, err := key.GetStringValue("GatewayOwner")
+		if err != nil || value != owner {
+			return errors.New("Explorer already has an entry with this name owned by another installation")
+		}
+	} else if !errors.Is(err, registry.ErrNotExist) {
+		return errors.New("Cannot access the per-user Explorer menu")
+	} else if action == "disable" {
+		return nil
+	}
+	if action == "disable" {
+		if err := registry.DeleteKey(key, "command"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+		return registry.DeleteKey(registry.CURRENT_USER, path)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := []string{exe}
+	if addr != "127.0.0.1:8787" {
+		if !validAddress(addr) {
+			return errors.New("Gateway requires a numeric loopback address")
+		}
+		args = append(args, "-listen", addr)
+	}
+	if dataDir != "" {
+		dir, err := gatewayDir(dataDir)
+		if err != nil {
+			return err
+		}
+		args = append(args, "-data-dir", dir)
+	}
+	if key == 0 {
+		var existing bool
+		key, existing, err = registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE|registry.CREATE_SUB_KEY)
+		if err != nil {
+			return err
+		}
+		defer key.Close()
+		if existing {
+			return errors.New("Explorer menu changed while Gateway was configuring it")
+		}
+		if err := key.SetStringValue("GatewayOwner", owner); err != nil {
+			return err
+		}
+	}
+	if err := key.SetStringValue("", "Open with GPT Web Gateway"); err != nil {
+		return err
+	}
+	command, _, err := registry.CreateKey(key, "command", registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer command.Close()
+	return command.SetStringValue("", windows.ComposeCommandLine(args)+` -project "%1"`)
+}
+
 func configureAutostart(action, addr, dir string) error {
 	const path = `Software\Microsoft\Windows\CurrentVersion\Run`
 	const name = "GPTWebGateway"

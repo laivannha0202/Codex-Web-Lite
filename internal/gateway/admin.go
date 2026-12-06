@@ -27,8 +27,34 @@ button,input{font:inherit;padding:.4rem .65rem;border:1px solid var(--line);bord
 form{margin:.6rem 0}code,dd{overflow-wrap:anywhere}dd{margin-left:0;margin-bottom:.6rem}
 table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;border-bottom:1px solid var(--line)}
 .login{max-width:30rem}@media(max-width:48rem){body{padding:1rem}.layout{display:block}nav{position:static;display:flex;flex-wrap:wrap;margin-bottom:1rem}}
+.project-layout{max-width:64rem;margin:auto}.project-nav{position:static;display:flex;gap:.5rem;flex-wrap:wrap;margin:0 0 1rem}
+.project-heading{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+.primary{background:var(--accent);color:light-dark(white,#102840);font-weight:650}.project-panel{width:100%;min-height:28rem;border:0}
+.advanced:not(:target):not(:has(:target)):not(.opened){display:none}summary{cursor:pointer;font-weight:650}
 </style></head><body><header><h1>GPT Web Gateway</h1></header>
 {{if .Authorized}}
+{{if .Projects}}
+<main class="project-layout">
+<nav class="project-nav" aria-label="Gateway"><a href="#projects">Dự án</a><a href="#activity">Hoạt động</a><a href="#settings">Settings</a></nav>
+<section id="projects">
+<div class="project-heading"><h2>Dự án</h2><form method="post" action="/admin/project">{{template "csrf" .CSRF}}<button class="primary" name="action" value="pick">Open Project</button></form></div>
+{{if .ProjectError}}<p role="alert">{{.ProjectError}}</p>{{end}}
+<p>Chọn thư mục làm phạm vi làm việc. Policy cho phiên mới <strong>{{.ProjectMode}}</strong>.</p>
+<dl><dt>ChatGPT Web</dt><dd><code>AUTOMATIC_WEB_BACKEND_BLOCKED</code> · Web handoff thủ công</dd></dl>
+{{if .WebProfile}}<form method="post" action="/admin/web">{{template "csrf" .CSRF}}<button>Mở ChatGPT Web</button></form>{{end}}
+<form method="post" action="/admin/execution">{{template "csrf" .CSRF}}<button name="action" value="stop-all">Stop All Tasks</button></form>
+<iframe class="project-panel" title="Claude Code, Recent Projects và trạng thái tunnel" src="/admin/projects/live"></iframe>
+</section>
+<section id="activity"><h2>Hoạt động</h2><iframe class="project-panel" title="Hoạt động Gateway" src="/admin/live"></iframe></section>
+<section id="tasks"><h2>Web handoff thủ công</h2><iframe class="project-panel" title="Web handoff đang chờ" src="/admin/handoffs"></iframe></section>
+<div id="settings" class="advanced{{if or .Key .Error .SecureError .WebError .ExecutionError}} opened{{end}}">
+<section><h2>Settings</h2><form method="post" action="/admin/project">{{template "csrf" .CSRF}}{{template "executionMode" .ProjectMode}}
+<p>Áp dụng cho những phiên mở sau khi lưu. Full Autonomous cho phép ghi và chạy lệnh qua AppContainer trong phạm vi đã chọn.</p>
+<button name="action" value="settings">Lưu policy</button></form>
+<form method="post" action="/admin/project">{{template "csrf" .CSRF}}
+<button name="action" value="enable-explorer">Thêm menu Explorer</button> <button name="action" value="disable-explorer">Gỡ menu Explorer</button></form>
+<h3>Diagnostics</h3><nav class="project-nav" aria-label="Diagnostics"><a href="#secure-tunnel">Secure Tunnel</a><a href="#mcp">MCP</a><a href="#keys">Local API Keys</a><a href="#execution">Workspace</a><a href="#integration">Claude Code</a></nav></section>
+{{else}}
 <div class="layout"><nav aria-label="Quản trị">
 <a href="#overview">Tổng quan</a><a href="#models">Models</a><a href="#keys">API Keys</a>
 <a href="#chatgpt-web">ChatGPT Web</a>
@@ -38,6 +64,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
 <form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button>Đóng phiên Dashboard</button></form>
 </nav><main>
+{{end}}
 <section id="overview"><h2>Tổng quan</h2>
 <dl><dt>Provider</dt><dd><code>{{.Capabilities.Mode}}</code></dd>
 <dt>Quyền inference</dt><dd>{{.Capabilities.Authorization}}</dd>
@@ -138,7 +165,7 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <button name="action" value="rename">Đổi tên</button> <button name="action" value="rotate">Thay khóa</button>
 <button name="action" value="revoke">Thu hồi</button></form>{{end}}
 </section>
-{{if .Manual}}<section id="tasks"><h2>Yêu cầu đang chờ</h2>
+{{if .Manual}}<section id="{{if .Projects}}manual-diagnostics{{else}}tasks{{end}}"><h2>Yêu cầu đang chờ</h2>
 <p>Sao chép toàn bộ prompt vào cuộc trò chuyện ChatGPT của bạn. {{if .Capabilities.GatewayHarness}}ChatGPT chuyển kết quả trực tiếp qua <code>task_deliver</code>.{{else}}Dán lại mảng JSON nhận được vào đúng yêu cầu.{{end}}</p>
 {{if .Capabilities.GatewayHarness}}
 <iframe title="Prompt cho yêu cầu đang chờ" src="/admin/handoffs" style="width:100%;height:15rem;border:0"></iframe>
@@ -256,13 +283,13 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <h3>Connection Logs</h3>
 {{if $t.Logs}}<ul>{{range $t.Logs}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>Chưa có sự kiện kết nối.</p>{{end}}
 </section>{{end}}
-<section id="activity"><h2>Hoạt động</h2>
+<section id="{{if .Projects}}activity-diagnostics{{else}}activity{{end}}"><h2>Hoạt động</h2>
 {{if or .Secure .LocalHarness}}<iframe title="Trạng thái và hoạt động Gateway" src="/admin/live" style="width:100%;height:22rem;border:0"></iframe>{{end}}
 <h3>Yêu cầu gần đây</h3><table><thead><tr><th>Model</th><th>Trạng thái</th><th>Bắt đầu</th></tr></thead><tbody>
 {{range .History}}<tr><td>{{.Model}}{{if .Class}} · {{.Class}}{{end}}{{if .Compaction}} ({{.Compaction}}){{end}}</td><td>{{.Status}}</td><td>{{.Started.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có yêu cầu.</td></tr>{{end}}</tbody></table>
 <h3>Thay đổi API key</h3><table><thead><tr><th>Key ID</th><th>Thao tác</th><th>Thời gian</th></tr></thead><tbody>
 {{range .Audit}}<tr><td><code>{{.ID}}</code></td><td>{{.Action}}</td><td>{{.At.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có thay đổi.</td></tr>{{end}}</tbody></table>
-</section></main></div>
+</section>{{if .Projects}}</div></main>{{else}}</main></div>{{end}}
 {{else}}
 <section class="login"><p>Mở GPT-Web-Gateway.exe để vào Dashboard.</p></section>
 {{end}}</body></html>
@@ -308,6 +335,8 @@ type adminPage struct {
 	Secure                                            *secureTunnelView
 	SecureError                                       string
 	ClaudeSeen                                        bool
+	Projects                                          bool
+	ProjectMode, ProjectError                         string
 }
 
 func (s *Server) adminSession(r *http.Request) string {
@@ -354,6 +383,7 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 			view.Approvals = s.harnessApprovals.List()
 		}
 		s.mu.Lock()
+		view.Projects, view.ProjectMode = s.projects != nil, s.projectModeLocked()
 		view.MCPServers = maps.Clone(s.settings.MCPServers)
 		view.Aliases = maps.Clone(s.settings.Aliases)
 		view.Workspaces = slices.Sorted(maps.Keys(s.harnessRoots))

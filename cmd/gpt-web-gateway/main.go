@@ -40,6 +40,8 @@ type runtimeOptions struct {
 	harnessExec                           bool
 	harnessGoRoot                         string
 	tunnelGoRoot                          string
+	project, claudeBin                    string
+	fallbackPort                          bool
 }
 
 const defaultProvider = "web"
@@ -93,7 +95,10 @@ func main() {
 	autostart := flag.String("autostart", "", "enable, disable or status for Windows logon")
 	claude := flag.Bool("claude", false, "run Claude Code in the current terminal")
 	claudeBin := flag.String("claude-bin", "", "absolute path to native claude.exe")
+	installClaude := flag.Bool("install-claude", false, "diagnostics: install or verify native Claude Code for Gateway")
 	workspace := flag.String("workspace", "", "absolute workspace path for Claude Code")
+	project := flag.String("project", "", "open a folder in Gateway and start Claude Code when the handoff is ready")
+	explorer := flag.String("explorer", "", "enable or disable the per-user Explorer menu")
 	model := flag.String("model", "", "Gateway model for Claude Code")
 	resume := flag.String("resume", "", "Claude Code session ID to resume")
 	version := flag.Bool("version", false, "print the Gateway version")
@@ -102,6 +107,12 @@ func main() {
 	packageHash := flag.String("package-sha256", "", "expected SHA-256 from a trusted release or previous package")
 	installDir := flag.String("install-dir", "", "per-user package directory (default LocalAppData/Programs/GPTWebGateway)")
 	flag.Parse()
+	if flag.NArg() == 1 && *project == "" {
+		*project = flag.Arg(0)
+	} else if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "Supply one project folder.")
+		os.Exit(2)
+	}
 	for name := range harnessWriteRoots {
 		entry, exists := harnessRoots[name]
 		if !exists {
@@ -121,7 +132,7 @@ func main() {
 		harnessRoots[name] = entry
 	}
 	if *version {
-		fmt.Println("GPT Web Gateway V6 preview (windows/amd64)")
+		fmt.Println("GPT Web Gateway V8 preview (windows/amd64)")
 		return
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -129,16 +140,34 @@ func main() {
 	var err error
 	if *packageAction != "" {
 		err = runPackage(*packageAction, *installDir, *packageFile, *packageHash, os.Stdout)
-	} else if *claude {
+	} else if *installClaude {
+		err = provisionClaude(ctx, *data, *claudeBin)
+	} else if *explorer != "" {
+		err = configureExplorer(*explorer, *addr, *data)
+	} else if *claude && os.Getenv("GATEWAY_CLIENT_KEY") != "" {
 		err = launchClaude(ctx, *data, *claudeBin, *workspace, *model, *resume)
 	} else if *autostart != "" {
 		err = configureAutostart(*autostart, *addr, *data)
 	} else {
+		if *claude && *project == "" {
+			*project = *workspace
+			if *project == "" {
+				*project = "."
+			}
+		}
+		if *project != "" {
+			*project, err = filepath.Abs(*project)
+			if err != nil || *provider != defaultProvider {
+				fmt.Fprintln(os.Stderr, "Open Project requires a local directory and the Web route.")
+				os.Exit(2)
+			}
+		}
 		options := runtimeOptions{
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
 			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout, diagnostics: *diagnostics,
 			workspaceHarness: *workspaceHarness, harnessRoots: harnessRoots, harnessWrite: *harnessWrite,
 			harnessExec: *harnessExec, harnessGoRoot: *harnessGoRoot, tunnelGoRoot: *tunnelGoRoot,
+			project: *project, claudeBin: *claudeBin, fallbackPort: *addr == "127.0.0.1:8787",
 		}
 		if !*noBrowser {
 			options.browser = openAdmin
@@ -195,14 +224,27 @@ func run(ctx context.Context, o runtimeOptions) error {
 		return err
 	}
 	instanceLock, err := lease(filepath.Join(dir, "gateway.lock"))
-	if errors.Is(err, errInstanceRunning) && o.browser != nil {
-		return openRunningDashboard(ctx, dir, o.browser)
+	if errors.Is(err, errInstanceRunning) {
+		if o.project != "" {
+			if err := openRunningProject(ctx, dir, o.project); err != nil {
+				return err
+			}
+			if o.browser == nil {
+				return nil
+			}
+		}
+		if o.browser != nil {
+			return openRunningDashboard(ctx, dir, o.browser)
+		}
 	}
 	if err != nil {
 		return err
 	}
 	defer instanceLock.Close()
 	listener, err := loopnet.Listen(addr)
+	if err != nil && o.fallbackPort {
+		listener, err = loopnet.Listen("127.0.0.1:0")
+	}
 	if err != nil {
 		return err
 	}
@@ -297,11 +339,26 @@ func run(ctx context.Context, o runtimeOptions) error {
 	if goRoot == "" {
 		goRoot = o.harnessGoRoot
 	}
+	if goRoot == "" {
+		if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+			candidate := filepath.Join(programFiles, "Go")
+			if info, err := os.Stat(filepath.Join(candidate, "bin", "go.exe")); err == nil && info.Mode().IsRegular() {
+				goRoot = candidate
+			}
+		}
+	}
 	closeTunnel, err := gw.ConfigureSecureTunnel(ctx, dir, goRoot)
 	if err != nil {
 		return err
 	}
 	defer closeTunnel()
+	closeProjects := gw.EnableProjects(ctx, newProjectClient(dir, o.claudeBin, o.address, o.dataDir))
+	defer closeProjects()
+	if o.project != "" {
+		if err := gw.OpenProject(o.project); err != nil {
+			return err
+		}
+	}
 	if err := config.WriteAtomic(filepath.Join(dir, "instance.json"), active); err != nil {
 		return err
 	}

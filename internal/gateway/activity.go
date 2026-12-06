@@ -119,17 +119,22 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}button{font:inherit}li{margin:.2
 </body></html>`))
 
 func (s *Server) adminHandoffs(w http.ResponseWriter, r *http.Request) {
-	if s.adminSession(r) == "" || s.manual == nil || !s.manual.Capabilities().GatewayHarness {
+	if s.adminSession(r) == "" || s.manual == nil || s.projects == nil && !s.manual.Capabilities().GatewayHarness {
 		http.Error(w, "An authenticated workspace handoff is required", http.StatusForbidden)
 		return
 	}
 	s.manual.mu.Lock()
-	tasks := make([]*task, 0, len(s.manual.tasks))
+	type handoffRow struct{ ID, Path, Prompt string }
+	tasks := make([]handoffRow, 0, len(s.manual.tasks))
 	for _, t := range s.manual.tasks {
-		tasks = append(tasks, t)
+		row := handoffRow{ID: t.ID, Prompt: t.Prompt}
+		if t.workspace.root != nil {
+			row.Path = t.workspace.root.Root
+		}
+		tasks = append(tasks, row)
 	}
 	s.manual.mu.Unlock()
-	slices.SortFunc(tasks, func(a, b *task) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(tasks, func(a, b handoffRow) int { return strings.Compare(a.ID, b.ID) })
 	panelHeaders(w)
 	_ = handoffPage.Execute(w, tasks)
 }
@@ -147,6 +152,6 @@ var handoffPage = template.Must(template.New("handoffs").Parse(`<!doctype html><
 :root{color-scheme:light dark;font:1rem system-ui}body{margin:.4rem}
 textarea{display:block;box-sizing:border-box;width:100%;margin:.4rem 0 .8rem}
 </style></head><body>
-{{range .}}<label>Prompt · <code>{{.ID}}</code><textarea rows="8" readonly>{{.Prompt}}</textarea></label>
+{{range .}}<label>Prompt · {{if .Path}}<strong>{{.Path}}</strong> · {{end}}<code>{{.ID}}</code><textarea rows="8" readonly>{{.Prompt}}</textarea></label>
 {{else}}<p>Chưa có yêu cầu.</p>{{end}}
 </body></html>`))

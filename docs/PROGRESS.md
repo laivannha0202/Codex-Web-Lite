@@ -1,5 +1,24 @@
 # Implementation progress — one install, one command, one policy
 
+## Gateway V8 · 2026-12-06
+
+- Open Project gọi Windows Folder Picker, lưu Recent Projects và dùng đúng
+  thư mục đã chọn. Explorer và launcher dòng lệnh chuyển yêu cầu tới instance
+  đã xác thực dùng cùng data directory. Phiên Claude Code có profile và khóa
+  loopback riêng. Stop All Tasks hủy lượt, khóa phiên và cây tiến trình.
+- Gateway đã tải, kiểm tra SHA-256 và Authenticode, cài Claude Code Windows
+  x64 `2.1.332` khi mở dự án từ Gateway dùng shortcut Desktop. Hai console
+  Claude Code đã chạy đồng thời cho hai dự án trống trên C: và D:. Folder Picker,
+  Recent Projects và Stop All Tasks đã chạy với console thật. Kho bí mật DPAPI
+  và cấu hình Secure Tunnel dùng cơ chế hiện có. Khôi phục có thể tải lại bản
+  tunnel-client đã ghim nếu bản thực thi bị thiếu hoặc sai checksum.
+- Chọn một execution policy cho các phiên mới trong Settings. Open Project
+  áp dụng quyền lên đúng thư mục được chọn. AppContainer xử lý các thao tác
+  shell, build và test khác mức quyền của Claude Code native trên Windows.
+- Automatic Web Inference và Golden Live vẫn BLOCKED. Tiếp tục nghiệm thu ở
+  cuộc trò chuyện ChatGPT có app và đối chiếu receipt qua tunnel.
+  [Ma trận Windows](ACCEPTANCE-REPORT.md#gateway-v8).
+
 ## Gateway Full Autonomous · 2026-12-06
 
 - Chế độ Read Only, Manual Approval và Full Autonomous được lưu theo

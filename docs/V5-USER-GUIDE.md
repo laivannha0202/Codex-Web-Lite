@@ -6,12 +6,18 @@ Trên máy đã thiết lập shortcut **GPT Web Gateway - Codex Web Lite**, m�
 
 Tại GitHub Actions, lấy artifact `gpt-web-gateway-<commit>` của lượt CI đã đạt hoặc tự build một lần bằng `go run ./scripts/release -gateway-only`. Sau đó mở EXE hoặc shortcut để sử dụng.
 
-## Execution Mode
+## Open Project
 
-1. Mở shortcut Desktop. Trong **Execution Mode**, nhập đường dẫn tuyệt đối đến thư mục dự án và chọn chế độ. Dùng **Full Autonomous — Trusted Workspace** để cấp quyền ghi file và chạy lệnh cách ly cho dự án đó. Gateway lưu lựa chọn và nạp lại ở lần mở sau.
-2. Dùng lại tunnel và plugin **Codex Web Lite** hiện có. Khi bật **Auto reconnect**, Gateway tự nạp key từ DPAPI, kiểm tra binary, liveness, readiness, active polling và MCP Health. Xem trạng thái và công cụ vừa chạy trong **Hoạt động**. **Verify Runtime** dành cho diagnostics và tạo fixture nghiệm thu.
-3. Nếu dùng Claude Code, tạo một **API key** gắn với workspace đã chọn và cấu hình client theo mục **Claude Code** trên Dashboard một lần. Đây là key loopback của Gateway, tách với Runtime API Key của tunnel. Khóa cũ cấp trước khi có workspace cần được thay bằng khóa có scope. Route client là `chatgpt-web-manual`. Khi có yêu cầu, gửi nguyên prompt trong **Handoff** vào chat có plugin. ChatGPT dùng `task_context`, chạy các tool cần thiết và gọi `task_deliver` để hoàn tất yêu cầu đang chờ trong Claude Code. Prompt có sẵn mã lượt.
-4. Chọn **Stop All Tasks** để hủy các lượt và lệnh đang chạy. **Thu hồi quyền workspace** xóa workspace được thêm qua Dashboard. Với root đã khai báo ở dòng lệnh, nút này thu quyền ghi và chạy lệnh, chuyển root về Read Only. Lượt cũ hết hiệu lực khi đổi chế độ.
+1. Bấm **Open Project** và chọn thư mục cục bộ trong hộp thoại Windows. Gateway dùng đúng thư mục đã chọn, kể cả thư mục trống hoặc không có Git. Có thể mở đồng thời tối đa tám dự án có phạm vi riêng. Trong **Recent Projects**, bấm **Launch Claude Code** để mở lại.
+2. Gateway tìm Claude Code trên PATH và tại các vị trí cài native và WinGet. Khi cần, Gateway tải bản stable Windows x64 từ Anthropic, kiểm SHA-256 theo manifest, xác minh chữ ký Anthropic và chạy `claude --version`. Bản cài riêng nằm ở `claude-bin` trong thư mục dữ liệu Gateway. Có thể dùng `-install-claude` để kiểm tra hoặc cài trước khi mở dự án. [Cài đặt chính thức](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
+3. Mặc định phiên mới dùng **Read Only**. Chọn **Full Autonomous** trong **Settings** một lần nếu muốn áp dụng quyền ghi và chạy lệnh trong các thư mục được chọn sau đó. Khoá loopback sinh riêng cho mỗi phiên và hết hiệu lực khi phiên đóng. Gateway cấp cấu hình riêng cho tiến trình Claude Code và định tuyến công cụ qua Workspace Harness. [Cấu hình client qua gateway](https://code.claude.com/docs/en/llm-gateway).
+4. Gateway dùng lại tunnel, key DPAPI và plugin đã lưu. Khi trạng thái tunnel đạt liveness, readiness, active polling và MCP discovery, Gateway mở Claude Code trong terminal riêng. Xem **Settings → Diagnostics** khi cần kiểm tra kết nối hoặc tạo fixture live.
+5. Nhập yêu cầu trong terminal. Khi Gateway hiện yêu cầu trong **Web handoff thủ công**, gửi nguyên prompt vào chat có plugin. ChatGPT dùng `task_context` và gọi `task_deliver` để trả kết quả cho đúng phiên. Các quyền app của ChatGPT vẫn áp dụng. Suy luận Web tự động báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+6. **Stop All Tasks** đóng các phiên Claude Code do Gateway quản lý và hủy lượt đang chạy. **Recent Projects** giữ đường dẫn để mở lại. Các quyền workspace cũ và kiểm thử API key có thể quản lý trong Diagnostics.
+
+Trong **Settings**, dùng **Thêm menu Explorer** để đăng ký **Open with GPT Web Gateway** cho tài khoản Windows hiện tại. Chọn **Gỡ menu Explorer** khi cần. Trên Windows 11, menu này có thể nằm dưới **Show more options**. Có thể thả thư mục lên EXE hoặc shortcut trỏ thẳng đến EXE. Từ terminal dùng `GPT-Web-Gateway.exe -claude` để mở thư mục hiện tại hoặc `GPT-Web-Gateway.exe -project "D:\Projects\Project A"` để mở một thư mục cụ thể. Dùng cùng `-data-dir` với shortcut nếu shortcut đã chọn thư mục dữ liệu riêng.
+
+### Execution Mode
 
 | Chế độ | Quyền của Gateway |
 |---|---|
@@ -74,7 +80,7 @@ diff --git a/patch-target.txt b/patch-target.txt
 +after
 ```
 
-Sau khi nghiệm thu, dùng **Stop All Tasks** hoặc ngắt phiên thử. Với dự án thật, dùng workspace đã cấp quyền trong **Execution Mode**. Công cụ MCP chạy trong lượt handoff. **Automatic Web Inference** vẫn báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+Sau khi nghiệm thu, dùng **Stop All Tasks** hoặc ngắt phiên thử. Với dự án thật, chọn thư mục bằng **Open Project**. Công cụ MCP chạy trong lượt handoff.
 
 ## Cài đặt và cập nhật offline
 

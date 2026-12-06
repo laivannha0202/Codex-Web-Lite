@@ -1,11 +1,12 @@
 //go:build windows
 
-package dashboard
+package folderpicker
 
 import (
 	"context"
 	"errors"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -50,13 +51,19 @@ func (c com) release() {
 
 func init() { pickDirectory = pickDirectoryWindows }
 
+var activeDialog atomic.Bool
+
 func pickDirectoryWindows(ctx context.Context) (out string, err error) {
+	if !activeDialog.CompareAndSwap(false, true) {
+		return "", errors.New("the Windows folder picker is already open")
+	}
 	type result struct {
 		path string
 		err  error
 	}
 	done := make(chan result, 1)
 	go func() {
+		defer activeDialog.Store(false)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		p, err := openFolderDialog()
@@ -72,31 +79,31 @@ func pickDirectoryWindows(ctx context.Context) (out string, err error) {
 
 func openFolderDialog() (string, error) {
 	if err := ole32.Load(); err != nil {
-		return "", errPickerUnavailable
+		return "", ErrUnavailable
 	}
 	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2) // COINIT_APARTMENTTHREADED
-	if hr != 0 && hr != 0x80010106 {                       // RPC_E_CHANGED_MODE
-		return "", errors.New("the folder dialog needs the Windows shell; type the path instead")
+	if int32(hr) < 0 {
+		return "", ErrUnavailable
 	}
-	if hr == 0 {
-		defer ole32.NewProc("CoUninitialize").Call()
-	}
+	defer ole32.NewProc("CoUninitialize").Call()
 	var p unsafe.Pointer
 	r, _, _ := ole32.NewProc("CoCreateInstance").Call(
 		uintptr(unsafe.Pointer(&clsidFileOpenDialog)), 0, 1, // CLSCTX_INPROC_SERVER
 		uintptr(unsafe.Pointer(&iidFileOpenDialog)), uintptr(unsafe.Pointer(&p)),
 	)
 	if int32(r) < 0 || p == nil {
-		return "", errors.New("the Windows folder dialog could not start; type the path instead")
+		return "", ErrUnavailable
 	}
 	dlg := com{p}
 	defer dlg.release()
 	opts := uintptr(0)
-	if int32(dlg.call(10, uintptr(unsafe.Pointer(&opts)))) >= 0 {
-		dlg.call(9, opts|fosPickFolders|fosForceFileSystem|fosPathMustExist)
+	if int32(dlg.call(10, uintptr(unsafe.Pointer(&opts)))) < 0 || int32(dlg.call(9, opts|fosPickFolders|fosForceFileSystem|fosPathMustExist)) < 0 {
+		return "", ErrUnavailable
 	}
-	if int32(dlg.call(3, 0)) < 0 { // Show(parent 0): a cancelled dialog is an error code
-		return "", errPickerUnavailable
+	if hr := dlg.call(3, 0); uint32(hr) == 0x800704C7 { // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+		return "", ErrCancelled
+	} else if int32(hr) < 0 {
+		return "", ErrUnavailable
 	}
 	var item unsafe.Pointer
 	if int32(dlg.call(20, uintptr(unsafe.Pointer(&item)))) < 0 || item == nil {

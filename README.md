@@ -1,18 +1,20 @@
 # Codex Web Lite — ChatGPT Web làm nguồn suy luận cho Codex native
 
 **GPT Web Gateway cho Windows x64** dùng plugin **Codex Web Lite** qua Secure
-MCP Tunnel. Mở shortcut Desktop, chọn thư mục dự án và lưu **Full Autonomous —
-Trusted Workspace** trong **Execution Mode**. Gateway áp dụng quyền đã lưu ở
-các phiên sau. Lượt đủ quyền ghi file, áp dụng patch và chạy shell, Go build,
-Go test trong AppContainer mà không chờ phê duyệt Gateway. **Stop All Tasks**
-hủy lượt hiện tại. **Thu hồi quyền workspace** hủy lượt và quyền đã lưu.
+MCP Tunnel. Mở shortcut Desktop, bấm **Open Project** rồi chọn thư mục trong
+hộp thoại Windows. Gateway tìm Claude Code hoặc tải bản Windows x64 từ
+Anthropic, kiểm tra chữ ký và mở một phiên tại thư mục đã chọn khi tunnel
+sẵn sàng. **Recent Projects** mở lại thư mục đã dùng. Trong **Settings**, chọn
+**Full Autonomous** một lần để áp dụng cho các phiên mới. Shell, Go build và
+Go test chạy qua AppContainer khi bộ công cụ tương ứng khả dụng. **Stop All
+Tasks** hủy yêu cầu và đóng các phiên Claude Code do Gateway mở.
 
 Trong luồng Claude Code, gửi nguyên prompt handoff vào ChatGPT Web một lần mỗi
 lượt. Prompt chứa mã lượt do Gateway cấp. Plugin lấy ngữ cảnh, gọi công cụ và
 trả kết quả qua `task_deliver`. ChatGPT áp dụng quyền app riêng. Tuyến suy luận
 Web tự động vẫn báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
-[Hướng dẫn sử dụng](docs/V5-USER-GUIDE.md#execution-mode) ·
-[Báo cáo nghiệm thu](docs/ACCEPTANCE-REPORT.md#gateway-full-autonomous).
+[Hướng dẫn sử dụng](docs/V5-USER-GUIDE.md#open-project) ·
+[Báo cáo nghiệm thu](docs/ACCEPTANCE-REPORT.md#gateway-v8).
 
 Biên bản V3 ghi kết quả Claude Code thật với provider fixture và tuyến
 ChatGPT Plan thử nghiệm trước đây.

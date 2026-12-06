@@ -58,6 +58,7 @@ type Server struct {
 	diagnostics      *slog.Logger
 	secure           *secureTunnel
 	claudeSeen       atomic.Bool
+	projects         *projectRuntime
 }
 
 // SetDiagnostics enables redacted browser diagnostics before serving.
@@ -78,6 +79,9 @@ func (s *Server) authorizedAccount() string {
 }
 
 func (s *Server) hasClientKeyLocked() bool {
+	if s.projects != nil && len(s.projects.keys) != 0 {
+		return true
+	}
 	account := s.authorizedAccount()
 	for _, key := range s.keys {
 		if _, ok := s.clientWorkspace(key); key.Account == account && ok {
@@ -151,6 +155,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/stop", s.adminStop)
 	mux.HandleFunc("POST /admin/harness/approval", s.adminHarnessApproval)
 	mux.HandleFunc("POST /admin/execution", s.adminExecution)
+	mux.HandleFunc("POST /admin/project", s.adminProject)
+	mux.HandleFunc("GET /admin/projects/live", s.adminProjectLive)
+	mux.HandleFunc("POST /native/project", s.nativeProjectRequest)
 	mux.HandleFunc("GET /admin/live", s.adminLive)
 	mux.HandleFunc("GET /admin/handoffs", s.adminHandoffs)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))
@@ -215,9 +222,22 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 			key = bearer
 		}
 		s.mu.Lock()
-		client, allowed := s.keys[sha256.Sum256([]byte(key))]
+		digest := sha256.Sum256([]byte(key))
+		client, allowed := s.keys[digest]
 		selected, scopeOK := s.clientWorkspace(client)
+		var project *projectSession
+		if s.projects != nil {
+			project = s.projects.keys[digest]
+		}
 		s.mu.Unlock()
+		ctx := r.Context()
+		if project != nil && project.ctx.Err() == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(project.ctx, cancel)()
+			allowed, scopeOK, selected = true, true, project.workspace
+		}
 		if !allowed {
 			writeRequestError(w, r, 401, "authentication_error", "INVALID_API_KEY", "Invalid gateway credential.")
 			return
@@ -230,7 +250,7 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 			writeRequestError(w, r, 403, "permission_error", "KEY_WORKSPACE_MISMATCH", "This client credential is bound to a workspace that is unavailable.")
 			return
 		}
-		ctx := context.WithValue(r.Context(), planAccountKey{}, client.Account)
+		ctx = context.WithValue(ctx, planAccountKey{}, client.Account)
 		if selected.root != nil {
 			ctx = context.WithValue(ctx, harnessWorkspaceKey{}, selected)
 		}

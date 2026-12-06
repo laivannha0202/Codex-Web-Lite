@@ -1,9 +1,10 @@
 package dashboard
 
 import (
-	"context"
 	"errors"
 	"net/http"
+
+	"github.com/laivannha0202/codex-web-lite/internal/folderpicker"
 )
 
 // pickFolder asks the desktop for a directory. On Windows that is the native
@@ -16,9 +17,9 @@ func (s *Server) pickFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.picking.Store(false)
-	path, err := pickDirectory(r.Context())
+	path, err := folderpicker.Pick(r.Context())
 	if err != nil {
-		if errors.Is(err, errPickerUnavailable) {
+		if errors.Is(err, folderpicker.ErrUnavailable) {
 			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": err.Error()})
 			return
 		}
@@ -26,11 +27,4 @@ func (s *Server) pickFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"path": path})
-}
-
-var errPickerUnavailable = errors.New("no native folder picker on this system; type the path instead")
-
-// pickDirectory is replaced per build target.
-var pickDirectory = func(context.Context) (string, error) {
-	return "", errPickerUnavailable
 }

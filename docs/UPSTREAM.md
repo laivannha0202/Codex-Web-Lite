@@ -1,5 +1,21 @@
 # Upstream research and compatibility ledger
 
+## Gateway V8
+
+- Native Claude Code documents a per-user Windows installer, a versioned
+  release manifest with SHA-256 per platform and a Windows executable signed
+  by Anthropic, PBC. Gateway checks the manifest and the Windows trust result
+  before running the version probe. [Official setup](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
+- The isolated launcher uses the documented local endpoint and credential
+  variables and the CLI options for bare startup, strict MCP configuration
+  and the built-in tool list. Interactive bare mode requires at least `2.1.286`.
+  The hosted plugin calls Gateway tools over its
+  existing tunnel. Anthropic documents third-party gateways and limits its
+  support to Claude models. [Gateway compatibility](https://code.claude.com/docs/en/llm-gateway) · [CLI flags](https://code.claude.com/docs/en/cli-reference).
+- V8 reuses the pinned Web handoff and turn-scope design below. The remote
+  Codex-Web-Lite `HEAD` was `0582aa0b18f81ea57458f1cac3a73d91297fdc71` at
+  the V8 check. The local implementation already included `b7129a4`.
+
 ## Gateway Full Autonomous
 
 - At release `v6.2.1`, commit `7e18e5217b468393b84dbd648fb26def90f468f1`, the MIT reference uses turn-scoped ownership, cancellation and capability retirement. Its Full Harness asks the operator to configure the connector's ChatGPT action permissions. The reference `--auto-approve-tool-calls` clicks each eligible browser prompt once. Gateway implements standing consent in its Go tool policy and relies on the ChatGPT-supported permission controls for the app. [Pinned broker](https://raw.githubusercontent.com/miuuyy/codex-chatgpt-web/7e18e5217b468393b84dbd648fb26def90f468f1/src/adapters/chatgpt-web/turn-broker.ts) · [Release](https://github.com/miuuyy/codex-chatgpt-web/releases/tag/v6.2.1) · [App permissions](https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt).

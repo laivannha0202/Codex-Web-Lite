@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -52,11 +53,12 @@ type secureTunnel struct {
 	vault     *secret.Store
 	approvals *approval.Engine
 
-	mu         sync.Mutex
-	run        *secureTunnelRun
-	logs       []string
-	fault      string
-	installing bool
+	mu          sync.Mutex
+	run         *secureTunnelRun
+	logs        []string
+	fault       string
+	installing  bool
+	installDone chan struct{}
 }
 
 type secureTunnelRun struct {
@@ -92,18 +94,33 @@ func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) 
 		approvals = approval.NewSilent()
 		s.harnessApprovals = approvals
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	c := &secureTunnel{ctx: ctx, dir: dir, server: s, vault: vault, approvals: approvals}
 	s.secure = c
-	s.workspaceRunner, _ = proc.NewAppContainer(filepath.Join(dir, "command-scratch"), goRoot)
+	scratch := filepath.Join(dir, "command-scratch")
+	s.workspaceRunner, _ = proc.NewAppContainer(scratch, goRoot)
+	if s.workspaceRunner == nil && goRoot != "" {
+		c.addLogLocked("Không dùng được Go root đã cấu hình. AppContainer sẽ kiểm tra lại khả năng chạy shell.")
+		s.workspaceRunner, _ = proc.NewAppContainer(scratch, "")
+	}
 	s.restoreExecution()
 	if saved := s.settings.SecureTunnel; saved != nil && saved.Restore {
 		c.mu.Lock()
-		if err := c.launchLocked(*saved); err != nil {
+		if err := c.launchLocked(*saved); runtime.GOOS == "windows" && errors.Is(err, errSecureTunnelClient) {
+			c.installLocked(true)
+		} else if err != nil {
 			c.fault = err.Error()
 		}
 		c.mu.Unlock()
 	}
 	return func() {
+		cancel()
+		c.mu.Lock()
+		installDone := c.installDone
+		c.mu.Unlock()
+		if installDone != nil {
+			<-installDone
+		}
 		c.stopAndWait()
 		s.mu.Lock()
 		if grant := s.settings.Execution[defaultHarnessWorkspace]; grant.Path != "" && s.manual != nil && s.manual.workspaceRequired {
@@ -115,6 +132,8 @@ func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) 
 		}
 	}, nil
 }
+
+var errSecureTunnelClient = errors.New("tunnel-client chưa sẵn sàng")
 
 func (c *secureTunnel) saveLocked(settings secureTunnelSettings) error {
 	s := c.server
@@ -155,7 +174,7 @@ func (c *secureTunnel) launchLocked(settings secureTunnelSettings) error {
 	}
 	bin, err := tunnel.WindowsClient(c.dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errSecureTunnelClient, err)
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	run := &secureTunnelRun{ctx: ctx, stop: cancel, done: make(chan struct{}), health: tunnel.Status{State: "starting"}}
@@ -306,7 +325,13 @@ func (c *secureTunnel) install() error {
 		c.addLogLocked("Đã tìm thấy tunnel-client cài sẵn. Connect Harness sẽ kiểm tra CLI help.")
 		return nil
 	}
+	c.installLocked(false)
+	return nil
+}
+
+func (c *secureTunnel) installLocked(restore bool) {
 	c.installing, c.fault = true, ""
+	c.installDone = make(chan struct{})
 	c.addLogLocked("Đang tải bản tunnel-client Windows x64 chính thức.")
 	go func() {
 		ctx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
@@ -314,6 +339,8 @@ func (c *secureTunnel) install() error {
 		_, err := tunnel.InstallWindowsClient(ctx, c.dir)
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		close(c.installDone)
+		c.installDone = nil
 		c.installing = false
 		if err != nil {
 			c.fault = err.Error()
@@ -321,8 +348,17 @@ func (c *secureTunnel) install() error {
 			return
 		}
 		c.addLogLocked("Đã xác minh SHA-256 và cài đặt tunnel-client v0.0.22 Windows x64.")
+		if restore && c.ctx.Err() == nil {
+			c.server.mu.Lock()
+			saved := c.server.settings.SecureTunnel
+			c.server.mu.Unlock()
+			if saved != nil && saved.Restore {
+				if err := c.launchLocked(*saved); err != nil {
+					c.fault = err.Error()
+				}
+			}
+		}
 	}()
-	return nil
 }
 
 func (c *secureTunnel) disconnect() error {

@@ -39,6 +39,7 @@ type manualProvider struct {
 	defaultWorkspace  harnessWorkspace
 	workspaceRequired bool
 	execution         map[string]executionGrant // keyed by admitted workspace scope
+	projects          map[string]bool           // active isolated project sessions
 }
 
 func (p *manualProvider) Capabilities() ProviderCapabilities {
@@ -48,7 +49,7 @@ func (p *manualProvider) Capabilities() ProviderCapabilities {
 		Mode: "manual_handoff", Authorization: "operator_handoff",
 		Ready: len(p.tasks) < maxTasks, ToolCalls: true, TokenCounting: "estimated",
 		GatewayReadHarness: p.readHarness,
-		GatewayHarness:     p.fullHarness,
+		GatewayHarness:     p.fullHarness || len(p.projects) != 0,
 	}
 }
 
@@ -68,11 +69,13 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	selected, bound := ctx.Value(harnessWorkspaceKey{}).(harnessWorkspace)
+	project := bound && p.projects[selected.scope]
+	fullHarness := p.fullHarness || project
 	if p.workspaceRequired {
-		if !p.fullHarness {
+		if !fullHarness && len(p.projects) == 0 {
 			return nil, webUnavailable()
 		}
-		if !bound || selected.scope != p.defaultWorkspace.scope {
+		if !project && (!bound || selected.scope != p.defaultWorkspace.scope) {
 			return nil, &inferenceError{403, "KEY_WORKSPACE_MISMATCH", "Use a key bound to the configured Gateway workspace."}
 		}
 	}
@@ -80,7 +83,7 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		return nil, &inferenceError{429, "GATEWAY_BUSY", "All manual handoff slots are occupied."}
 	}
 	var capability string
-	if p.readHarness || p.fullHarness {
+	if p.readHarness || fullHarness {
 		if req.ToolChoice != nil && (req.ToolChoice.Type == "any" || req.ToolChoice.Type == "tool") {
 			return nil, &inferenceError{400, "CLIENT_TOOLS_UNAVAILABLE", "The Gateway-owned harness returns text to the client."}
 		}
@@ -88,7 +91,7 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		capability = token()
 	}
 	instructions := "Manual handoff. Use the request below as conversation context. Return only a JSON array. For text use {\"type\":\"text\",\"text\":\"...\"}."
-	if p.fullHarness {
+	if fullHarness {
 		instructions = "Manual handoff using the Gateway MCP harness. Use task_context with the turn capability below and pass it to every workspace tool. Finish once with task_deliver. Your turn: " + capability
 	} else if p.readHarness {
 		instructions = "Gateway read harness. Use the configured MCP connection and pass this exact turn capability to task_context, read_file, and task_deliver. Finish with task_deliver and a text answer. Turn capability: " + capability
@@ -106,7 +109,7 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 	}{req.Model, req.Messages, req.System, req.Tools, req.ToolChoice, req.StopSequences, req.MaxTokens}, "", "  ")
 	t := &task{ID: "msg_" + token(), Prompt: instructions + "\n\n" + string(data), request: req,
 		result: make(chan handoffResult, 1), context: ctx, capability: capability, input: string(data)}
-	if p.fullHarness {
+	if fullHarness {
 		t.workspace = p.defaultWorkspace
 		if bound {
 			t.workspace = selected

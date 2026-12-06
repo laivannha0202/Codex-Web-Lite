@@ -86,7 +86,7 @@ func dashboardWorkspaceAllowed(root string) bool {
 	if home != "" && within(root, home) {
 		return false
 	}
-	for _, key := range []string{"LOCALAPPDATA", "APPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)"} {
+	for _, key := range []string{"LOCALAPPDATA", "APPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"} {
 		if path := os.Getenv(key); path != "" && (within(root, path) || within(path, root)) {
 			return false
 		}
@@ -223,11 +223,18 @@ func (s *Server) adminExecution(w http.ResponseWriter, r *http.Request) {
 	}
 	action := r.PostForm.Get("action")
 	if action == "stop-all" {
+		s.mu.Lock()
+		if s.projects != nil {
+			for _, session := range s.projects.sessions {
+				session.cancel()
+			}
+		}
 		if s.manual != nil {
 			s.manual.mu.Lock()
 			s.manual.cancelLocked("")
 			s.manual.mu.Unlock()
 		}
+		s.mu.Unlock()
 		if s.secure != nil {
 			s.secure.mu.Lock()
 			if run := s.secure.run; run != nil {
@@ -242,5 +249,9 @@ func (s *Server) adminExecution(w http.ResponseWriter, r *http.Request) {
 		s.renderAdminView(w, r, http.StatusConflict, adminPage{ExecutionError: err.Error()})
 		return
 	}
-	http.Redirect(w, r, "/#execution", http.StatusSeeOther)
+	target := "/#execution"
+	if action == "stop-all" && s.projects != nil {
+		target = "/#projects"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }

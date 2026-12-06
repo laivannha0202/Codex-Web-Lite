@@ -255,3 +255,48 @@ SHA-256 `63fe1196c28d0f61991161ca7db828b2fba2ade3cdd2f3939a3ddfd8a7971310`.
 Bản preview mới nằm tại `dist/gateway/GPT-Web-Gateway.exe`. Bằng chứng native
 Windows, fixture, các cổng live và trạng thái T01–T60 được ghi riêng trong
 [V3 acceptance report](V3-ACCEPTANCE-REPORT.md).
+# Gateway V8
+
+Nghiệm thu Windows 10/11 x64 ngày 2026-12-06, dùng Go `1.27.4`.
+`PASS` luôn đi kèm phạm vi máy cục bộ hoặc fixture. Việc cài client thật và
+loopback hoạt động không xác nhận suy luận GPT live.
+
+| Ca | Kết quả | Bằng chứng |
+|---|---|---|
+| T01–T03 | PASS · Windows | Installer dùng thư mục Gateway mới. Tải bản stable `2.1.332` từ Anthropic, xác minh SHA-256 theo manifest, PE amd64, Authenticode và `claude --version`. PATH, vị trí native và WinGet là các nguồn tìm bản đã cài. |
+| T04–T05 | PASS · fixture với Claude Code thật | `TestManagedClaudeProfileUsesLocalMessages` chạy Claude Code qua `/v1/messages` loopback, model `chatgpt-web-manual` và key Gateway. Fixture nhận SSE, không nhận native tool nào. `TestOpenProjectsKeepIndependentKeysTurnsAndRecentState` chứng minh key được cấp tự động và chỉ tồn tại trong phiên. |
+| T06 | PASS · Windows | Nút Open Project mở hộp thoại Select Folder của Windows. Chọn thư mục fixture trên D: trả về Dashboard và tạo profile phiên Claude Code riêng. |
+| T07–T11 | PASS · Windows và fixture | EXE mở đồng thời hai console Claude Code `2.1.332` cho thư mục trống, không có Git trên C: và D:. Fixture đối chiếu working directory, khóa và file ghi cho từng turn. Bài kiểm Windows console xác minh stdin/stdout/stderr và working directory ở tiến trình con. |
+| T12 | PASS · tích hợp Windows cục bộ | Menu `Open with GPT Web Gateway` đã đăng ký trong HKCU với `-project "%1"`. Lệnh native dùng data directory đã lưu, và instance đang chạy tiếp nhận hai yêu cầu mở thư mục trên ổ C: và D:. Chưa kiểm thao tác chuột phải bằng tay. |
+| T13–T16 | PASS · Windows và fixture | Recent Projects mở lại thư mục C: trong Claude Code thật. Hai console dùng policy Full Autonomous đã lưu. Fixture đối chiếu khóa mới, hai turn ghi kết quả riêng và restart giữ metadata mà khóa cũ nhận 401. |
+| T17 | PASS · tunnel thật | Gateway mở từ shortcut dùng lại cấu hình hiện tại và báo active polling. Khả năng tự cài lại tunnel-client khi bị thiếu chưa đo với tunnel thật. |
+| T18–T22 | PASS · fixture | Workspace harness đo quyền đọc, ghi, từ chối traversal và loại trừ đường dẫn credential. `TestPackagedGatewayAppContainer` kiểm shell, Go build/test, credential, mạng và cây tiến trình. Lời gọi Full Autonomous đủ policy hoàn tất trước thời hạn của hàng chờ. |
+| T23 | PASS · Windows và fixture | Stop All Tasks đóng console thật khởi chạy từ Folder Picker và Recent Projects. Fixture thu hồi turn đồng thời và hủy các request. Bài kiểm console Windows xác minh hủy Job Object. |
+| T24–T25 | PASS · fixture | Claude Code thật dùng route Messages loopback và trả marker từ provider fixture. Tuyến Web thực thi handoff tới cuộc trò chuyện do người vận hành chọn và không có provider thay thế. |
+| T26–T28 | PASS · fixture | Vào Open Project một lần cho mỗi thư mục, tự chọn lại policy đã lưu, cấu hình process riêng và cấp key tự động. |
+| T29 | PASS · Windows | Shortcut Desktop giữ tham số hiện có và mở Dashboard V8 sau khi Gateway cũ dừng. Trang loopback có Open Project và báo `AUTOMATIC_WEB_BACKEND_BLOCKED`. |
+| T30 | BLOCKED · Golden Live | Chưa có tích hợp Web inference tự động được cấp quyền và xác minh. Bài kiểm Claude Code dùng phản hồi fixture, và bài kiểm tunnel chỉ xác nhận transport. |
+
+Kéo thả thư mục lên EXE hoặc shortcut dùng cùng đường dẫn native với
+`-project`. Kéo thả vào trang Dashboard đang mở và subagents native trong
+phiên Web handoff hiện là **NOT SUPPORTED**. Trạng thái tài khoản ChatGPT
+được xem trong hồ sơ trình duyệt người dùng.
+
+### Kiểm tra Go và release
+
+- `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...` và
+  `go test -race ./...` trên Windows. Hai fuzz target `FuzzPatchPaths` và
+  `FuzzReadFileWindow` chạy 3 giây mỗi target.
+- `CGO_ENABLED=0 go build -trimpath ./...` trên Windows, Linux và macOS cho
+  amd64/arm64. `go run ./scripts/release` tạo `dist/gateway/GPT-Web-Gateway.exe`
+  và SHA-256 kiểm khớp `dist/gateway/SHA256SUMS`.
+- `cwl mcp-probe --invoke workspace_status` trả đủ 19 tools và HTTP smoke
+  xác minh health cùng yêu cầu bearer. `TestCodexConsumesPlanProxy` và
+  `TestCodexConsumesWebHandoff` chạy Codex thật với provider fixture, gồm giao
+  `task_deliver` qua MCP và phương án CLI. Hai kết quả không xác minh tài
+  khoản Plan live.
+- Go coverage đo statements. Package `cmd/gpt-web-gateway` đạt 37,6% và
+  `internal/gateway` đạt 68,5%. Coverage của `projects.go` đạt 65,5%, và
+  `claude_install.go` đạt 51,0%. Folder Picker chưa được đo tự động. Mục
+  tiêu 95% của kỹ năng `coverage-check` chưa đạt. Go coverprofile không cung
+  cấp số đo branch coverage riêng.

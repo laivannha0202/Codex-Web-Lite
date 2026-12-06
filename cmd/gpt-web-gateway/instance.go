@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -66,6 +67,42 @@ func openRunningDashboard(ctx context.Context, dir string, open func(string) err
 		return errors.New("exit the previous Gateway version before starting this build")
 	}
 	return open(gateway.DesktopBootstrapURL(active.Address, active.Proof))
+}
+
+func openRunningProject(ctx context.Context, dir, path string) error {
+	active, err := findRunningInstance(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if !active.Bootstrap {
+		return errors.New("exit the previous Gateway version before opening a project")
+	}
+	body, err := json.Marshal(struct{ Path string }{path})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+active.Address+"/native/project", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+active.Proof)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	res, err := client.Do(req)
+	if err != nil {
+		return errors.New("running Gateway did not accept the project request")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusConflict {
+		message, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return errors.New(strings.TrimSpace(string(message)))
+	}
+	if res.StatusCode != http.StatusAccepted {
+		return errors.New("running Gateway does not support Open Project")
+	}
+	return nil
 }
 
 func findRunningInstance(ctx context.Context, dir string) (instance, error) {

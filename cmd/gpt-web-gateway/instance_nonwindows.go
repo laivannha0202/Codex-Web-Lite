@@ -29,6 +29,10 @@ func openAdmin(string) error { return errors.New("GPT Web Gateway requires Windo
 
 func openWebProfile(string) error { return errors.New("GPT Web Gateway requires Windows x64") }
 
+func configureExplorer(string, string, string) error {
+	return errors.New("Explorer integration requires Windows x64")
+}
+
 func defaultInstallDir() (string, error) {
 	return "", errors.New("GPT Web Gateway requires Windows x64")
 }
