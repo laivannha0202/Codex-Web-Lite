@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sys/windows"
 
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/gateway"
 	"github.com/laivannha0202/codex-web-lite/internal/proc"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
@@ -91,13 +92,13 @@ func TestPackagedGatewayAppContainer(t *testing.T) {
 	}
 	control.Close()
 	const bearer = "gateway-runtime-test-mcp-only-0123456789"
-	args := []string{"-provider", "manual", "-workspace-harness", work, "-harness-exec", "-harness-root", "disabled=" + disabled,
+	args := []string{"-provider", "manual", "-workspace-harness", work, "-harness-exec", "-harness-write", "-harness-root", "disabled=" + disabled,
 		"-data-dir", data, "-listen", "127.0.0.1:0", "-no-browser"}
 	goRoot := os.Getenv("CWL_GATEWAY_COMMAND_GO_ROOT")
 	if goRoot != "" {
 		args = append(args, "-harness-go-root", goRoot)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(proc.ChildEnv(), "GATEWAY_MCP_TOKEN="+bearer, "GATEWAY_TEST_SECRET=ENV_CONTROL_VALUE")
@@ -244,16 +245,6 @@ func TestPackagedGatewayAppContainer(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	if goRoot != "" {
-		for _, tool := range []string{"run_build", "run_tests"} {
-			reply, id = start(tool, "", 115)
-			decision(id, "allow", 303)
-			result := commandTestResult(t, <-reply)
-			if result.ExitCode != 0 || !result.Sandboxed || (tool == "run_tests" && !strings.Contains(result.Output, "gateway.appcontainer.fixture")) {
-				t.Fatalf("%s through packaged Gateway: %+v", tool, result)
-			}
-		}
-	}
 	long := `probe.exe -test.run=^TestGatewayAppContainerWorker$ -- wait`
 	reply, id = start("run_command", long, 3)
 	decision(id, "allow", 303)
@@ -291,6 +282,65 @@ func TestPackagedGatewayAppContainer(t *testing.T) {
 		}
 		return ""
 	})
+	admin("POST", "/admin/execution", url.Values{"action": {"save"}, "workspace": {"default"}, "mode": {config.PolicyAutonomous}}, 303)
+	turn, finish = newTurn("default")
+	defer finish()
+	autoTool := func(name string, args map[string]any, refused bool) {
+		t.Helper()
+		args["turn"] = turn
+		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		reply, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || reply.IsError != refused {
+			t.Fatalf("autonomous %s (refused=%t): %v", name, refused, err)
+		}
+	}
+	autoTool("write_file", map[string]any{"path": "auto.txt", "content": "before\n"}, false)
+	autoTool("create_file", map[string]any{"path": "new.txt", "content": "first\n"}, false)
+	autoTool("apply_patch", map[string]any{"apply": true, "patch": "diff --git a/auto.txt b/auto.txt\n--- a/auto.txt\n+++ b/auto.txt\n@@ -1 +1 @@\n-before\n+after\n"}, false)
+	if data, err := os.ReadFile(filepath.Join(work, "auto.txt")); err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != "after\n" {
+		t.Fatalf("autonomous patch did not change the real file: %q, %v", data, err)
+	}
+	autoTool("write_file", map[string]any{"path": "../outside.txt", "content": "forbidden"}, true)
+	autoCommand := func(tool, command string, seconds int) workspace.CommandResult {
+		t.Helper()
+		reply, err := call(tool, turn, command, seconds)
+		result := commandTestResult(t, answer{reply, err})
+		if result.ExitCode != 0 || !result.Sandboxed {
+			t.Fatalf("autonomous %s did not run in the sandbox: %+v", tool, result)
+		}
+		t.Logf("autonomous %s finished in %d ms", tool, result.DurationMS)
+		return result
+	}
+	if output := autoCommand("run_command", command, 10).Output; !strings.Contains(output, "WORKER_BOUNDARY_OK") {
+		t.Fatal("autonomous AppContainer boundary check failed")
+	}
+	autoTool("run_command", map[string]any{"command": command, "timeout_seconds": 10}, true)
+	if goRoot != "" {
+		autoCommand("run_build", "", 115)
+		autoTool("write_file", map[string]any{"path": "app.go", "content": "package fixture\nfunc Value() int { return 0 }\n"}, false)
+		reply, err := call("run_tests", turn, "", 115)
+		failed := commandTestResult(t, answer{reply, err})
+		if failed.ExitCode != 1 || !failed.Sandboxed || !strings.Contains(failed.Output, "wrong value") {
+			t.Fatalf("expected the isolated project test to report the broken code: %+v", failed)
+		}
+		autoTool("run_tests", map[string]any{"timeout_seconds": 115}, true)
+		autoTool("write_file", map[string]any{"path": "app.go", "content": "package fixture\nfunc Value() int { return 6 * 7 }\n"}, false)
+		if output := autoCommand("run_tests", "", 115).Output; !strings.Contains(output, "gateway.appcontainer.fixture") {
+			t.Fatal("autonomous test retry returned no test output")
+		}
+	}
+	if html := admin("GET", "/admin/live", nil, 200); !strings.Contains(html, "run_command") || strings.Contains(html, "Phê duyệt thao tác workspace") {
+		t.Fatal("autonomous tools were not reflected in live activity or left an approval pending")
+	}
+	admin("POST", "/admin/execution", url.Values{"action": {"revoke"}, "workspace": {"default"}}, 303)
+	autoTool("session_status", map[string]any{}, true)
+	turn, finish = newTurn("default")
+	defer finish()
+	autoTool("write_file", map[string]any{"path": "forbidden.txt", "content": "revoked"}, true)
+	autoTool("list_files", map[string]any{}, false)
+	admin("POST", "/admin/execution", url.Values{"action": {"stop-all"}}, 303)
+	autoTool("session_status", map[string]any{}, true)
 	admin("POST", "/admin/stop", url.Values{"action": {"stop"}}, 202)
 	select {
 	case err := <-exit:

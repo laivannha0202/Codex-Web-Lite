@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +22,7 @@ type task struct {
 	toolsCtx   context.Context
 	stopTools  context.CancelFunc
 	mutations  map[string]struct{} // guarded by manualProvider.mu
+	revision   atomic.Uint64
 	workspace  harnessWorkspace
 }
 
@@ -30,11 +32,13 @@ type handoffResult struct {
 }
 
 type manualProvider struct {
-	mu               sync.Mutex
-	tasks            map[string]*task
-	readHarness      bool
-	fullHarness      bool
-	defaultWorkspace harnessWorkspace
+	mu                sync.Mutex
+	tasks             map[string]*task
+	readHarness       bool
+	fullHarness       bool
+	defaultWorkspace  harnessWorkspace
+	workspaceRequired bool
+	execution         map[string]executionGrant // keyed by admitted workspace scope
 }
 
 func (p *manualProvider) Capabilities() ProviderCapabilities {
@@ -63,6 +67,15 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	selected, bound := ctx.Value(harnessWorkspaceKey{}).(harnessWorkspace)
+	if p.workspaceRequired {
+		if !p.fullHarness {
+			return nil, webUnavailable()
+		}
+		if !bound || selected.scope != p.defaultWorkspace.scope {
+			return nil, &inferenceError{403, "KEY_WORKSPACE_MISMATCH", "Use a key bound to the configured Gateway workspace."}
+		}
+	}
 	if len(p.tasks) >= maxTasks {
 		return nil, &inferenceError{429, "GATEWAY_BUSY", "All manual handoff slots are occupied."}
 	}
@@ -95,8 +108,11 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		result: make(chan handoffResult, 1), context: ctx, capability: capability, input: string(data)}
 	if p.fullHarness {
 		t.workspace = p.defaultWorkspace
-		if selected, ok := ctx.Value(harnessWorkspaceKey{}).(harnessWorkspace); ok {
+		if bound {
 			t.workspace = selected
+		}
+		if grant, ok := p.execution[t.workspace.scope]; ok {
+			t.workspace = grant.apply(t.workspace)
 		}
 		t.toolsCtx, t.stopTools = context.WithCancel(ctx)
 		t.mutations = make(map[string]struct{})
@@ -108,6 +124,10 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 func (p *manualProvider) complete(t *task, result handoffResult) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.completeLocked(t, result)
+}
+
+func (p *manualProvider) completeLocked(t *task, result handoffResult) bool {
 	if p.tasks[t.ID] != t || t.context.Err() != nil {
 		return false
 	}
@@ -117,6 +137,15 @@ func (p *manualProvider) complete(t *task, result handoffResult) bool {
 	}
 	t.result <- result
 	return true
+}
+
+func (p *manualProvider) cancelLocked(scope string) {
+	result := handoffResult{err: &inferenceError{503, "HANDOFF_CANCELLED", "The operator cancelled the manual handoff."}}
+	for _, t := range p.tasks {
+		if scope == "" || t.workspace.scope == scope {
+			p.completeLocked(t, result)
+		}
+	}
 }
 
 type manualTurn struct {

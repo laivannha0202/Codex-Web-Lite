@@ -32,26 +32,43 @@ func (s *Server) adminWebProfile(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/#chatgpt-web", http.StatusSeeOther)
 }
 
-type blockedWebProvider struct{}
+type blockedWebProvider struct{ handoff *manualProvider }
 
 // NewWeb serves the Web Dashboard and reports the missing automatic Web route.
 // The browser owns the user's web session. This provider holds no model grant.
 func NewWeb(host, bootstrapKey string, timeout time.Duration) (*Server, error) {
-	return NewWithProvider(host, bootstrapKey, timeout, blockedWebProvider{})
+	p := &manualProvider{tasks: make(map[string]*task), workspaceRequired: true}
+	s, err := NewWithProvider(host, bootstrapKey, timeout, blockedWebProvider{handoff: p})
+	if err != nil {
+		return nil, err
+	}
+	s.manual = p
+	return s, nil
 }
 
-func (blockedWebProvider) Capabilities() ProviderCapabilities {
+func (p blockedWebProvider) Capabilities() ProviderCapabilities {
+	if caps := p.handoff.Capabilities(); caps.GatewayHarness {
+		return caps
+	}
 	return ProviderCapabilities{Mode: "chatgpt_web", Authorization: automaticWebBlocked, TokenCounting: "unavailable"}
 }
 
-func (blockedWebProvider) Models() []Model { return nil }
-
-func (blockedWebProvider) Open(context.Context, InferenceRequest) (Turn, error) {
-	return nil, webUnavailable()
+func (p blockedWebProvider) Models() []Model {
+	if p.Capabilities().GatewayHarness {
+		return p.handoff.Models()
+	}
+	return nil
 }
 
-func (blockedWebProvider) CountTokens(context.Context, InferenceRequest) (int, error) {
-	return 0, webUnavailable()
+func (p blockedWebProvider) Open(ctx context.Context, req InferenceRequest) (Turn, error) {
+	return p.handoff.Open(ctx, req)
+}
+
+func (p blockedWebProvider) CountTokens(ctx context.Context, req InferenceRequest) (int, error) {
+	if !p.Capabilities().GatewayHarness {
+		return 0, webUnavailable()
+	}
+	return p.handoff.CountTokens(ctx, req)
 }
 
 func webUnavailable() *inferenceError {
@@ -60,8 +77,8 @@ func webUnavailable() *inferenceError {
 }
 
 func (s *Server) blockedWeb() bool {
-	_, blocked := s.provider.(blockedWebProvider)
-	return blocked
+	p, web := s.provider.(blockedWebProvider)
+	return web && !p.Capabilities().GatewayHarness
 }
 
 func (s *Server) inferenceEndpoint(next http.HandlerFunc) http.HandlerFunc {

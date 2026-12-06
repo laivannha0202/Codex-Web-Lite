@@ -1,11 +1,48 @@
 # Nghiệm thu CWL 0.6.2-rc.1 · 2026-12-03
 
+## Gateway Full Autonomous
+
+Windows x64, Go 1.27.4. Dashboard tiếp tục dùng phiên localhost có CSRF và
+lưu Runtime API Key của tunnel trong DPAPI. Handoff đưa mã lượt vào nguyên
+prompt và chuyển kết quả về client qua `task_deliver`.
+
+### Kiểm tra local và fixture
+
+| Hạng mục | Trạng thái | Bằng chứng |
+|---|---|---|
+| Manual Approval, Full Autonomous và nhiều lời gọi ghi liên tiếp qua Secure MCP | PASS | `TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof` dùng MCP HTTP với ingress giả lập, ghi và patch file thật, từ chối replay, path vượt scope và lượt hết hạn. Full Autonomous hoàn tất thao tác mà không cần quyết định Dashboard. |
+| Khôi phục, dừng tác vụ và thu hồi quyền | PASS | `TestDashboardRestoresAndRevokesTrustedWorkspace` lưu rồi mở lại state, từ chối POST khác origin, kiểm tra key theo scope và thu hồi lượt. Cấp lại cùng path không khôi phục key cũ. |
+| Kiểm tra module, vet và regression | PASS | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test -count=1 ./...` và `go test -race -count=1 ./...`. |
+| Fuzz parser | PASS | Fuzz 3 giây cho cả `FuzzPatchPaths` và `FuzzReadFileWindow` trên Windows. |
+| Release và cross-build | PASS | `go run ./scripts/release`, sau đó phát hành lại Gateway bằng `-gateway-only`. `go build -trimpath ./...` với CGO=0 đạt trên Windows, Linux và Darwin cho amd64/arm64. Runtime chỉ kiểm trên Windows x64. |
+| EXE và shortcut Desktop | PASS | Shortcut hiện có mở EXE, giữ đường dẫn dữ liệu và đối số. `GET /health` trả 200 và `AUTOMATIC_WEB_BACKEND_BLOCKED`. SHA-256 khớp manifest, `1aa03a5bbce0be38e05c0f8f385d44b5e11846930e6c2e5ad9964e70ed4677ac`. |
+| Coding loop trong EXE Windows x64 | PASS | `TestPackagedGatewayAppContainer` chạy bản EXE phát hành trong 107,49 giây. Manual yêu cầu quyết định Dashboard. Full Autonomous chạy write, create, patch, shell, Go build, test thất bại do lỗi fixture, sửa file rồi test lại thành công. Không có POST phê duyệt cho chuỗi tự động. |
+| Cách ly, credential và dọn tiến trình | PASS | Cùng test EXE dùng canary cho file ngoài scope và biến bí mật, junction, hardlink, loopback và process con. Xác minh workspace gốc giữ nguyên trước các ghi từ shell, replay bị từ chối, hủy và timeout dọn process. |
+| MCP tool server độc lập | PASS | `go build -trimpath ./cmd/cwl`, `cwl mcp-probe --invoke workspace_status` trả 19 tool và 14 read-only. Suite HTTP kiểm health, bearer và biên import với model provider. |
+| Plan và Web handoff | PASS-MOCK | Codex CLI thật với services fixture. `TestCodexConsumesPlanProxy` và `TestCodexConsumesWebHandoff` đều exit 0. Web handoff nghiệm thu cả `task_deliver` và CLI fallback. |
+| Coverage | Dưới 95% | Go đo statement coverage. Lượt thử theo package đo Gateway 64,0% và MCP server 42,2%. Không có số branch coverage từ Go coverprofile. |
+
+### Tài khoản và công cụ thật
+
+| Hạng mục | Trạng thái | Bằng chứng hoặc điều kiện |
+|---|---|---|
+| Tunnel tự kết nối khi mở shortcut | PASS | Bản Windows đang bàn giao dùng cấu hình và key DPAPI hiện có. Official tunnel-client trả liveness 200, readiness 200 và metric về poll thành công gần nhất. Đây là bằng chứng transport. |
+| `read_file`, `workspace_status`, `list_files`, `search_files`, `git_status` | PASS theo báo cáo của người vận hành | Kết quả của phiên bản trước. Chưa chạy lại trong phiên nghiệm thu này. |
+| `write_file`, `create_file`, `apply_patch`, `run_command`, `run_build`, `run_tests` | BLOCKED | Cần chạy plugin Codex Web Lite trong cuộc chat của người vận hành, với fixture Full Autonomous và đối chiếu nội dung thực, exit code, output. |
+| ChatGPT app cho phép thực thi thường trực | BLOCKED | Tùy loại tài khoản, quyền kết nối và quản trị workspace. Full Autonomous áp dụng cho hàng chờ của Gateway. |
+| Automatic Web Inference và Golden Live | BLOCKED | Cần tích hợp Web được cấp quyền cho việc gửi prompt tự động và một lượt coding thật. Web handoff hiện cần người vận hành gửi nguyên prompt. |
+| Browser auto-click, sandbox toàn máy, chuyển sang paid API | NOT SUPPORTED | Hành vi thực thi dùng MCP và AppContainer. Gateway báo `AUTOMATIC_WEB_BACKEND_BLOCKED` với tuyến Web tự động. |
+
+[Quy trình nghiệm thu live](V5-USER-GUIDE.md#mcp--secure-tunnel) ·
+[Checkpoint](V5-RESUME.md).
+
 ## Gateway P0 Secure MCP Tunnel
 
-Windows x64, Go 1.27.4, tiếp từ `ddf4a32`. Các fixture mô phỏng control plane
-hoặc lượt gọi của plugin trên loopback. [Hướng dẫn vận hành](V5-USER-GUIDE.md#mcp--secure-tunnel).
+Gateway V6 trên Windows x64, Go 1.27.4. Mốc hosted ghi ở `0582aa0`. Bản sửa
+tiếp theo tập trung vào thời hạn fixture, discovery và xác nhận từng tool.
+[Hướng dẫn vận hành](V5-USER-GUIDE.md#mcp--secure-tunnel).
 
-### Kiểm tra cục bộ và fixture
+### Kiểm tra trước bản sửa tại `0582aa0`
 
 | Gate | Kết quả | Bằng chứng |
 |---|---|---|
@@ -19,14 +56,30 @@ hoặc lượt gọi của plugin trên loopback. [Hướng dẫn vận hành](V
 | Kiểm tra không cần tài khoản | PASS | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...`, `go test -race ./...`, fuzz 3 giây cho hai parser, cross-build CGO=0, `go build -trimpath ./cmd/cwl` và `cwl mcp-probe --invoke workspace_status`. Codex SIWC smoke dùng upstream mock. |
 | Provider Web handoff | PASS | Codex thật, `cwl install --profile-only` với hai home cô lập. `TestCodexConsumesWebHandoff` hoàn thành một lượt fixture qua MCP `task_deliver` và một lượt qua `claim` / `push` / `finish`. |
 
+### Kiểm tra bản sửa trên fixture Windows x64
+
+| Gate | Kết quả | Bằng chứng |
+|---|---|---|
+| Verify Runtime và thu hồi `turn` | PASS | `TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof` kiểm hạn 30 phút, giữ fixture còn hạn, thay workspace và challenge sau khi hủy context mô phỏng hết hạn, dọn thư mục cũ, từ chối mã cũ, form cũ và phê duyệt còn chờ. |
+| Phân biệt các mốc và duyệt ghi | PASS | Cùng test xác minh polling, catalog loopback và `server/discover` chưa đủ để ghi nhận catalog qua tunnel. Chỉ `tools/list` trả công cụ mới đánh dấu discovery. Lượt đọc với catalog cached chứng minh Full Harness. Dòng thử thách phải khớp để xác nhận. Ghi cần duyệt Dashboard. Kiểm tra diff với `apply: false` không tạo kết quả ghi. |
+| Bảo vệ key | PASS | `TestSecureTunnelDashboardKeepsRuntimeKeyOutOfStateAndHTML` trên Windows. |
+| Regression Go và cross-build | PASS | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, unit/integration và race trên Windows amd64. Fuzz `FuzzPatchPaths` và `FuzzReadFileWindow` trong 3 giây. CWL CGO=0 build trên Windows, Linux và Darwin cho amd64/arm64. |
+| MCP HTTP và binary tunnel chính thức | PASS | `mcp-probe --invoke workspace_status` trả 19 tool, 14 read-only. `TestHTTPListenerRequiresTokenAndAnswersHealth` và `TestToolServerCannotReachTheModelProvider` đạt. `TestOfficialManagedClientPollsFixture` dùng binary thật với control plane giả lập. |
+| EXE thử và AppContainer | PASS | `go build -trimpath` tạo `bin/GPT-Web-Gateway-mcp-verify.exe` với SHA-256 `8355c23106bf10bf669d69eecd6079f588126b1a9551847f1bfa028bd1d463e9`. `TestPackagedGatewayAppContainer` chạy shell, Go build và Go test qua EXE này với phê duyệt Dashboard và kiểm cách ly, đạt trong lượt chạy riêng 74 giây. Lần chạy cùng các cross-build hết thời gian ở bước Go test. |
+| Plan smoke sẵn có | PASS-MOCK | `TestCodexConsumesPlanProxy` chạy Codex CLI thật với upstream loopback giả lập. |
+| Web Handoff smoke sẵn có | FAIL | `TestCodexConsumesWebHandoff` hết thời gian trước khi Codex đưa yêu cầu vào hàng đợi. Kiểm duyệt tự động chặn chạy lại vì nằm ngoài phạm vi nghiệm thu tunnel. |
+
 ### Tài khoản, plugin và công cụ thật
 
 | Gate | Kết quả | Điều kiện nghiệm thu |
 |---|---|---|
 | Secure Tunnel Connected, Tunnels Read + Use | PASS | Runtime key đã lưu bằng DPAPI và đã bật khôi phục kết nối. Dashboard ghi nhận Tunnels Read, Tunnels Use, liveness, readiness và active polling. `/health/control-plane` của tunnel-client thật trả trạng thái `polling` và `ok`. |
-| Plugin, workspace association, quyền Allow all và schema đã lưu | BLOCKED | Cần đối chiếu cấu hình plugin đang dùng và workspace trong Platform/ChatGPT. |
-| Discovery của plugin và MCP Full Harness Connected | BLOCKED | Gateway trả tool inventory qua loopback. Tunnel-client báo `not_observed` cho MCP, chưa thấy initialize hoặc tools/list do phía hosted chuyển xuống. |
-| `workspace_status`, `list_files`, `read_file`, `search_files`, `git_status`, `write_file`, `apply_patch`, `run_command`, `run_build`, `run_tests` | BLOCKED | Verify Runtime đã tạo workspace và file thử, nhưng Gateway chưa ghi nhận receipt `read_file` từ plugin ChatGPT Web. |
+| Plugin, workspace association và schema đã lưu | BLOCKED | Cấu hình Gateway từ shortcut có tên Codex Web Lite và Tunnel ID hợp lệ. Trường Organization và ChatGPT Workspace tùy chọn đang trống. Cần đối chiếu phía plugin trong workspace đích, gồm Tunnel ID, Authorization, Tool Inventory và các action được bật. |
+| Plugin Discovery | BLOCKED | Fixture trả catalog qua tunnel giả lập. Mốc hosted `0582aa0` chưa quan sát discovery. Chờ `tools/list` do phía ChatGPT chuyển xuống và đối chiếu catalog phía plugin. |
+| MCP Full Harness Connected | BLOCKED | Chờ Gateway trả kết quả đọc khớp thử thách qua tunnel thật. |
+| Live Tool Verified · `read_file` | BLOCKED | Chờ kết quả đọc qua tunnel thật và người vận hành đối chiếu dòng trong ChatGPT Web. |
+| Live tool sau `read_file` · `write_file`, `apply_patch`, `run_command`, `run_build`, `run_tests` | BLOCKED | Cần kết quả và xác nhận riêng từng tool trên fixture. Ghi và lệnh cần Dashboard phê duyệt từng lần. |
+| Live tool đọc bổ sung · `workspace_status`, `list_files`, `search_files`, `git_status` | BLOCKED | Chờ lượt gọi và đối chiếu riêng trong ChatGPT Web. |
 | Automatic Web Inference và Golden Live | BLOCKED | Secure Tunnel là transport MCP. Gateway tiếp tục báo `AUTOMATIC_WEB_BACKEND_BLOCKED`. |
 
 ## Nghiệm thu riêng của GPT Web Gateway V6 · 2026-12-06

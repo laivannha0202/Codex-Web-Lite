@@ -1,5 +1,10 @@
 # Upstream research and compatibility ledger
 
+## Gateway Full Autonomous
+
+- At release `v6.2.1`, commit `7e18e5217b468393b84dbd648fb26def90f468f1`, the MIT reference uses turn-scoped ownership, cancellation and capability retirement. Its Full Harness asks the operator to configure the connector's ChatGPT action permissions. The reference `--auto-approve-tool-calls` clicks each eligible browser prompt once. Gateway implements standing consent in its Go tool policy and relies on the ChatGPT-supported permission controls for the app. [Pinned broker](https://raw.githubusercontent.com/miuuyy/codex-chatgpt-web/7e18e5217b468393b84dbd648fb26def90f468f1/src/adapters/chatgpt-web/turn-broker.ts) · [Release](https://github.com/miuuyy/codex-chatgpt-web/releases/tag/v6.2.1) · [App permissions](https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt).
+- Gateway resolves the workspace, execution policy and exact active turn on each MCP call. An operator's authenticated Dashboard consent authorizes that workspace, and the AppContainer runner retains the disposable snapshot and Job Object boundaries. Secure Tunnel startup checks its official runtime and local MCP catalog. ChatGPT invocation is verified separately with a fixture receipt.
+
 ## Gateway P0 Secure MCP Tunnel
 
 - `miuuyy/codex-chatgpt-web` at `7e18e5217b468393b84dbd648fb26def90f468f1`. Read Full Harness and MCP Setup in the README, `src/tunnel.ts`, `src/tunnel-service.ts`, and the runtime/connector checks in `launcher/electron/main.cjs`. The launcher pins its outbound client and checks transport readiness before verifying the connector. Its manual path keeps connector selection in the operator's chat. The Go Gateway uses the existing turn broker and verifies the selected plugin with an operator-corroborated MCP receipt. [Pinned upstream](https://github.com/miuuyy/codex-chatgpt-web/tree/7e18e5217b468393b84dbd648fb26def90f468f1).

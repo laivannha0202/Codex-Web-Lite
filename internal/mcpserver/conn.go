@@ -83,11 +83,12 @@ const connectorInstructions = "cwl is the local coding tool server for the codin
 type turnKey struct{}
 
 type turnCtx struct {
-	handle  string
-	n       int64
-	trusted bool
-	write   bool
-	exec    bool
+	handle      string
+	n           int64
+	trusted     bool
+	write       bool
+	exec        bool
+	recordWrite func()
 }
 
 // turnOf returns the turn this call is bound to, or the refusal the model reads.
@@ -230,6 +231,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			return nil, nil, res, func() {}
 		}
 		t.trusted, t.write, t.exec = turn.Trusted, turn.Policy.Write, turn.Policy.Exec
+		t.recordWrite = turn.RecordWorkspaceWrite
 		return w, t, nil, func() { _ = w.Close() }
 	}
 	// gate is the operator's consent for one side effect. A trusted turn runs its
@@ -249,6 +251,9 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		}
 		accepted := false
 		if turn.ClaimMutation != nil {
+			if e.tool == "run_build" || e.tool == "run_tests" {
+				e.bind = append(e.bind, turn.WorkspaceRevision)
+			}
 			finish, ok := turn.ClaimMutation(approval.Digest(e.bind...))
 			if !ok {
 				return denyResult(errors.New("this operation is already pending or accepted, or the turn's mutation limit was reached"))
@@ -402,7 +407,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		if t.exec {
 			switch {
 			case w.Policy.AppContainer != nil:
-				pol += ", commands use a temporary AppContainer workspace copy after each Dashboard approval"
+				pol += ", commands use a temporary AppContainer workspace copy"
 			case w.Contained():
 				pol += ", command execution enabled inside the operator's Codex sandbox"
 			default:
@@ -410,7 +415,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			}
 		}
 		return structured(map[string]any{
-			"root": w.Root, "policy": pol, "write": t.write, "exec": t.exec,
+			"root": w.Root, "policy": pol, "write": t.write, "exec": t.exec, "trusted": t.trusted,
 			"max_output": w.MaxOut, "max_read": w.MaxRead,
 			"command_timeout_s": int64(workspace.DefaultTimeout / time.Second),
 			"os":                runtime.GOOS + "/" + runtime.GOARCH,
@@ -446,6 +451,9 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		if err != nil {
 			return toolError(err)
 		}
+		if in.Apply && t.recordWrite != nil {
+			t.recordWrite()
+		}
 		return structured(res)
 	})
 
@@ -468,6 +476,9 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		res, err := w.WriteFile(ctx, in.Path, in.Content, createOnly, in.ParentDirs)
 		if err != nil {
 			return toolError(err)
+		}
+		if t.recordWrite != nil {
+			t.recordWrite()
 		}
 		return structured(res)
 	}
@@ -653,7 +664,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		defer done()
 		return structured(map[string]any{
 			"turn": t.handle[:8] + "…", "root": w.Root,
-			"write": t.write, "exec": t.exec,
+			"write": t.write, "exec": t.exec, "trusted": t.trusted,
 			"turn_calls": t.n, "catalog": ToolCatalogVersion,
 		})
 	})
@@ -723,7 +734,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 func approvalSource(approvals *approval.Engine, trust Trust) string {
 	switch {
 	case trust.LocalApprovalOnly && approvals != nil:
-		return "local Dashboard approval for each mutation"
+		return "per-turn workspace policy: standing consent for trusted autonomous turns; local Dashboard for manual approval"
 	case trust.LocalApprovalOnly:
 		return "local Dashboard approval unavailable; mutations are off"
 	case trust.Trusted:

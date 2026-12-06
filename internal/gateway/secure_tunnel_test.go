@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
 )
 
 func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
@@ -30,27 +33,61 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 	}
 	defer closeTunnel()
 	c := s.secure
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	run := &secureTunnelRun{ctx: ctx}
-	fixture, err := c.newFixture(run, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fixture.close()
-	run.fixture = fixture
+	run := &secureTunnelRun{ctx: t.Context(), worker: new(tunnel.Supervisor),
+		health: tunnel.Status{HealthOK: true, ReadyOK: true, Polled: true}}
 	c.run = run
-	defer func() { c.run = nil }()
+	defer func() {
+		if run.probeDone != nil {
+			<-run.probeDone
+		}
+		if run.fixture != nil {
+			run.fixture.close()
+		}
+		c.run = nil
+	}()
 	ts := httptest.NewUnstartedServer(nil)
 	local, remote := token(), token()
 	ts.Config.Handler = c.secureMCPHandler(run, nil, ts.Listener.Addr().String(), local, remote)
 	ts.Start()
 	defer ts.Close()
+	manager, err := NewMCPManager(ts.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.bearer, run.inspection = local, manager
+	verify := func(mode string) *tunnelFixture {
+		t.Helper()
+		if err := c.verify(mode); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-run.probeDone:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if run.fixture == nil || !c.view().FixtureActive {
+			t.Fatal("Verify Runtime did not create an active fixture")
+		}
+		return run.fixture
+	}
+	fixture := verify(config.PolicyManual)
+	if deadline, ok := fixture.turn.task.context.Deadline(); !ok || time.Until(deadline) > fixtureTTL || time.Until(deadline) < 29*time.Minute {
+		t.Fatal("fixture does not have a thirty-minute expiry")
+	}
+	if view := c.view(); !view.Connected || !view.MCPReady || view.PluginDiscovery || view.FullHarness || view.Live {
+		t.Fatal("loopback inventory and polling were not kept separate from forwarded evidence")
+	}
+	if verify(config.PolicyManual) != fixture {
+		t.Fatal("Verify Runtime replaced an active fixture")
+	}
 	connect := func(bearer string) *mcp.ClientSession {
 		t.Helper()
 		peer := mcp.NewClient(&mcp.Implementation{Name: "synthetic-tunnel-test", Version: "1"}, nil)
 		session, err := peer.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp",
-			HTTPClient: &http.Client{Transport: fixtureBearer(bearer)}, DisableStandaloneSSE: true}, nil)
+			HTTPClient: &http.Client{Transport: fixtureBearer(bearer)}, DisableStandaloneSSE: true},
+			&mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,25 +104,35 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 	if res, err := localSession.CallTool(ctx, reading); err != nil || !res.IsError {
 		t.Fatalf("discovery credential invoked a tool: %v", err)
 	}
-	if err := c.confirm(fixture.challenge, true, true, []string{"run_tests"}); err == nil {
+	if err := c.confirm(fixture.turn.ID(), fixture.challenge, true, true, []string{"run_tests"}); err == nil {
 		t.Fatal("accepted the challenge without a forwarded read")
 	}
 	remoteSession := connect(remote)
 	defer remoteSession.Close()
-	if _, err := remoteSession.ListTools(ctx, nil); err != nil || !c.view().PluginDiscovery || c.view().Live {
-		t.Fatalf("forwarded discovery did not remain distinct from live verification: %v", err)
+	if c.view().PluginDiscovery {
+		t.Fatal("server/discover capability handshake was reported as a catalog response")
 	}
-	if res, err := remoteSession.CallTool(ctx, reading); err != nil || res.IsError || c.view().Live {
-		t.Fatalf("forwarded read did not require operator corroboration: %v", err)
+	if _, err := remoteSession.ListTools(ctx, nil); err != nil || !c.view().PluginDiscovery || c.view().FullHarness || c.view().Live {
+		t.Fatalf("forwarded discovery was counted as a tool invocation: %v", err)
 	}
-	if err := c.confirm("incorrect", true, true, nil); err == nil {
+	// A client using a cached catalog can invoke before a fresh tools/list.
+	c.mu.Lock()
+	run.discovery = time.Time{}
+	c.mu.Unlock()
+	if res, err := remoteSession.CallTool(ctx, reading); err != nil || res.IsError {
+		t.Fatalf("forwarded read failed: %v", err)
+	}
+	if view := c.view(); view.PluginDiscovery || !view.FullHarness || view.Live {
+		t.Fatal("forwarded read must prove the harness independently of discovery and operator confirmation")
+	}
+	if err := c.confirm(fixture.turn.ID(), "incorrect", true, true, nil); err == nil {
 		t.Fatal("accepted a mismatched challenge")
 	}
-	if err := c.confirm(fixture.challenge, true, true, []string{"run_tests"}); err != nil {
+	if err := c.confirm(fixture.turn.ID(), fixture.challenge, true, true, []string{"run_tests"}); err != nil {
 		t.Fatal(err)
 	}
 	view := c.view()
-	if !view.Live || !view.Association || slices.ContainsFunc(view.Tools, func(v secureToolStatus) bool {
+	if !view.Live || !view.PluginMatch || slices.ContainsFunc(view.Tools, func(v secureToolStatus) bool {
 		return v.Confirmed && v.Name != "read_file"
 	}) {
 		t.Fatal("operator confirmation did not require a receipt for each tool")
@@ -101,17 +148,18 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 		}
 		response <- err
 	}()
-	var approvalID string
-	for ctx.Err() == nil {
-		if pending := c.approvals.List(); len(pending) == 1 {
-			approvalID = pending[0].ID
-			break
+	waitForApproval := func() string {
+		t.Helper()
+		for ctx.Err() == nil {
+			if pending := c.approvals.List(); len(pending) == 1 {
+				return pending[0].ID
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if approvalID == "" {
 		t.Fatal("forwarded write did not request approval")
+		return ""
 	}
+	approvalID := waitForApproval()
 	if _, err := os.Stat(filepath.Join(fixture.path, "live-note.txt")); !os.IsNotExist(err) {
 		t.Fatal("forwarded write executed before approval")
 	}
@@ -120,11 +168,99 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 	if decision.Code != http.StatusSeeOther || <-response != nil {
 		t.Fatal("Dashboard did not approve the forward-mutation fixture")
 	}
-	if err := c.confirm("", true, false, []string{"write_file"}); err != nil {
+	if err := c.confirm(fixture.turn.ID(), "", true, false, []string{"write_file"}); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(c.view().Tools, func(v secureToolStatus) bool { return v.Name == "write_file" && v.Confirmed }) {
 		t.Fatal("the confirmed write receipt was not retained")
+	}
+
+	if fixture.git {
+		patch := &mcp.CallToolParams{Name: "apply_patch", Arguments: map[string]any{
+			"turn": fixture.turn.task.capability, "apply": false,
+			"patch": "diff --git a/patch-target.txt b/patch-target.txt\n--- a/patch-target.txt\n+++ b/patch-target.txt\n@@ -1 +1 @@\n-before\n+after\n",
+		}}
+		if res, err := remoteSession.CallTool(ctx, patch); err != nil || res.IsError {
+			t.Fatalf("patch check failed: %v", err)
+		}
+		if slices.ContainsFunc(c.view().Tools, func(v secureToolStatus) bool { return v.Name == "apply_patch" && v.Observed }) {
+			t.Fatal("patch check was recorded as a mutation")
+		}
+	}
+
+	// Trigger the same context cancellation that the expiry timer delivers,
+	// with an approval still pending for the retiring workspace.
+	pendingWrite := make(chan bool, 1)
+	go func() {
+		res, err := remoteSession.CallTool(ctx, &mcp.CallToolParams{Name: "write_file", Arguments: map[string]string{
+			"turn": fixture.turn.task.capability, "path": "pending.txt", "content": "must not be written",
+		}})
+		pendingWrite <- err == nil && res.IsError
+	}()
+	staleApproval := waitForApproval()
+	fixture.cancel()
+	if expired := c.view(); expired.FixtureActive || expired.Prompt != "" {
+		t.Fatal("the expired capability is still shown")
+	}
+	if err := c.confirm(fixture.turn.ID(), "", true, false, nil); err == nil {
+		t.Fatal("accepted a confirmation after expiry")
+	}
+	replacement := verify(config.PolicyManual)
+	if replacement.path == fixture.path || replacement.turn.task.capability == fixture.turn.task.capability || replacement.challenge == fixture.challenge {
+		t.Fatal("replacement reused the fixture workspace, challenge or capability")
+	}
+	if _, err := os.Stat(fixture.path); !os.IsNotExist(err) {
+		t.Fatal("retired workspace was not removed")
+	}
+	select {
+	case refused := <-pendingWrite:
+		if !refused {
+			t.Fatal("expiry did not refuse the pending write")
+		}
+	case <-ctx.Done():
+		t.Fatal("pending write did not end at expiry")
+	}
+	decision = form(t, s, "/admin/harness/approval", fixtureAdminCookie(t, s),
+		url.Values{"action": {"allow"}, "id": {staleApproval}}, s.origin)
+	if decision.Code != http.StatusConflict {
+		t.Fatal("expired approval could still be accepted")
+	}
+	if res, err := remoteSession.CallTool(ctx, reading); err != nil || !res.IsError {
+		t.Fatalf("retired capability was not rejected: %v", err)
+	}
+	reading.Arguments = map[string]string{"turn": replacement.turn.task.capability, "path": fixtureFile}
+	if res, err := remoteSession.CallTool(ctx, reading); err != nil || res.IsError {
+		t.Fatalf("replacement capability could not read the new fixture: %v", err)
+	}
+	if err := c.confirm(fixture.turn.ID(), replacement.challenge, true, false, nil); err == nil || c.view().Live {
+		t.Fatal("stale confirmation was attributed to the replacement fixture")
+	}
+	autonomous := verify(config.PolicyAutonomous)
+	if autonomous == replacement || replacement.active() {
+		t.Fatal("mode change retained a stale fixture capability")
+	}
+	autoCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	call := func(name string, args map[string]any, refused bool) {
+		t.Helper()
+		args["turn"] = autonomous.turn.task.capability
+		result, err := remoteSession.CallTool(autoCtx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || result.IsError != refused || len(c.approvals.List()) != 0 {
+			t.Fatalf("%s did not follow autonomous policy (refused=%t): %v", name, refused, err)
+		}
+	}
+	call("write_file", map[string]any{"path": "live-note.txt", "content": "mcp ok"}, false)
+	call("write_file", map[string]any{"path": "live-note.txt", "content": "mcp ok"}, true)
+	call("create_file", map[string]any{"path": "live-create.txt", "content": "mcp created"}, false)
+	call("create_file", map[string]any{"path": "../outside.txt", "content": "outside"}, true)
+	if autonomous.git {
+		call("apply_patch", map[string]any{"apply": true, "patch": "diff --git a/patch-target.txt b/patch-target.txt\n--- a/patch-target.txt\n+++ b/patch-target.txt\n@@ -1 +1 @@\n-before\n+after\n"}, false)
+		if data, err := os.ReadFile(filepath.Join(autonomous.path, "patch-target.txt")); err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != "after\n" {
+			t.Fatalf("autonomous patch was not written: %q, %v", data, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(autonomous.path, "live-create.txt")); err != nil || string(data) != "mcp created" {
+		t.Fatalf("autonomous create was not written: %v", err)
 	}
 }
 

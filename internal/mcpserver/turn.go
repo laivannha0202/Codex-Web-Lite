@@ -38,6 +38,10 @@ type Turn struct {
 	// Call the returned function with false to release a claim that never ran.
 	Context       context.Context
 	ClaimMutation func(string) (finish func(accepted bool), ok bool)
+	// Build and test may repeat after a successful workspace edit. The
+	// revision is server-owned; the client cannot use it to replay a shell call.
+	WorkspaceRevision    uint64
+	RecordWorkspaceWrite func()
 	// OpenWorkspace uses an admitted root handle when the host keeps one open.
 	OpenWorkspace func(workspace.Policy) (*workspace.Workspace, error)
 }

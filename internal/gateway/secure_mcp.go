@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,10 +20,13 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
-const fixtureFile = "secure-tunnel-check.txt"
+const (
+	fixtureFile = "secure-tunnel-check.txt"
+	fixtureTTL  = 30 * time.Minute
+)
 
 var liveTools = []string{"workspace_status", "list_files", "read_file", "search_files", "git_status",
-	"write_file", "apply_patch", "run_command", "run_build", "run_tests"}
+	"write_file", "create_file", "apply_patch", "run_command", "run_build", "run_tests"}
 
 type tunnelFixture struct {
 	turn      *manualTurn
@@ -31,17 +35,21 @@ type tunnelFixture struct {
 	challenge string
 	cancel    context.CancelFunc
 	git       bool
+	calls     sync.WaitGroup // Add under secureTunnel.mu while the fixture is active.
 
 	// Guarded by secureTunnel.mu.
-	hits       map[string]time.Time
-	confirmed  map[string]time.Time
-	readProof  bool
-	associated bool
+	hits      map[string]time.Time
+	confirmed map[string]time.Time
+}
+
+func (f *tunnelFixture) active() bool {
+	return f.turn.task.toolsCtx.Err() == nil
 }
 
 func (f *tunnelFixture) close() {
 	f.cancel()
 	f.turn.Close()
+	f.calls.Wait()
 	_ = f.root.root.Close()
 	_ = os.RemoveAll(f.path)
 }
@@ -57,10 +65,19 @@ type tunnelTurnSource struct {
 func (src tunnelTurnSource) source(handle string) *readHarness {
 	src.secure.mu.Lock()
 	defer src.secure.mu.Unlock()
+	if src.run.ctx.Err() != nil {
+		return nil
+	}
 	if f := src.run.fixture; f != nil && equalSecret(f.turn.task.capability, handle) {
+		if !f.active() {
+			return nil
+		}
 		return &readHarness{provider: f.turn.provider, workspace: f.root.root}
 	}
-	return src.base
+	if src.base != nil && src.base.provider.Capabilities().GatewayHarness {
+		return src.base
+	}
+	return nil
 }
 
 func (src tunnelTurnSource) Bind(ctx context.Context, handle string) (mcpserver.Turn, bool) {
@@ -94,19 +111,22 @@ func equalSecret(a, b string) bool {
 
 func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppContainer, host, local, remote string) http.Handler {
 	src := tunnelTurnSource{secure: c, run: run}
-	if p := c.server.manual; p != nil && p.fullHarness {
+	if p := c.server.manual; p != nil {
 		src.base = &readHarness{provider: p}
 	}
 	peer := mcpserver.NewConnServer(src, c.approvals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: true})
+	peer.AddReceivingMiddleware(c.server.observeTools(src, true))
 	var anyExec, anyGo bool
 	if runner != nil {
 		anyExec, anyGo = true, runner.SupportsGo()
 	}
+	c.server.mu.Lock()
 	for _, scope := range c.server.harnessRoots {
 		if scope.runner != nil {
 			anyExec, anyGo = true, anyGo || scope.runner.SupportsGo()
 		}
 	}
+	c.server.mu.Unlock()
 	if !anyExec {
 		peer.RemoveTools("run_command")
 	}
@@ -119,16 +139,33 @@ func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppCo
 			if method == "tools/call" && !remote {
 				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Discovery access only."}}}, nil
 			}
+			var fixture *tunnelFixture
+			var args fixtureCallArgs
+			call, _ := req.(*mcp.CallToolRequest)
+			if remote && call != nil && call.Params != nil && json.Unmarshal(call.Params.Arguments, &args) == nil {
+				c.mu.Lock()
+				if f := run.fixture; f != nil && f.active() && equalSecret(f.turn.task.capability, args.Turn) {
+					fixture = f
+					fixture.calls.Add(1)
+				}
+				c.mu.Unlock()
+			}
+			if fixture != nil {
+				defer fixture.calls.Done()
+			}
 			result, err := next(ctx, method, req)
 			if remote && err == nil && result != nil {
-				if method == "tools/list" || method == "server/discover" {
+				if catalog, ok := result.(*mcp.ListToolsResult); ok && len(catalog.Tools) != 0 {
 					c.mu.Lock()
+					if run.discovery.IsZero() {
+						c.addLogLocked("Gateway đã trả catalog MCP qua tunnel.")
+					}
 					run.discovery = time.Now()
 					c.mu.Unlock()
 				}
-				if call, ok := req.(*mcp.CallToolRequest); ok {
+				if fixture != nil {
 					if reply, ok := result.(*mcp.CallToolResult); ok && !reply.IsError {
-						c.recordTunnelCall(run, call, reply)
+						c.recordTunnelCall(run, fixture, call.Params.Name, args, reply)
 					}
 				}
 			}
@@ -148,9 +185,9 @@ func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppCo
 			http.Error(w, "MCP bearer required", http.StatusUnauthorized)
 			return
 		}
-		value, _ := strings.CutPrefix(auth[0], "Bearer ")
+		value, bearer := strings.CutPrefix(auth[0], "Bearer ")
 		viaTunnel := equalSecret(remote, value)
-		if !viaTunnel && !equalSecret(local, value) {
+		if !bearer || (!viaTunnel && !equalSecret(local, value)) {
 			http.Error(w, "MCP bearer required", http.StatusUnauthorized)
 			return
 		}
@@ -167,18 +204,13 @@ func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppCo
 	})
 }
 
-func (c *secureTunnel) recordTunnelCall(run *secureTunnelRun, call *mcp.CallToolRequest, reply *mcp.CallToolResult) {
-	if call.Params == nil {
-		return
-	}
-	name := call.Params.Name
-	var args struct {
-		Turn string `json:"turn"`
-		Path string `json:"path"`
-	}
-	if json.Unmarshal(call.Params.Arguments, &args) != nil {
-		return
-	}
+type fixtureCallArgs struct {
+	Turn  string          `json:"turn"`
+	Path  json.RawMessage `json:"path"`
+	Apply json.RawMessage `json:"apply"`
+}
+
+func (c *secureTunnel) recordTunnelCall(run *secureTunnelRun, f *tunnelFixture, name string, args fixtureCallArgs, reply *mcp.CallToolResult) {
 	switch name {
 	case "run_command", "run_build", "run_tests":
 		data, _ := json.Marshal(reply.StructuredContent)
@@ -189,17 +221,21 @@ func (c *secureTunnel) recordTunnelCall(run *secureTunnelRun, call *mcp.CallTool
 			return
 		}
 	case "read_file":
-		if args.Path != fixtureFile {
+		var path string
+		if json.Unmarshal(args.Path, &path) != nil || path != fixtureFile {
 			return
 		}
-	case "workspace_status", "list_files", "search_files", "git_status", "write_file", "apply_patch":
+	case "apply_patch":
+		if string(args.Apply) != "true" {
+			return
+		}
+	case "workspace_status", "list_files", "search_files", "git_status", "write_file", "create_file":
 	default:
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	f := run.fixture
-	if f == nil || !equalSecret(f.turn.task.capability, args.Turn) {
+	if run.fixture != f || !f.active() {
 		return
 	}
 	if name == "read_file" {
@@ -213,7 +249,7 @@ func (c *secureTunnel) recordTunnelCall(run *secureTunnelRun, call *mcp.CallTool
 		if !matched {
 			return
 		}
-		f.readProof = true
+		run.fixtureRead = true
 	}
 	if f.hits[name].IsZero() {
 		f.hits[name] = time.Now()
@@ -221,7 +257,7 @@ func (c *secureTunnel) recordTunnelCall(run *secureTunnelRun, call *mcp.CallTool
 	}
 }
 
-func (c *secureTunnel) newFixture(run *secureTunnelRun, runner *proc.AppContainer) (*tunnelFixture, error) {
+func (c *secureTunnel) newFixture(run *secureTunnelRun, runner *proc.AppContainer, mode string) (*tunnelFixture, error) {
 	dir, err := os.MkdirTemp(filepath.Dir(c.dir), "cwl-mcp-fixture-")
 	if err != nil {
 		return nil, err
@@ -258,8 +294,9 @@ func (c *secureTunnel) newFixture(run *secureTunnelRun, runner *proc.AppContaine
 		return nil, err
 	}
 	entry.runner = runner
+	entry = (executionGrant{Mode: mode, Write: true, Exec: runner != nil}).apply(entry)
 	provider := &manualProvider{tasks: make(map[string]*task), fullHarness: true, defaultWorkspace: entry}
-	ctx, cancel := context.WithTimeout(run.ctx, 30*time.Minute)
+	ctx, cancel := context.WithTimeout(run.ctx, fixtureTTL)
 	turn, err := provider.Open(ctx, InferenceRequest{Model: Route})
 	if err != nil {
 		cancel()

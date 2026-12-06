@@ -32,6 +32,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <div class="layout"><nav aria-label="Quản trị">
 <a href="#overview">Tổng quan</a><a href="#models">Models</a><a href="#keys">API Keys</a>
 <a href="#chatgpt-web">ChatGPT Web</a>
+{{if .ExecutionEnabled}}<a href="#execution">Execution Mode</a>{{end}}
 {{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
 {{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>{{if .Secure}}<a href="#secure-tunnel">MCP &amp; Secure Tunnel</a>{{end}}
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
@@ -56,6 +57,28 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 {{end}}
 {{if .WebBlocked}}<p><code>{{.Capabilities.Authorization}}</code> · Chưa có tích hợp được cấp quyền để gửi yêu cầu suy luận tự động.</p>{{end}}
 </section>
+{{if .ExecutionEnabled}}<section id="execution"><h2>Execution Mode</h2>
+{{if .ExecutionError}}<p role="alert">{{.ExecutionError}}</p>{{end}}
+{{range .Execution}}
+<form method="post" action="/admin/execution">{{template "csrf" $.CSRF}}
+<input type="hidden" name="workspace" value="{{.Name}}">
+<p><strong>{{.Name}}</strong> · <code>{{.Path}}</code>{{if eq .Mode "autonomous"}} · Trusted Workspace{{end}}</p>
+<p>Sandbox {{if .Exec}}Windows AppContainer{{if .Go}} · Go build/test ngoại tuyến{{end}}{{else}}· Shell, build và test tắt{{end}}</p>
+{{template "executionMode" .Mode}}
+<button name="action" value="save">Lưu quyền workspace</button>
+<button name="action" value="revoke">Thu hồi quyền workspace</button>
+</form>
+{{else}}{{if .CanAdmitWorkspace}}
+<form method="post" action="/admin/execution">{{template "csrf" .CSRF}}
+<input type="hidden" name="workspace" value="default">
+<label>Workspace <input name="path" maxlength="2048" placeholder="D:\Projects\example" required></label>
+{{template "executionMode" "read-only"}}
+<button name="action" value="save">Cấp quyền workspace</button>
+</form>
+{{end}}{{end}}
+<form method="post" action="/admin/execution">{{template "csrf" .CSRF}}
+<button name="action" value="stop-all">Stop All Tasks</button></form>
+</section>{{end}}
 {{if .Plan}}<section id="accounts"><h2>Tài khoản ChatGPT</h2>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/admin/plan">{{template "csrf" .CSRF}}<button name="action" value="add">Cấp quyền ChatGPT Plan (SIWC)</button></form>
@@ -116,7 +139,11 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <button name="action" value="revoke">Thu hồi</button></form>{{end}}
 </section>
 {{if .Manual}}<section id="tasks"><h2>Yêu cầu đang chờ</h2>
-<p>Sao chép prompt vào cuộc trò chuyện ChatGPT của bạn. Dán lại mảng JSON nhận được vào đúng yêu cầu.</p>
+<p>Sao chép toàn bộ prompt vào cuộc trò chuyện ChatGPT của bạn. {{if .Capabilities.GatewayHarness}}ChatGPT chuyển kết quả trực tiếp qua <code>task_deliver</code>.{{else}}Dán lại mảng JSON nhận được vào đúng yêu cầu.{{end}}</p>
+{{if .Capabilities.GatewayHarness}}
+<iframe title="Prompt cho yêu cầu đang chờ" src="/admin/handoffs" style="width:100%;height:15rem;border:0"></iframe>
+<details><summary>Thao tác handoff thủ công</summary>
+{{end}}
 <form method="get" action="/"><button>Làm mới danh sách</button></form>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
 {{range .Tasks}}<form method="post" action="/admin/tasks">{{template "csrf" $.CSRF}}
@@ -125,20 +152,19 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <label>Phản hồi JSON<textarea name="reply" rows="4"></textarea></label>
 <button name="action" value="deliver">Gửi về client</button> <button name="action" value="cancel">Hủy yêu cầu</button>
 </form>{{else}}<p>Chưa có yêu cầu.</p>{{end}}
-</section>{{end}}
+{{if .Capabilities.GatewayHarness}}</details>{{end}}</section>{{end}}
 <section id="mcp"><h2>MCP</h2>
 {{if .Capabilities.GatewayReadHarness}}<p>Gateway Read Harness · <code>{{.Base}}/mcp</code></p>{{end}}
-{{if .Capabilities.GatewayHarness}}<p>Gateway Workspace Harness · <code>{{.Base}}/mcp</code></p>{{end}}
+{{if .Capabilities.GatewayHarness}}<p>Gateway Workspace Harness · {{if .LocalHarness}}<code>{{.Base}}/mcp</code>{{else}}<a href="#secure-tunnel">Secure Tunnel</a>{{end}}</p>{{end}}
 {{if .CommandWorkspaces}}<p>Lệnh AppContainer yêu cầu phê duyệt từng lần. Lệnh chạy trên bản sao tạm, không ghi kết quả về workspace.</p>
 <p>Shell Windows{{if .CommandGo}} · Go build và test ngoại tuyến{{end}} · {{range .CommandWorkspaces}}<code>{{.}}</code> {{end}}</p>{{end}}
-{{if .CanApprove}}
+{{if .Approvals}}<noscript>
 <h3>Phê duyệt thao tác workspace</h3>
 {{range .Approvals}}<form method="post" action="/admin/harness/approval">{{template "csrf" $.CSRF}}
 <input name="id" type="hidden" value="{{.ID}}">
 <p><code>{{.Tool}}</code> · {{.Workspace}} · {{.Detail}}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Preview}}</pre>
 <button name="action" value="deny">Từ chối</button> <button name="action" value="allow">Cho phép lần này</button></form>
-{{else}}<p>Chưa có yêu cầu phê duyệt.</p>{{end}}
-<form method="get" action="/#mcp"><button>Làm mới phê duyệt</button></form>{{end}}
+{{end}}</noscript>{{end}}
 <form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}
 <label>Tên server <input name="name" maxlength="64" required></label>
 <label>Endpoint loopback <input name="endpoint" placeholder="http://127.0.0.1:8765/mcp" required></label>
@@ -160,8 +186,9 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <dt>Gateway</dt><dd>Đang chạy</dd>
 <dt>ChatGPT Web Login</dt><dd>{{if $t.Live}}Đã đối chiếu qua lượt gọi plugin trong phiên kiểm thử{{else}}Kiểm tra trong hồ sơ Edge riêng{{end}}</dd>
 <dt>Secure Tunnel Connected</dt><dd>{{if $t.Closing}}Đang ngắt{{else if $t.Connected}}Đã kết nối và polling{{else if $t.Running}}{{$t.Health.State}}{{else}}Đã ngắt{{end}}</dd>
-<dt>MCP Full Harness Connected</dt><dd>{{if $t.FullHarness}}Gateway MCP đã phản hồi qua tunnel{{else}}Chờ Gateway MCP phản hồi qua tunnel{{end}}</dd>
-<dt>Live MCP Verified</dt><dd>{{if $t.Live}}PASS-LIVE · read_file{{else}}Chờ lượt gọi từ ChatGPT Web{{end}}</dd>
+<dt>Plugin Discovery</dt><dd>{{if $t.PluginDiscovery}}Gateway đã trả catalog qua tunnel · {{$t.DiscoveredAt.UTC.Format "2006-01-02 15:04:05 UTC"}}{{else}}Chưa ghi nhận yêu cầu catalog qua tunnel. Plugin có thể đang dùng catalog đã lưu.{{end}}</dd>
+<dt>MCP Full Harness Connected</dt><dd>{{if $t.FullHarness}}Gateway đã trả kết quả đọc fixture qua tunnel trong phiên này{{else}}Chờ kết quả đọc fixture qua tunnel{{end}}</dd>
+<dt>Live Tool Verified</dt><dd>{{if $t.Live}}PASS-LIVE · read_file{{if not $t.FixtureActive}} · lượt đã hết hiệu lực{{end}}{{else}}Chờ người vận hành đối chiếu dòng ChatGPT trả về{{end}}</dd>
 <dt>Claude Code Connected</dt><dd>{{if .ClaudeSeen}}Gateway đã nhận yêu cầu Claude Code có xác thực{{else}}Chưa nhận yêu cầu Claude Code trong phiên Gateway này{{end}}</dd>
 <dt>Automatic Web Inference</dt><dd><code>AUTOMATIC_WEB_BACKEND_BLOCKED</code></dd>
 <dt>Golden Live</dt><dd>BLOCKED · luồng inference Web tự động</dd>
@@ -181,7 +208,12 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 {{if $t.Installing}}<p role="status">Đang tải và xác minh SHA-256.</p>{{end}}
 <form action="/admin/secure-tunnel" method="post">{{template "csrf" .CSRF}}
 <button name="action" value="disconnect" {{if and (not $t.Running) (not $t.Settings.Restore)}}disabled{{end}}>Disconnect Harness</button>
-<button name="action" value="verify" {{if or (not $t.MCPReady) $t.Verifying}}disabled{{end}}>Verify Runtime</button>
+<label>Execution Mode cho fixture <select name="fixture_mode">
+<option value="manual" {{if eq $t.FixtureMode "manual"}}selected{{end}}>Manual Approval</option>
+<option value="read-only" {{if eq $t.FixtureMode "read-only"}}selected{{end}}>Read Only</option>
+<option value="autonomous" {{if eq $t.FixtureMode "autonomous"}}selected{{end}}>Full Autonomous — Trusted Workspace</option>
+</select></label>
+<button name="action" value="verify" {{if or (not $t.Endpoint) $t.Closing $t.Verifying}}disabled{{end}}>Verify Runtime</button>
 <a href="/#secure-tunnel">Làm mới trạng thái</a>
 </form>
 <dl>
@@ -189,38 +221,43 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <dt>Tunnel Health</dt><dd>Liveness {{if $t.Health.HealthOK}}PASS{{else}}chưa đạt{{end}} · Readiness {{if $t.Health.ReadyOK}}PASS{{else}}chưa đạt{{end}} · Active polling {{if $t.Health.Polled}}PASS{{else}}chưa ghi nhận{{end}}{{if $t.Health.Detail}} · {{$t.Health.Detail}}{{end}}</dd>
 <dt>Tunnels Read + Use</dt><dd>Read {{if eq $t.ReadCode 200}}PASS{{else if $t.ReadCode}}HTTP {{$t.ReadCode}}{{else if $t.ReadChecked}}không tới được OpenAI{{else}}chưa kiểm tra{{end}} · Use {{if $t.Health.Polled}}PASS{{else}}chờ poll thành công{{end}}</dd>
 <dt>MCP Health</dt><dd>{{if $t.MCPReady}}PASS · loopback đã trả tool inventory{{else}}Chưa sẵn sàng{{end}}</dd>
-<dt>Plugin configured</dt><dd>{{if $t.Settings.ID}}{{$t.Settings.Plugin}} · Tunnel ID <code>{{$t.Settings.ID}}</code>{{else}}Chưa lưu Tunnel ID{{end}}</dd>
-<dt>Plugin discovery</dt><dd>{{if $t.PluginDiscovery}}Đã nhận discovery trên kênh tunnel{{else}}Chưa nhận discovery trên kênh tunnel{{end}}. {{if not $t.Live}}Đối chiếu đúng plugin bằng lượt đọc thử bên dưới.{{end}}</dd>
-<dt>Workspace binding</dt><dd>{{if $t.Association}}Đã đối chiếu Tunnel ID và association trong Platform và ChatGPT{{else}}Chờ đối chiếu association của tổ chức Platform và workspace ChatGPT{{end}}{{if $t.Settings.Workspace}} · {{$t.Settings.Workspace}}{{end}}{{if $t.ManualTurns}} · Handoff dùng workspace được gán theo lượt{{end}}</dd>
-<dt>Permission policy</dt><dd>Workspace theo mã lượt có hạn. Ghi và chạy lệnh yêu cầu <a href="#mcp">phê duyệt Dashboard</a> từng lần. Lệnh chạy trong AppContainer trên bản sao riêng.</dd>
+<dt>Cấu hình plugin dự kiến</dt><dd>{{if $t.Settings.ID}}{{$t.Settings.Plugin}} · Connection <code>Tunnel</code> · Tunnel ID <code>{{$t.Settings.ID}}</code> · Authorization <code>None</code>{{else}}Chưa lưu Tunnel ID{{end}}</dd>
+<dt>Đối chiếu cấu hình ChatGPT</dt><dd>{{if $t.PluginMatch}}Người vận hành đã đối chiếu plugin, association và danh sách/schema công cụ{{else}}Đối chiếu cấu hình trên với plugin hiện có, rồi so danh sách và trường đầu vào với <a href="#secure-tool-inventory">Tool Inventory</a>. Nếu catalog đã lưu bị lệch, dùng Refresh trên plugin.{{end}}{{if $t.Settings.Workspace}} · {{$t.Settings.Workspace}}{{end}}{{if $t.ManualTurns}} · Handoff dùng workspace được gán theo lượt{{end}}</dd>
+<dt>Permission policy</dt><dd>Quyền theo <a href="#execution">Execution Mode</a> của workspace gắn với lượt. Lệnh chạy trong AppContainer trên bản sao riêng.</dd>
 </dl>
 {{if $t.HasFixture}}
 <h3>Live MCP Test</h3>
 {{if $t.FixtureActive}}
 <ol><li>Mở ChatGPT Web trong hồ sơ Edge riêng và chọn plugin <strong>{{$t.Settings.Plugin}}</strong> trong workspace đã cấu hình.</li>
-<li>Dán prompt này vào lượt chat và kiểm tra kết quả công cụ.</li></ol>
+<li>Dán prompt này vào lượt chat, kiểm tra kết quả công cụ rồi dán dòng ChatGPT trả về vào form đối chiếu bên dưới.</li></ol>
 <textarea aria-label="Prompt kiểm thử MCP" rows="4" readonly>{{$t.Prompt}}</textarea>
-<p>Dùng cùng <code>turn</code> cho các bước tiếp theo. Gọi <code>workspace_status</code>, <code>list_files</code>, <code>search_files</code> với chuỗi <code>before</code> và <code>git_status</code>{{if not $t.FixtureGit}} (Git chưa được khởi tạo trong fixture){{end}}.</p>
-<p>Dùng <code>write_file</code> tạo <code>live-note.txt</code> với nội dung <code>mcp ok</code>, sau đó dùng <code>apply_patch</code> đổi dòng <code>before</code> thành <code>after</code> trong <code>patch-target.txt</code>.</p>
+{{if $t.Live}}
+<p>Gọi từng công cụ với cùng <code>turn</code> và chọn lại plugin cho mỗi tin nhắn cần gọi MCP. Thử <code>workspace_status</code>, <code>list_files</code>, <code>search_files</code> với <code>pattern: before</code> và <code>git_status</code>{{if not $t.FixtureGit}} (Git chưa được khởi tạo trong fixture){{end}}.</p>
+<p>Dùng <code>write_file</code> với <code>create_only: true</code> để tạo <code>live-note.txt</code> chứa <code>mcp ok</code>. Dùng <code>apply_patch</code> với <code>apply: true</code> để đổi dòng <code>before</code> thành <code>after</code> trong <code>patch-target.txt</code>.</p>
+<p>Dùng <code>create_file</code> để tạo <code>live-create.txt</code> chứa <code>mcp created</code>.</p>
 <p>{{if $t.FixtureExec}}Dùng <code>run_command</code> với <code>echo MCP fixture</code>.{{else}}AppContainer chưa khả dụng cho fixture.{{end}}
 {{if $t.FixtureGo}} Dùng <code>run_build</code> với <code>go build ./...</code> và <code>run_tests</code> với <code>go test ./...</code>.{{else}} Các công cụ build/test fixture cần Go root tin cậy.{{end}}</p>
-{{else}}<p>Mã lượt kiểm thử đã hết hạn. Kết nối lại và dùng Verify Runtime để tạo lượt mới.</p>{{end}}
+{{end}}
 <form method="post" action="/admin/secure-tunnel">{{template "csrf" .CSRF}}
+<input name="fixture_id" type="hidden" value="{{$t.FixtureID}}">
 {{if not $t.Live}}<label>Dòng ChatGPT trả về <input name="marker" maxlength="64" autocomplete="off" required></label>{{end}}
 <label><input name="reviewed" type="checkbox" required> Tôi đã đối chiếu kết quả trong cuộc chat dùng plugin này.</label>
-{{if not $t.Association}}<label><input name="associated" type="checkbox"> Tôi đã đối chiếu Tunnel ID của plugin, tổ chức Platform và association của workspace ChatGPT.</label>{{end}}
+{{if not $t.PluginMatch}}<label><input name="plugin_match" type="checkbox"> Tôi đã đối chiếu cấu hình Tunnel, association của workspace và Tool Inventory với plugin hiện có.</label>{{end}}
+{{else}}<p>Mã lượt kiểm thử đã hết hiệu lực. Chọn Verify Runtime để tạo lượt mới trên cùng kết nối.</p>{{end}}
 <table><thead><tr><th>Tool</th><th>Kết quả</th><th>Đã đối chiếu trong ChatGPT</th></tr></thead><tbody>
-{{range $t.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.State}}</td><td>{{if and .Observed (not .Confirmed) (ne .Name "read_file")}}<input aria-label="Xác nhận {{.Name}}" type="checkbox" name="called" value="{{.Name}}">{{end}}</td></tr>{{end}}
+{{range $t.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.State}}</td><td>{{if and $t.FixtureActive $t.Live .Observed (not .Confirmed) (ne .Name "read_file")}}<input aria-label="Xác nhận {{.Name}}" type="checkbox" name="called" value="{{.Name}}">{{end}}</td></tr>{{end}}
 </tbody></table>
+{{if $t.FixtureActive}}
 <button name="action" value="confirm">Đối chiếu lượt gọi ChatGPT</button>
-</form>{{end}}
-<h3>Tool Inventory</h3>
+</form>{{end}}{{end}}
+<h3 id="secure-tool-inventory">Tool Inventory</h3>
 {{range $t.Inventory}}<details><summary><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Schema}}</pre></details>
 {{else}}<p>Chưa có inventory từ Gateway MCP.</p>{{end}}
 <h3>Connection Logs</h3>
 {{if $t.Logs}}<ul>{{range $t.Logs}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>Chưa có sự kiện kết nối.</p>{{end}}
 </section>{{end}}
 <section id="activity"><h2>Hoạt động</h2>
+{{if or .Secure .LocalHarness}}<iframe title="Trạng thái và hoạt động Gateway" src="/admin/live" style="width:100%;height:22rem;border:0"></iframe>{{end}}
 <h3>Yêu cầu gần đây</h3><table><thead><tr><th>Model</th><th>Trạng thái</th><th>Bắt đầu</th></tr></thead><tbody>
 {{range .History}}<tr><td>{{.Model}}{{if .Class}} · {{.Class}}{{end}}{{if .Compaction}} ({{.Compaction}}){{end}}</td><td>{{.Status}}</td><td>{{.Started.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có yêu cầu.</td></tr>{{end}}</tbody></table>
 <h3>Thay đổi API key</h3><table><thead><tr><th>Key ID</th><th>Thao tác</th><th>Thời gian</th></tr></thead><tbody>
@@ -228,37 +265,49 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 </section></main></div>
 {{else}}
 <section class="login"><p>Mở GPT-Web-Gateway.exe để vào Dashboard.</p></section>
-{{end}}</body></html>`))
+{{end}}</body></html>
+{{define "executionMode"}}<label>Execution Mode <select name="mode">
+<option value="read-only" {{if eq . "read-only"}}selected{{end}}>Read Only</option>
+<option value="manual" {{if eq . "manual"}}selected{{end}}>Manual Approval</option>
+<option value="autonomous" {{if eq . "autonomous"}}selected{{end}}>Full Autonomous — Trusted Workspace</option>
+</select></label>{{end}}`))
+
+type executionRow struct {
+	Name, Path, Mode string
+	Exec, Go         bool
+}
 
 type adminPage struct {
-	Authorized                 bool
-	CSRF                       string
-	Base, Route, Key, Error    string
-	PowerShellModel, BashModel string
-	Keys                       []apiKey
-	Tasks                      []*task
-	Capabilities               ProviderCapabilities
-	Models                     []Model
-	Plan                       *planAdminView
-	WebBlocked                 bool
-	WebProfile                 bool
-	WebError                   string
-	Manual, Ready, CanStop     bool
-	CanRestart                 bool
-	CanApprove                 bool
-	Approvals                  []approval.Request
-	MCPStatus                  string
-	MCPServers                 map[string]mcpEndpoint
-	Aliases                    map[string]string
-	Workspaces                 []string
-	CommandWorkspaces          []string
-	CommandGo                  bool
-	Tools                      []MCPTool
-	Audit                      []activity
-	History                    []taskRecord
-	Secure                     *secureTunnelView
-	SecureError                string
-	ClaudeSeen                 bool
+	Authorized                                        bool
+	CSRF                                              string
+	Base, Route, Key, Error                           string
+	PowerShellModel, BashModel                        string
+	Keys                                              []apiKey
+	Tasks                                             []*task
+	Capabilities                                      ProviderCapabilities
+	Models                                            []Model
+	Plan                                              *planAdminView
+	WebBlocked                                        bool
+	WebProfile                                        bool
+	WebError                                          string
+	Manual, Ready, CanStop                            bool
+	CanRestart                                        bool
+	Approvals                                         []approval.Request
+	Execution                                         []executionRow
+	ExecutionEnabled, CanAdmitWorkspace, LocalHarness bool
+	ExecutionError                                    string
+	MCPStatus                                         string
+	MCPServers                                        map[string]mcpEndpoint
+	Aliases                                           map[string]string
+	Workspaces                                        []string
+	CommandWorkspaces                                 []string
+	CommandGo                                         bool
+	Tools                                             []MCPTool
+	Audit                                             []activity
+	History                                           []taskRecord
+	Secure                                            *secureTunnelView
+	SecureError                                       string
+	ClaudeSeen                                        bool
 }
 
 func (s *Server) adminSession(r *http.Request) string {
@@ -294,22 +343,37 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 		}
 		view.PowerShellModel = "'" + strings.ReplaceAll(view.Route, "'", "''") + "'"
 		view.BashModel = "'" + strings.ReplaceAll(view.Route, "'", "'\\''") + "'"
-		view.Manual, view.CanStop = s.manual != nil, s.stop != nil
+		view.Manual, view.CanStop = s.manual != nil && !view.WebBlocked, s.stop != nil
+		view.LocalHarness = s.harness != nil
 		view.CanRestart = s.restart != nil
 		view.ClaudeSeen = s.claudeSeen.Load()
 		if s.secure != nil {
 			view.Secure = s.secure.view()
 		}
 		if s.harnessApprovals != nil {
-			view.CanApprove = true
 			view.Approvals = s.harnessApprovals.List()
 		}
 		s.mu.Lock()
 		view.MCPServers = maps.Clone(s.settings.MCPServers)
 		view.Aliases = maps.Clone(s.settings.Aliases)
 		view.Workspaces = slices.Sorted(maps.Keys(s.harnessRoots))
+		view.CanAdmitWorkspace = s.manual != nil && s.manual.workspaceRequired && s.secure != nil
+		view.ExecutionEnabled = view.CanAdmitWorkspace || len(view.Workspaces) != 0
+		if view.ExecutionError == "" {
+			view.ExecutionError = s.executionFault
+		}
 		for _, name := range view.Workspaces {
-			if runner := s.harnessRoots[name].runner; runner != nil {
+			root := s.harnessRoots[name]
+			root.mode = "manual"
+			if grant := s.settings.Execution[name]; grant.Scope == root.scope {
+				root = grant.apply(root)
+			}
+			row := executionRow{Name: name, Path: root.root.Root, Mode: root.mode}
+			if runner := root.runner; runner != nil {
+				row.Exec, row.Go = true, runner.SupportsGo()
+			}
+			view.Execution = append(view.Execution, row)
+			if runner := root.runner; runner != nil && root.mode == "manual" {
 				view.CommandWorkspaces = append(view.CommandWorkspaces, name)
 				view.CommandGo = runner.SupportsGo()
 			}
@@ -412,6 +476,10 @@ func (s *Server) adminHarnessApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.harnessApprovals.Decide(r.PostForm.Get("id"), decision) {
 		http.Error(w, "approval is no longer waiting", http.StatusConflict)
+		return
+	}
+	if r.PostForm.Get("panel") == "live" {
+		http.Redirect(w, r, "/admin/live", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/#mcp", http.StatusSeeOther)

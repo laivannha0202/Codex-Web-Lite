@@ -131,3 +131,21 @@ launch flags plus the per-call confirmation.
 - Off Windows the keystore backend is a `0600` file (`file`), not an OS
   keystore; the diagnostics page reports the active backend so the difference is
   never implied away.
+## Gateway Windows workspace consent
+
+The local Dashboard session, host and origin checks, and CSRF authorize
+changes to the Gateway's execution mode. The plugin bearer carries no
+policy-changing capability. Each tool resolves a live turn and an admitted
+workspace. A key bound to a revoked Dashboard workspace cannot regain access
+after that path is admitted again. Changing the mode cancels the affected
+turns. The Gateway retains only bounded tool names and outcome labels in its
+live activity panel.
+
+Full Autonomous grants file mutations through the workspace jail and commands
+through Windows AppContainer only, subject to the root's launch capabilities.
+Commands run from a bounded disposable snapshot with a restricted environment
+and a Job Object. The OS can expose its low-privilege system files. Gateway
+credentials remain in private storage and the shell receives no runtime key.
+Build and test share the turn's mutation guard, with an identical command
+eligible to run again after a successful source edit. The ChatGPT app still
+applies its own authorization controls.

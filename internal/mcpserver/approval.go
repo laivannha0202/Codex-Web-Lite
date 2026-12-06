@@ -35,7 +35,7 @@ type sideEffect struct {
 // The model cannot assert approval: its arguments are bound into the request
 // identity, so an answered request cannot be replayed for other content.
 func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideEffect) (*mcp.CallToolResult, bool) {
-	if b.trust.LocalApprovalOnly {
+	if b.trust.LocalApprovalOnly && !b.trust.Trusted {
 		return awaitLocal(b, e, ctx)
 	}
 	// A trusted workspace runs its policy without asking: the operator already
@@ -46,6 +46,9 @@ func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideE
 			return denyResult(err)
 		}
 		return nil, true
+	}
+	if b.trust.LocalApprovalOnly {
+		return denyResult(fmt.Errorf("%w: %s requires verified command isolation in autonomous mode", workspace.ErrDenied, e.action))
 	}
 	// "Manual approval" policy: the first call of a tool kind asks, and the
 	// operator's yes then covers the rest of that kind in this run.
@@ -149,7 +152,7 @@ func elicitable(req *mcp.CallToolRequest) bool {
 // fails closed without it. An interactive approval is the other path, so this
 // gate covers the two standing-consent branches.
 func isolationGate(b *bindings, e sideEffect) error {
-	if !commandTool(e.tool) || b.w == nil || b.w.ReadIsolated() {
+	if !commandTool(e.tool) || b.w == nil || b.w.Policy.AppContainer != nil || b.w.ReadIsolated() {
 		return nil
 	}
 	return fmt.Errorf("%w: %s needs a sandbox that also refuses reads outside this workspace (MXC read isolation); this host has none, so it is refused here rather than run unattended", workspace.ErrDenied, e.action)

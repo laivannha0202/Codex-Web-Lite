@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
 const (
@@ -50,6 +51,9 @@ type Server struct {
 	harness          http.Handler
 	harnessRoots     map[string]harnessWorkspace
 	harnessApprovals *approval.Engine
+	workspaceRunner  *proc.AppContainer
+	executionFault   string
+	toolActivity     []toolActivity
 	openWebProfile   func() error
 	diagnostics      *slog.Logger
 	secure           *secureTunnel
@@ -146,6 +150,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/web", s.adminWebProfile)
 	mux.HandleFunc("POST /admin/stop", s.adminStop)
 	mux.HandleFunc("POST /admin/harness/approval", s.adminHarnessApproval)
+	mux.HandleFunc("POST /admin/execution", s.adminExecution)
+	mux.HandleFunc("GET /admin/live", s.adminLive)
+	mux.HandleFunc("GET /admin/handoffs", s.adminHandoffs)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))
 	mux.HandleFunc("POST /v1/messages", s.inferenceEndpoint(s.messages))
 	mux.HandleFunc("POST /v1/chat/completions", s.inferenceEndpoint(s.openAI))
@@ -157,7 +164,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if !s.matchesHost(r.Host) {
 			s.adminDiagnostic(r, "host_denied")
@@ -209,6 +216,7 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 		}
 		s.mu.Lock()
 		client, allowed := s.keys[sha256.Sum256([]byte(key))]
+		selected, scopeOK := s.clientWorkspace(client)
 		s.mu.Unlock()
 		if !allowed {
 			writeRequestError(w, r, 401, "authentication_error", "INVALID_API_KEY", "Invalid gateway credential.")
@@ -218,14 +226,13 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 			writeRequestError(w, r, 403, "permission_error", "KEY_ACCOUNT_MISMATCH", "The client credential does not authorize the current route.")
 			return
 		}
-		workspace, ok := s.clientWorkspace(client)
-		if !ok {
+		if !scopeOK {
 			writeRequestError(w, r, 403, "permission_error", "KEY_WORKSPACE_MISMATCH", "This client credential is bound to a workspace that is unavailable.")
 			return
 		}
 		ctx := context.WithValue(r.Context(), planAccountKey{}, client.Account)
-		if workspace.root != nil {
-			ctx = context.WithValue(ctx, harnessWorkspaceKey{}, workspace)
+		if selected.root != nil {
+			ctx = context.WithValue(ctx, harnessWorkspaceKey{}, selected)
 		}
 		next(w, r.WithContext(ctx))
 	}
@@ -233,6 +240,9 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) clientWorkspace(client apiKey) (harnessWorkspace, bool) {
 	if client.Workspace == "" {
+		if _, managed := s.provider.(blockedWebProvider); managed {
+			return harnessWorkspace{}, s.harnessRoots[defaultHarnessWorkspace].root == nil
+		}
 		return s.harnessRoots[defaultHarnessWorkspace], true
 	}
 	root, ok := s.harnessRoots[client.Workspace]

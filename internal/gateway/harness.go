@@ -31,6 +31,7 @@ type harnessWorkspace struct {
 	scope  string
 	write  bool
 	runner *proc.AppContainer
+	mode   string
 }
 
 // HarnessRoot is a directory and its operator-selected write policy.
@@ -101,6 +102,7 @@ func (s *Server) enableHarness(root HarnessRoot, credential string, full bool, n
 			s.harnessApprovals = approval.NewSilent()
 		}
 		peer = mcpserver.NewConnServer(harness, s.harnessApprovals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: anyWrite})
+		peer.AddReceivingMiddleware(s.observeTools(harness, false))
 		if !anyExec {
 			peer.RemoveTools("run_command", "run_build", "run_tests")
 		} else if !runner.SupportsGo() {
@@ -119,7 +121,7 @@ func (s *Server) enableHarness(root HarnessRoot, credential string, full bool, n
 	s.harness = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		actual := sha256.Sum256([]byte(value))
-		if !ok || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
+		if len(r.Header.Values("Authorization")) != 1 || !ok || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="gateway-mcp"`)
 			http.Error(w, "Gateway MCP credential required", http.StatusUnauthorized)
 			return
@@ -228,7 +230,8 @@ func (h *readHarness) lookup(ctx context.Context, handle string) (*task, error) 
 	h.provider.mu.Lock()
 	defer h.provider.mu.Unlock()
 	for _, t := range h.provider.tasks {
-		if subtle.ConstantTimeCompare([]byte(t.capability), []byte(handle)) == 1 && t.context.Err() == nil {
+		if subtle.ConstantTimeCompare([]byte(t.capability), []byte(handle)) == 1 && t.context.Err() == nil &&
+			(t.toolsCtx == nil || t.toolsCtx.Err() == nil) {
 			return t, nil
 		}
 	}
@@ -242,7 +245,10 @@ func (h *readHarness) Bind(ctx context.Context, handle string) (mcpserver.Turn, 
 	}
 	return mcpserver.Turn{
 		Handle: handle, Task: t.ID, Root: t.workspace.root.Root, Context: t.toolsCtx,
-		Policy: workspace.Policy{Write: t.workspace.write, Exec: t.workspace.runner != nil, AppContainer: t.workspace.runner}, OpenWorkspace: t.workspace.root.OpenSession,
+		Trusted:              t.workspace.mode == config.PolicyAutonomous,
+		WorkspaceRevision:    t.revision.Load(),
+		RecordWorkspaceWrite: func() { t.revision.Add(1) },
+		Policy:               workspace.Policy{Write: t.workspace.write, Exec: t.workspace.runner != nil, AppContainer: t.workspace.runner}, OpenWorkspace: t.workspace.root.OpenSession,
 		ClaimMutation: func(digest string) (func(bool), bool) {
 			h.provider.mu.Lock()
 			defer h.provider.mu.Unlock()

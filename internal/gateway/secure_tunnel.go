@@ -48,7 +48,6 @@ func (c secureTunnelSettings) vaultName() string {
 type secureTunnel struct {
 	ctx       context.Context
 	dir       string
-	goRoot    string
 	server    *Server
 	vault     *secret.Store
 	approvals *approval.Engine
@@ -61,20 +60,23 @@ type secureTunnel struct {
 }
 
 type secureTunnelRun struct {
-	ctx         context.Context
-	stop        context.CancelFunc
-	done        chan struct{}
-	worker      *tunnel.Supervisor
-	inspection  *MCPManager
-	runner      *proc.AppContainer
-	inventory   []MCPTool
-	health      tunnel.Status
-	readCode    int
-	readChecked bool
-	discovery   time.Time
-	fixture     *tunnelFixture
-	probeBusy   bool
-	probeDone   chan struct{}
+	ctx          context.Context
+	stop         context.CancelFunc
+	done         chan struct{}
+	worker       *tunnel.Supervisor
+	inspection   *MCPManager
+	runner       *proc.AppContainer
+	inventory    []MCPTool
+	health       tunnel.Status
+	readCode     int
+	readChecked  bool
+	discovery    time.Time
+	fixtureRead  bool
+	pluginMatch  bool
+	fixture      *tunnelFixture
+	probeBusy    bool
+	probeDone    chan struct{}
+	fixtureEpoch uint64
 }
 
 // ConfigureSecureTunnel installs the Dashboard-managed tunnel lifecycle. Call
@@ -90,8 +92,10 @@ func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) 
 		approvals = approval.NewSilent()
 		s.harnessApprovals = approvals
 	}
-	c := &secureTunnel{ctx: ctx, dir: dir, goRoot: goRoot, server: s, vault: vault, approvals: approvals}
+	c := &secureTunnel{ctx: ctx, dir: dir, server: s, vault: vault, approvals: approvals}
 	s.secure = c
+	s.workspaceRunner, _ = proc.NewAppContainer(filepath.Join(dir, "command-scratch"), goRoot)
+	s.restoreExecution()
 	if saved := s.settings.SecureTunnel; saved != nil && saved.Restore {
 		c.mu.Lock()
 		if err := c.launchLocked(*saved); err != nil {
@@ -101,6 +105,11 @@ func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) 
 	}
 	return func() {
 		c.stopAndWait()
+		s.mu.Lock()
+		if grant := s.settings.Execution[defaultHarnessWorkspace]; grant.Path != "" && s.manual != nil && s.manual.workspaceRequired {
+			s.setExecutionLocked(defaultHarnessWorkspace, harnessWorkspace{}, executionGrant{})
+		}
+		s.mu.Unlock()
 		if ownsApprovals {
 			approvals.Close()
 		}
@@ -209,8 +218,8 @@ func (c *secureTunnel) serve(run *secureTunnelRun, settings secureTunnelSettings
 		fault = err
 		return
 	}
-	runner, err := proc.NewAppContainer(filepath.Join(c.dir, "command-scratch"), c.goRoot)
-	if err != nil {
+	runner := c.server.workspaceRunner
+	if runner == nil {
 		c.mu.Lock()
 		c.addLogLocked("AppContainer chưa khả dụng với cấu hình hiện tại.")
 		c.mu.Unlock()

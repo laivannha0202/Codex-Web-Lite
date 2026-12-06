@@ -1,13 +1,34 @@
 # Implementation progress — one install, one command, one policy
 
+## Gateway Full Autonomous · 2026-12-06
+
+- Chế độ Read Only, Manual Approval và Full Autonomous được lưu theo
+  workspace. Secure MCP và Workspace Harness dùng policy gắn với lượt.
+  Full Autonomous bỏ hàng chờ Gateway đối với thao tác được cấp quyền.
+- Dashboard mở lại workspace đã lưu, cập nhật trạng thái tunnel, handoff và
+  hoạt động MCP. Đổi hoặc thu hồi quyền hủy lượt cũ. Stop All Tasks hủy cả
+  fixture đang hoạt động.
+- Bản EXE phát hành khớp SHA-256. Shortcut Desktop dùng lại đối số và dữ liệu
+  hiện có. Khi mở từ shortcut, tunnel thật tự phục hồi với liveness 200,
+  readiness 200 và active polling.
+- Bước tiếp theo cho live là chọn fixture Full Autonomous trong Dashboard và
+  gọi plugin hiện có từ ChatGPT Web. Đối chiếu file và output của sáu công cụ
+  ghi/chạy trước khi đánh dấu PASS-LIVE. Tuyến suy luận tự động và Golden Live
+  vẫn BLOCKED. [Bằng chứng và giới hạn](ACCEPTANCE-REPORT.md#gateway-full-autonomous).
+
 ## Gateway P0 Secure MCP Tunnel · 2026-12-06
 
 Windows x64 Dashboard quản lý official tunnel-client, DPAPI, Connect,
 Disconnect, Verify Runtime và fixture ChatGPT với receipt từng tool.
 Gateway dùng loopback riêng và các phê duyệt/AppContainer hiện có.
 Shortcut Desktop đã khởi động Gateway sau khi dừng phiên cũ. Tunnel thật
-đạt Read, Use và active polling. Verify Runtime đã tạo workspace thử,
-còn chờ yêu cầu MCP từ plugin ChatGPT Web. [Hướng dẫn](V5-USER-GUIDE.md#mcp--secure-tunnel) ·
+đạt Read, Use và active polling. Từ `0582aa0`, Verify Runtime giữ lượt
+còn hạn và cấp workspace, challenge, `turn` mới khi lượt cũ hết hiệu lực.
+Dashboard tách catalog qua tunnel, lượt đọc thành công qua tunnel và đối
+chiếu `PASS-LIVE`. Mốc tiếp theo là Refresh plugin hiện có nếu schema lệch,
+rồi thử `read_file` trên ChatGPT Web. EXE thử riêng đã qua AppContainer smoke.
+Đóng gói phát hành và cập nhật GitHub chờ người vận hành xác nhận.
+[Hướng dẫn](V5-USER-GUIDE.md#mcp--secure-tunnel) ·
 [Nghiệm thu](ACCEPTANCE-REPORT.md#gateway-p0-secure-mcp-tunnel).
 
 ## Standalone Gateway V6 · 2026-12-06

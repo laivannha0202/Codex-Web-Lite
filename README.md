@@ -1,13 +1,25 @@
 # Codex Web Lite — ChatGPT Web làm nguồn suy luận cho Codex native
 
-**GPT Web Gateway V3 preview** là EXE Go độc lập cho Windows 10/11 x64. Gateway
-nối Claude Code với tuyến ChatGPT Plan sau khi người dùng cấp quyền và xác
-minh model. Native tool loop và MCP đã chạy với Claude Code thật và provider
-fixture. Golden live còn chờ account được cấp quyền.
+**GPT Web Gateway cho Windows x64** dùng plugin **Codex Web Lite** qua Secure
+MCP Tunnel. Mở shortcut Desktop, chọn thư mục dự án và lưu **Full Autonomous —
+Trusted Workspace** trong **Execution Mode**. Gateway áp dụng quyền đã lưu ở
+các phiên sau. Lượt đủ quyền ghi file, áp dụng patch và chạy shell, Go build,
+Go test trong AppContainer mà không chờ phê duyệt Gateway. **Stop All Tasks**
+hủy lượt hiện tại. **Thu hồi quyền workspace** hủy lượt và quyền đã lưu.
+
+Trong luồng Claude Code, gửi nguyên prompt handoff vào ChatGPT Web một lần mỗi
+lượt. Prompt chứa mã lượt do Gateway cấp. Plugin lấy ngữ cảnh, gọi công cụ và
+trả kết quả qua `task_deliver`. ChatGPT áp dụng quyền app riêng. Tuyến suy luận
+Web tự động vẫn báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+[Hướng dẫn sử dụng](docs/V5-USER-GUIDE.md#execution-mode) ·
+[Báo cáo nghiệm thu](docs/ACCEPTANCE-REPORT.md#gateway-full-autonomous).
+
+Biên bản V3 ghi kết quả Claude Code thật với provider fixture và tuyến
+ChatGPT Plan thử nghiệm trước đây.
 [Hướng dẫn V3](docs/V3-USER-GUIDE.md) · [Nghiệm thu V3](docs/V3-ACCEPTANCE-REPORT.md)
 · [Lịch sử V2](docs/GPT-WEB-GATEWAY-V2.md).
 
-`cwl` là công cụ Go cục bộ có **hai nửa tách biệt**:
+`cwl` là công cụ Go cục bộ. Hai tuyến dưới đây phục vụ MCP và Web handoff.
 
 1. **MCP tool server** — ChatGPT là bộ suy luận; `cwl` chỉ công bố công cụ
    (đọc/ghi tệp, patch, git, build, test) qua Model Context Protocol. Không có
@@ -27,8 +39,8 @@ Không đọc session trình duyệt, không trích cookie, không dùng API key
 endpoint model nào, không chạy model thay thế, không vá binary. Tự động gửi prompt
 lên chatgpt.com rồi đọc lại câu trả lời là **AUTOMATIC_WEB_BACKEND_BLOCKED**.
 
-Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
-`github.com/modelcontextprotocol/go-sdk` v1.8.0.
+Toàn bộ runtime và test là Go. MCP dùng
+`github.com/modelcontextprotocol/go-sdk` v1.8.0. Các module được ghim trong `go.mod`.
 
 ## Trạng thái
 
@@ -58,7 +70,7 @@ Toàn bộ runtime và test là Go. Đúng **một** module bên thứ ba:
 | Lượt Codex thật trên máy này, Full Harness, tool do provider chạy | PASS — `codex exec` → task → `cwl web push` tool_call → `done.txt` ghi 11 byte → trả lời → `exit=0` |
 | Hai bearer tách biệt: model bearer ↔ `/v1/*`, control bearer ↔ `/control/*`, `/prompt/`, `/harness/*` | PASS — chéo nhau đều 401, `?token=` bị bỏ |
 | Một chính sách `read-only` / `manual` / `autonomous`; trusted roots nhiều ổ đĩa | PASS — manual hỏi một lần mỗi tool rồi nhớ trong phiên, autonomous không hỏi, root ngoài danh sách bị từ chối |
-| ChatGPT web gọi thật + tunnel thật (cần Platform org + runtime key) | **BLOCKED** |
+| ChatGPT Web gọi MCP qua Secure Tunnel | Gateway tunnel thật PASS. Plugin discovery và lượt gọi tool live **BLOCKED**. |
 | Quyền lợi Free/Plus/Pro/Business | **BLOCKED** (không có tài khoản để kiểm) |
 
 Chi tiết: `docs/COMPATIBILITY.md`. Nhật ký lệnh: `docs/PROGRESS.md`.
@@ -226,7 +238,7 @@ suy luận thật, subagent thật và tunnel thật cần tài khoản của b�
 
 | Việc | Trạng thái |
 |---|---|
-| ChatGPT web → MCP → máy cục bộ | Chính thức, **qua Secure MCP Tunnel hoặc HTTPS công khai** |
+| ChatGPT web → MCP → máy cục bộ | Secure MCP Tunnel hoặc HTTPS công khai. Trạng thái live của Gateway theo báo cáo nghiệm thu. |
 | MCP đầy đủ (đọc + ghi) | Business / Enterprise / Edu |
 | Pro / Plus | Đọc (read/fetch) theo tài liệu trợ giúp |
 | Free | Không được liệt kê |
@@ -238,7 +250,7 @@ suy luận thật, subagent thật và tunnel thật cần tài khoản của b�
 
 | File | Vai trò |
 |---|---|
-| `PROJECT_SPEC.md` | Đặc tả 8.0 (MCP-native + Web handoff + ChatGPT Plan SIWC) |
+| `PROJECT_SPEC.md` | Đặc tả 10.0 (MCP-native + Web handoff + ChatGPT Plan SIWC) |
 | `AGENTS.md` | Quy tắc kỹ thuật và bảo mật |
 | `docs/UPSTREAM.md` | Nguồn chính thức đã đọc, commit đã ghim |
 | `docs/COMPATIBILITY.md` | Ma trận PASS/BLOCKED/NOT SUPPORTED |

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
 )
 
@@ -14,9 +15,11 @@ type secureTunnelView struct {
 	Settings                                            secureTunnelSettings
 	Credential, Installing, Running, Closing, Verifying bool
 	Connected, MCPReady, PluginDiscovery, FullHarness   bool
-	Live, Association, HasFixture, FixtureActive        bool
+	Live, PluginMatch, HasFixture, FixtureActive        bool
 	FixtureGit, FixtureExec, FixtureGo, ManualTurns     bool
-	Endpoint, Notice, Prompt                            string
+	Endpoint, Notice, Prompt, FixtureID                 string
+	FixtureMode                                         string
+	DiscoveredAt                                        time.Time
 	Health                                              tunnel.Status
 	ReadCode                                            int
 	ReadChecked                                         bool
@@ -53,18 +56,20 @@ func (c *secureTunnel) view() *secureTunnelView {
 	}
 	view.Inventory = slices.Clone(run.inventory)
 	view.MCPReady = !view.Closing && len(run.inventory) != 0
-	view.PluginDiscovery = !run.discovery.IsZero()
-	view.FullHarness = view.Connected && view.MCPReady && view.PluginDiscovery
-	view.ManualTurns = c.server.manual != nil && c.server.manual.fullHarness
+	view.PluginDiscovery, view.DiscoveredAt = !run.discovery.IsZero(), run.discovery
+	view.FullHarness = view.Connected && view.MCPReady && run.fixtureRead
+	view.PluginMatch = run.pluginMatch
+	view.ManualTurns = c.server.manual != nil && c.server.manual.Capabilities().GatewayHarness
 	if f := run.fixture; f != nil {
-		view.HasFixture, view.FixtureActive = true, f.turn.task.context.Err() == nil
-		view.Association, view.Live = f.associated, !f.confirmed["read_file"].IsZero()
-		view.FullHarness = view.FullHarness || (view.Connected && view.MCPReady && f.readProof)
+		view.FixtureMode = f.root.mode
+		view.HasFixture, view.FixtureActive = true, f.active()
+		view.Live = !f.confirmed["read_file"].IsZero()
 		view.FixtureGit = f.git
 		if f.root.runner != nil {
 			view.FixtureExec, view.FixtureGo = true, f.root.runner.SupportsGo()
 		}
 		if view.FixtureActive {
+			view.FixtureID = f.turn.ID()
 			view.Prompt = f.prompt(view.Settings.Plugin)
 		}
 		for _, name := range liveTools {
@@ -82,16 +87,23 @@ func (c *secureTunnel) view() *secureTunnelView {
 	return view
 }
 
-func (c *secureTunnel) verify() error {
+func (c *secureTunnel) verify(mode string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	run := c.run
-	if run == nil || run.worker == nil || run.ctx.Err() != nil {
+	if run == nil || run.worker == nil || run.inspection == nil || run.ctx.Err() != nil {
 		return errors.New("Kết nối Gateway MCP trước khi chạy Verify Runtime.")
 	}
 	if run.probeBusy {
 		return nil
 	}
+	if mode == "" {
+		mode = config.PolicyManual
+	}
+	if !validMode(mode) {
+		return errors.New("Execution Mode không hợp lệ.")
+	}
+	epoch := run.fixtureEpoch
 	run.probeBusy = true
 	run.probeDone = make(chan struct{})
 	done := run.probeDone
@@ -112,17 +124,25 @@ func (c *secureTunnel) verify() error {
 			c.mu.Unlock()
 			return
 		}
-		c.addLogLocked("Verify Runtime · Gateway và discovery loopback hoạt động.")
-		makeFixture := run.fixture == nil && run.health.HealthOK && run.health.ReadyOK && run.health.Polled
+		c.addLogLocked("Verify Runtime · Gateway đã trả catalog MCP qua loopback.")
+		current := run.fixture
+		needsFixture := current == nil || !current.active() || current.root.mode != mode
+		connected := run.health.HealthOK && run.health.ReadyOK && run.health.Polled
+		if needsFixture && !connected {
+			c.fault = "Chờ tunnel đạt liveness, readiness và active polling để tạo lượt kiểm thử."
+		}
 		c.mu.Unlock()
-		if makeFixture {
-			fixture, err := c.newFixture(run, runner)
+		if needsFixture && connected {
+			fixture, err := c.newFixture(run, runner, mode)
 			c.mu.Lock()
-			if err == nil && run.ctx.Err() == nil {
+			if err == nil && run.ctx.Err() == nil && epoch == run.fixtureEpoch {
 				run.fixture = fixture
+				if current != nil {
+					current.cancel()
+				}
 				c.addLogLocked("Đã tạo workspace riêng và thử thách đọc file cho ChatGPT.")
-				fixture = nil
-			} else if run.ctx.Err() == nil {
+				fixture = current // the retired fixture is unreachable before cleanup
+			} else if err != nil && run.ctx.Err() == nil {
 				c.fault = "Không tạo được workspace fixture tách biệt."
 			}
 			c.mu.Unlock()
@@ -135,7 +155,7 @@ func (c *secureTunnel) verify() error {
 	return nil
 }
 
-func (c *secureTunnel) confirm(marker string, reviewed, associated bool, called []string) error {
+func (c *secureTunnel) confirm(fixtureID, marker string, reviewed, pluginMatch bool, called []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	run := c.run
@@ -143,13 +163,16 @@ func (c *secureTunnel) confirm(marker string, reviewed, associated bool, called 
 		return errors.New("Cần đối chiếu lượt gọi trong ChatGPT Web trước khi xác nhận.")
 	}
 	f := run.fixture
+	if !f.active() || f.turn.ID() != fixtureID {
+		return errors.New("Lượt kiểm thử đã hết hiệu lực hoặc đã được thay thế. Dùng Verify Runtime và mở lại Dashboard.")
+	}
 	if f.confirmed["read_file"].IsZero() {
-		if !f.readProof || !equalSecret(f.challenge, marker) {
+		if f.hits["read_file"].IsZero() || !equalSecret(f.challenge, marker) {
 			return errors.New("Chưa có kết quả đọc file khớp với lượt gọi thực tế qua tunnel.")
 		}
 		f.confirmed["read_file"] = time.Now()
 	}
-	f.associated = f.associated || associated
+	run.pluginMatch = run.pluginMatch || pluginMatch
 	for _, tool := range called {
 		if slices.Contains(liveTools, tool) && !f.hits[tool].IsZero() {
 			f.confirmed[tool] = time.Now()
@@ -181,10 +204,10 @@ func (s *Server) adminSecureTunnel(w http.ResponseWriter, r *http.Request) {
 	case "disconnect":
 		err = c.disconnect()
 	case "verify":
-		err = c.verify()
+		err = c.verify(r.PostForm.Get("fixture_mode"))
 	case "confirm":
-		err = c.confirm(strings.TrimSpace(r.PostForm.Get("marker")), r.PostForm.Has("reviewed"),
-			r.PostForm.Has("associated"), r.PostForm["called"])
+		err = c.confirm(r.PostForm.Get("fixture_id"), strings.TrimSpace(r.PostForm.Get("marker")), r.PostForm.Has("reviewed"),
+			r.PostForm.Has("plugin_match"), r.PostForm["called"])
 	default:
 		http.Error(w, "unknown Secure MCP Tunnel action", http.StatusBadRequest)
 		return
