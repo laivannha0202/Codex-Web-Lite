@@ -62,6 +62,9 @@ type Config struct {
 	Bin    string // explicit binary path; empty means Discover()
 	Health string // client health base URL, default http://127.0.0.1:8790
 	Log    func(string)
+	// Managed runs the main MCP channel on a client-owned ephemeral health port.
+	// Its separate discovery credential is for startup probes only.
+	Managed *ManagedConfig
 	// ReadyDelay is how long the client may take to report readiness before
 	// the supervisor reports it as slow (not fatal).
 	ReadyDelay time.Duration
@@ -177,10 +180,14 @@ func Build(cfg Config) (Command, error) {
 		"--mcp.startup-wait-timeout=30s",
 		"--health.listen-addr=" + strings.TrimPrefix(health, "http://"),
 	}
-	return Command{Path: bin, Args: args, Env: []string{
+	command := Command{Path: bin, Args: args, Env: []string{
 		EnvAPIKey + "=" + apiKey,
 		EnvMCPAuth + "=Bearer " + cfg.Token,
-	}}, nil
+	}}
+	if cfg.Managed != nil {
+		cfg.Managed.configure(&command)
+	}
+	return command, nil
 }
 
 // DoctorArgs is `tunnel-client doctor` with the same secret handling: the key
@@ -277,7 +284,11 @@ func NewSupervisor(cfg Config) (*Supervisor, error) {
 	}
 	s := &Supervisor{
 		cfg: cfg, cmd: cmd, health: health, log: logf,
-		client: &http.Client{Timeout: 3 * time.Second},
+		client: &http.Client{
+			Timeout:       2 * time.Second,
+			Transport:     &http.Transport{MaxResponseHeaderBytes: 32 << 10},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 	s.status.Store(&Status{State: "stopped"})
 	return s, nil
@@ -300,9 +311,17 @@ func (s *Supervisor) Check(ctx context.Context) Status {
 		st.PID = s.proc.Cmd.Process.Pid
 	}
 	s.mu.Unlock()
-	st.HealthOK, st.HTTPCode = s.probe(ctx, "/healthz")
-	st.ReadyOK, _ = s.probe(ctx, "/readyz")
-	st.Polled = s.polled(ctx)
+	base := s.health
+	if s.cfg.Managed != nil {
+		base = s.cfg.Managed.healthBase()
+	}
+	if base != "" {
+		st.HealthOK, st.HTTPCode = s.probe(ctx, base, "/healthz")
+		if st.HealthOK {
+			st.ReadyOK, _ = s.probe(ctx, base, "/readyz")
+			st.Polled = s.polled(ctx, base)
+		}
+	}
 	switch {
 	case st.HealthOK && st.ReadyOK && st.Polled:
 		st.State = "ready"
@@ -326,8 +345,8 @@ func (s *Supervisor) Check(ctx context.Context) Status {
 }
 
 // polled reads the client's Prometheus metric for the last successful poll.
-func (s *Supervisor) polled(ctx context.Context) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.health+"/metrics", nil)
+func (s *Supervisor) polled(ctx context.Context, base string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/metrics", nil)
 	if err != nil {
 		return false
 	}
@@ -352,13 +371,15 @@ func (s *Supervisor) polled(ctx context.Context) bool {
 			v = v[i+1:]
 		}
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return err == nil && f > 0
+		if err == nil && f > 0 && (s.cfg.Managed == nil || s.cfg.Managed.recentPoll(f)) {
+			return true
+		}
 	}
 	return false
 }
 
-func (s *Supervisor) probe(ctx context.Context, pathname string) (bool, int) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.health+pathname, nil)
+func (s *Supervisor) probe(ctx context.Context, base, pathname string) (bool, int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+pathname, nil)
 	if err != nil {
 		return false, 0
 	}
@@ -379,6 +400,11 @@ func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
+		if s.cfg.Managed != nil {
+			if err := s.cfg.Managed.clearHealth(); err != nil {
+				return err
+			}
+		}
 		p, err := proc.Start(ctx, s.cmd.Path, "", s.cmd.Args, append(proc.ChildEnv(), s.cmd.Env...))
 		if err != nil {
 			return err
@@ -386,15 +412,22 @@ func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
 		s.mu.Lock()
 		s.proc = p
 		s.mu.Unlock()
-		s.log(fmt.Sprintf("tunnel-client started (pid %d), health %s", p.Cmd.Process.Pid, s.health))
+		s.log(fmt.Sprintf("tunnel-client started (pid %d)", p.Cmd.Process.Pid))
 		watchDone := make(chan struct{})
-		go s.watch(ctx, ready, watchDone)
+		watchStopped := make(chan struct{})
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		go func() {
+			defer close(watchStopped)
+			s.watch(watchCtx, ready, watchDone)
+		}()
 		select {
 		case <-p.Done():
 		case <-ctx.Done():
 			_ = p.Stop(5 * time.Second)
 		}
 		close(watchDone)
+		stopWatch()
+		<-watchStopped
 		_ = p.Stop(5 * time.Second)
 		s.mu.Lock()
 		s.proc = nil
@@ -402,7 +435,10 @@ func (s *Supervisor) Run(ctx context.Context, ready func(Status)) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		tail := strings.TrimSpace(security.Redact(p.StderrTail()))
+		tail := ""
+		if s.cfg.Managed == nil {
+			tail = strings.TrimSpace(security.Redact(p.StderrTail()))
+		}
 		if tail != "" {
 			s.log("tunnel-client exited: " + lastLine(tail))
 		}
@@ -432,7 +468,7 @@ func (s *Supervisor) watch(ctx context.Context, ready func(Status), done <-chan 
 		delay = 30 * time.Second
 	}
 	deadline := time.Now().Add(delay)
-	last := ""
+	var last Status
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -444,8 +480,9 @@ func (s *Supervisor) watch(ctx context.Context, ready func(Status), done <-chan 
 		case <-tick.C:
 		}
 		st := s.Check(ctx)
-		if key := st.State + "|" + st.Detail; key != last {
-			last = key
+		if st.State != last.State || st.Detail != last.Detail ||
+			st.HealthOK != last.HealthOK || st.ReadyOK != last.ReadyOK || st.Polled != last.Polled {
+			last = st
 			if st.State == "ready" {
 				s.log("tunnel ready: control-plane polling confirmed")
 			}

@@ -33,6 +33,7 @@ type MCPManager struct {
 	endpoint string
 	http     *http.Client
 	inspect  chan struct{}
+	bearer   string
 }
 
 type MCPTool struct {
@@ -84,9 +85,14 @@ func (m *MCPManager) List(ctx context.Context) ([]MCPTool, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	transport := m.http.Transport
+	if m.bearer != "" {
+		transport = mcpBearer{transport, m.bearer}
+	}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: m.http.CheckRedirect}
 	client := mcp.NewClient(&mcp.Implementation{Name: "gpt-web-gateway", Version: "2"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: m.endpoint, HTTPClient: m.http, DisableStandaloneSSE: true,
+		Endpoint: m.endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -107,6 +113,17 @@ func (m *MCPManager) List(ctx context.Context) ([]MCPTool, error) {
 		tools = append(tools, MCPTool{Name: t.Name, ReadOnlyHint: t.Annotations != nil && t.Annotations.ReadOnlyHint, Schema: string(schema)})
 	}
 	return tools, nil
+}
+
+type mcpBearer struct {
+	http.RoundTripper
+	value string
+}
+
+func (b mcpBearer) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+b.value)
+	return b.RoundTripper.RoundTrip(req)
 }
 
 // ConfigureMCP preserves the CLI's default endpoint slot, including `off`.

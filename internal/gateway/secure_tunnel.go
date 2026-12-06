@@ -1,0 +1,347 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
+	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
+	"github.com/laivannha0202/codex-web-lite/internal/secret"
+	"github.com/laivannha0202/codex-web-lite/internal/tunnel"
+)
+
+const defaultPluginName = "Codex Web Lite"
+
+type secureTunnelSettings struct {
+	ID           string `json:"id"`
+	Organization string `json:"organization,omitempty"`
+	Workspace    string `json:"chatgpt_workspace,omitempty"`
+	Plugin       string `json:"plugin"`
+	Restore      bool   `json:"restore,omitempty"`
+}
+
+var tunnelOrgPattern = regexp.MustCompile(`^org[-_][A-Za-z0-9]{1,96}$`)
+
+func (c secureTunnelSettings) valid() bool {
+	return tunnel.ValidID(c.ID) && c.Plugin != "" && len(c.Plugin) <= 100 && len(c.Workspace) <= 100 &&
+		(c.Organization == "" || tunnelOrgPattern.MatchString(c.Organization)) &&
+		!strings.ContainsAny(c.Plugin+c.Workspace, "\r\n\x00")
+}
+
+func (c secureTunnelSettings) vaultName() string {
+	digest := sha256.Sum256([]byte(c.ID + "\x00" + c.Organization))
+	return fmt.Sprintf("gateway-tunnel-%x", digest[:12])
+}
+
+type secureTunnel struct {
+	ctx       context.Context
+	dir       string
+	goRoot    string
+	server    *Server
+	vault     *secret.Store
+	approvals *approval.Engine
+
+	mu         sync.Mutex
+	run        *secureTunnelRun
+	logs       []string
+	fault      string
+	installing bool
+}
+
+type secureTunnelRun struct {
+	ctx         context.Context
+	stop        context.CancelFunc
+	done        chan struct{}
+	worker      *tunnel.Supervisor
+	inspection  *MCPManager
+	runner      *proc.AppContainer
+	inventory   []MCPTool
+	health      tunnel.Status
+	readCode    int
+	readChecked bool
+	discovery   time.Time
+	fixture     *tunnelFixture
+	probeBusy   bool
+	probeDone   chan struct{}
+}
+
+// ConfigureSecureTunnel installs the Dashboard-managed tunnel lifecycle. Call
+// after admitting any manual harness workspaces and before serving Web Admin.
+func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) (func(), error) {
+	vault, err := secret.OpenAt(filepath.Join(dir, "tunnel-secrets"))
+	if err != nil {
+		return nil, err
+	}
+	approvals := s.harnessApprovals
+	ownsApprovals := approvals == nil
+	if ownsApprovals {
+		approvals = approval.NewSilent()
+		s.harnessApprovals = approvals
+	}
+	c := &secureTunnel{ctx: ctx, dir: dir, goRoot: goRoot, server: s, vault: vault, approvals: approvals}
+	s.secure = c
+	if saved := s.settings.SecureTunnel; saved != nil && saved.Restore {
+		c.mu.Lock()
+		if err := c.launchLocked(*saved); err != nil {
+			c.fault = err.Error()
+		}
+		c.mu.Unlock()
+	}
+	return func() {
+		c.stopAndWait()
+		if ownsApprovals {
+			approvals.Close()
+		}
+	}, nil
+}
+
+func (c *secureTunnel) saveLocked(settings secureTunnelSettings) error {
+	s := c.server
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.settings
+	next.SecureTunnel = &settings
+	return s.changeSettings(next)
+}
+
+func (c *secureTunnel) connect(settings secureTunnelSettings, key string) error {
+	if !settings.valid() {
+		return errors.New("Kiểm tra Tunnel ID, Platform Organization ID và tên plugin.")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != nil || c.installing {
+		return errors.New("Ngắt kết nối hiện tại hoặc đợi quá trình cài đặt kết thúc.")
+	}
+	if key != "" {
+		if len(key) < 16 || len(key) > 1024 || strings.ContainsAny(key, " \t\r\n\x00") {
+			return errors.New("Runtime API Key có định dạng không hợp lệ.")
+		}
+		if err := c.vault.Set(settings.vaultName(), key); err != nil {
+			return errors.New("Không lưu được Runtime API Key trong kho bảo mật.")
+		}
+	}
+	if err := c.saveLocked(settings); err != nil {
+		return errors.New("Không lưu được cấu hình Secure MCP Tunnel.")
+	}
+	return c.launchLocked(settings)
+}
+
+func (c *secureTunnel) launchLocked(settings secureTunnelSettings) error {
+	key, err := c.vault.Get(settings.vaultName())
+	if err != nil || key == "" {
+		return errors.New("Nhập Runtime API Key của tunnel này vào Dashboard.")
+	}
+	bin, err := tunnel.WindowsClient(c.dir)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	run := &secureTunnelRun{ctx: ctx, stop: cancel, done: make(chan struct{}), health: tunnel.Status{State: "starting"}}
+	c.run, c.fault = run, ""
+	c.addLogLocked("Đang mở Gateway MCP trên loopback.")
+	go c.serve(run, settings, key, bin)
+	return nil
+}
+
+func (c *secureTunnel) serve(run *secureTunnelRun, settings secureTunnelSettings, key, bin string) {
+	var fault error
+	defer func() {
+		run.stop()
+		c.mu.Lock()
+		probe := run.probeDone
+		c.mu.Unlock()
+		if probe != nil {
+			<-probe
+		}
+		c.mu.Lock()
+		fixture := run.fixture
+		c.mu.Unlock()
+		if fixture != nil {
+			fixture.close()
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if fault != nil && c.ctx.Err() == nil {
+			c.fault = fault.Error()
+			c.addLogLocked(c.fault)
+		}
+		c.addLogLocked("Đã dừng Gateway MCP và tunnel-client.")
+		c.run = nil
+		close(run.done)
+	}()
+	listener, err := loopnet.Listen("127.0.0.1:0")
+	if err != nil {
+		fault = errors.New("Không mở được Gateway MCP loopback.")
+		return
+	}
+	defer listener.Close()
+	endpoint := "http://" + listener.Addr().String() + "/mcp"
+	localAuth, tunnelAuth := token(), token()
+	probePath := filepath.Join(c.dir, "tunnel-health-"+token()+".url")
+	defer os.Remove(probePath)
+	worker, err := tunnel.NewSupervisor(tunnel.Config{
+		TunnelID: settings.ID, APIKey: key, Bin: bin, LocalURL: endpoint, Token: tunnelAuth,
+		Managed: &tunnel.ManagedConfig{HealthFile: probePath, DiscoveryToken: localAuth, OrganizationID: settings.Organization},
+		Log: func(message string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.addLogLocked(message)
+		},
+	})
+	if err != nil {
+		fault = errors.New("Không tạo được cấu hình tunnel-client.")
+		return
+	}
+	if err := worker.CheckHelp(run.ctx); err != nil {
+		fault = err
+		return
+	}
+	runner, err := proc.NewAppContainer(filepath.Join(c.dir, "command-scratch"), c.goRoot)
+	if err != nil {
+		c.mu.Lock()
+		c.addLogLocked("AppContainer chưa khả dụng với cấu hình hiện tại.")
+		c.mu.Unlock()
+	}
+	handler := c.secureMCPHandler(run, runner, listener.Addr().String(), localAuth, tunnelAuth)
+	mcpHTTP := &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
+		BaseContext: func(net.Listener) context.Context { return run.ctx },
+	}
+	mcpDone := make(chan struct{})
+	go func() {
+		defer close(mcpDone)
+		_ = mcpHTTP.Serve(listener)
+	}()
+	defer func() {
+		run.stop()
+		// MCP and its AppContainer worker must finish before closing their root.
+		_ = mcpHTTP.Shutdown(context.Background())
+		<-mcpDone
+	}()
+	inspection, err := NewMCPManager(endpoint)
+	if err != nil {
+		fault = errors.New("Endpoint Gateway MCP không hợp lệ.")
+		return
+	}
+	inspection.bearer = localAuth
+	defer inspection.http.CloseIdleConnections()
+	inventory, err := inspection.List(run.ctx)
+	if err != nil || len(inventory) == 0 {
+		fault = errors.New("Gateway MCP chưa trả về danh sách công cụ qua loopback.")
+		return
+	}
+	c.mu.Lock()
+	run.worker, run.inspection, run.runner, run.inventory = worker, inspection, runner, inventory
+	c.addLogLocked(fmt.Sprintf("Discovery loopback thành công · %d công cụ.", len(inventory)))
+	c.mu.Unlock()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		c.checkRead(run, worker)
+	}()
+	fault = worker.Run(run.ctx, func(status tunnel.Status) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		run.health = status
+	})
+	run.stop()
+	<-readDone
+	if fault != nil {
+		fault = errors.New("tunnel-client đã dừng. Kiểm tra quyền, cấu hình và phiên bản binary.")
+	}
+}
+
+func (c *secureTunnel) checkRead(run *secureTunnelRun, worker *tunnel.Supervisor) {
+	code, err := worker.ReadPermission(run.ctx)
+	if run.ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	run.readCode, run.readChecked = code, true
+	if err == nil {
+		c.addLogLocked(fmt.Sprintf("Kiểm tra Tunnels Read · OpenAI HTTP %d.", code))
+	} else {
+		c.addLogLocked("Không kết nối được endpoint metadata Secure Tunnel của OpenAI.")
+	}
+}
+
+func (c *secureTunnel) addLogLocked(detail string) {
+	if len(c.logs) == 30 {
+		c.logs = slices.Delete(c.logs, 0, 1)
+	}
+	c.logs = append(c.logs, time.Now().Format("15:04:05")+" · "+detail)
+}
+
+func (c *secureTunnel) install() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.installing || c.run != nil {
+		return errors.New("Ngắt tunnel trước khi tải binary.")
+	}
+	if _, err := tunnel.WindowsClient(c.dir); err == nil {
+		c.addLogLocked("Đã tìm thấy tunnel-client cài sẵn. Connect Harness sẽ kiểm tra CLI help.")
+		return nil
+	}
+	c.installing, c.fault = true, ""
+	c.addLogLocked("Đang tải bản tunnel-client Windows x64 chính thức.")
+	go func() {
+		ctx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
+		defer cancel()
+		_, err := tunnel.InstallWindowsClient(ctx, c.dir)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.installing = false
+		if err != nil {
+			c.fault = err.Error()
+			c.addLogLocked("Tải tunnel-client thất bại.")
+			return
+		}
+		c.addLogLocked("Đã xác minh SHA-256 và cài đặt tunnel-client v0.0.22 Windows x64.")
+	}()
+	return nil
+}
+
+func (c *secureTunnel) disconnect() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.server.mu.Lock()
+	saved := c.server.settings.SecureTunnel
+	c.server.mu.Unlock()
+	if saved != nil && saved.Restore {
+		next := *saved
+		next.Restore = false
+		if err := c.saveLocked(next); err != nil {
+			return errors.New("Không tắt được khôi phục tunnel trong cấu hình.")
+		}
+	}
+	if c.run != nil {
+		c.run.stop()
+	}
+	c.fault = ""
+	return nil
+}
+
+func (c *secureTunnel) stopAndWait() {
+	c.mu.Lock()
+	run := c.run
+	c.mu.Unlock()
+	if run != nil {
+		run.stop()
+		<-run.done
+	}
+}

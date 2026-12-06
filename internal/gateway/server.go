@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
@@ -51,6 +52,8 @@ type Server struct {
 	harnessApprovals *approval.Engine
 	openWebProfile   func() error
 	diagnostics      *slog.Logger
+	secure           *secureTunnel
+	claudeSeen       atomic.Bool
 }
 
 // SetDiagnostics enables redacted browser diagnostics before serving.
@@ -137,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/keys", s.adminKeys)
 	mux.HandleFunc("POST /admin/tasks", s.adminTasks)
 	mux.HandleFunc("POST /admin/mcp", s.adminMCP)
+	mux.HandleFunc("POST /admin/secure-tunnel", s.adminSecureTunnel)
 	mux.HandleFunc("POST /admin/models", s.adminModels)
 	mux.HandleFunc("POST /admin/plan", s.adminPlan)
 	mux.HandleFunc("POST /admin/web", s.adminWebProfile)

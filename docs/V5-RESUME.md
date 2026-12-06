@@ -1,5 +1,7 @@
 # Tiếp tục Gateway V6
 
+Secure MCP Tunnel P0 đã qua fixture Windows x64. Điểm kiểm tra tài khoản tiếp theo là nhập Runtime API Key trong Dashboard cho Tunnel ID hiện có, quan sát Read và Use, rồi chạy prompt đọc thử bằng plugin trong hồ sơ Edge đã đăng nhập. [Nghiệm thu P0](ACCEPTANCE-REPORT.md#gateway-p0-secure-mcp-tunnel).
+
 1. Đọc `docs/PROGRESS.md`, tài liệu này và `V5-FEATURE-PARITY.md`. Kiểm tra `git status --short --branch` và diff. Hai file `baseline-native.jsonl` và `baseline-tests.jsonl` đã có trước thay đổi V6.
 2. Phần P0 còn mở là OpenAI cấp quyền cho một giao diện ChatGPT Web có contract model discovery, text/tool stream, tool round-trip, cancellation và billing có thể xác minh. Chỉ rà soát lại các hướng đã loại khi có thông tin mới về contract hoặc quyền. [Điều kiện chính xác](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web).
 3. Khi đường Web đã cấp quyền, chạy Golden trên Windows bằng `go run ./scripts/gateway-golden -dir <đường-dẫn-mới>` với Claude Code thật và model do người vận hành chọn. Giữ nguyên test gốc, lưu bằng chứng theo lượt và dùng `-verify` sau khi hoàn thành.

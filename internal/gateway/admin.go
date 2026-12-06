@@ -33,7 +33,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <a href="#overview">Tổng quan</a><a href="#models">Models</a><a href="#keys">API Keys</a>
 <a href="#chatgpt-web">ChatGPT Web</a>
 {{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
-{{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>
+{{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>{{if .Secure}}<a href="#secure-tunnel">MCP &amp; Secure Tunnel</a>{{end}}
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
 <form method="post" action="/admin/logout">{{template "csrf" .CSRF}}<button>Đóng phiên Dashboard</button></form>
 </nav><main>
@@ -152,6 +152,74 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 {{if .MCPStatus}}<p role="status">{{.MCPStatus}}</p>{{end}}
 {{range .Tools}}<details><summary><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Schema}}</pre></details>{{end}}
 </section>
+{{if .Secure}}{{$t := .Secure}}
+<section id="secure-tunnel"><h2>MCP &amp; Secure Tunnel</h2>
+{{if .SecureError}}<p role="alert">{{.SecureError}}</p>{{end}}
+{{if $t.Notice}}<p role="alert">{{$t.Notice}}</p>{{end}}
+<dl>
+<dt>Gateway</dt><dd>Đang chạy</dd>
+<dt>ChatGPT Web Login</dt><dd>{{if $t.Live}}Đã đối chiếu qua lượt gọi plugin trong phiên kiểm thử{{else}}Kiểm tra trong hồ sơ Edge riêng{{end}}</dd>
+<dt>Secure Tunnel Connected</dt><dd>{{if $t.Closing}}Đang ngắt{{else if $t.Connected}}Đã kết nối và polling{{else if $t.Running}}{{$t.Health.State}}{{else}}Đã ngắt{{end}}</dd>
+<dt>MCP Full Harness Connected</dt><dd>{{if $t.FullHarness}}Gateway MCP đã phản hồi qua tunnel{{else}}Chờ Gateway MCP phản hồi qua tunnel{{end}}</dd>
+<dt>Live MCP Verified</dt><dd>{{if $t.Live}}PASS-LIVE · read_file{{else}}Chờ lượt gọi từ ChatGPT Web{{end}}</dd>
+<dt>Claude Code Connected</dt><dd>{{if .ClaudeSeen}}Gateway đã nhận yêu cầu Claude Code có xác thực{{else}}Chưa nhận yêu cầu Claude Code trong phiên Gateway này{{end}}</dd>
+<dt>Automatic Web Inference</dt><dd><code>AUTOMATIC_WEB_BACKEND_BLOCKED</code></dd>
+<dt>Golden Live</dt><dd>BLOCKED · luồng inference Web tự động</dd>
+</dl>
+<form action="/admin/secure-tunnel" method="post" autocomplete="off">{{template "csrf" .CSRF}}
+<fieldset {{if or $t.Running $t.Installing}}disabled{{end}}>
+<legend>Cấu hình OpenAI</legend>
+<label>Tunnel ID <input name="tunnel_id" value="{{$t.Settings.ID}}" maxlength="44" placeholder="tunnel_…" required></label>
+<label>Plugin Name <input name="plugin" value="{{$t.Settings.Plugin}}" maxlength="100" required></label>
+<label>Platform Organization ID <input name="organization" value="{{$t.Settings.Organization}}" maxlength="100" placeholder="org-…"></label>
+<label>ChatGPT Workspace <input name="workspace" value="{{$t.Settings.Workspace}}" maxlength="100"></label>
+<label>Runtime API Key <input name="runtime_key" type="password" autocomplete="new-password" spellcheck="false" maxlength="1024" placeholder="{{if $t.Credential}}Đã lưu trong Windows DPAPI{{else}}Nhập key của tunnel hiện có{{end}}"></label>
+<label><input name="restore" type="checkbox" {{if $t.Settings.Restore}}checked{{end}}> Tự khôi phục kết nối khi mở Gateway</label>
+<button name="action" value="connect">Connect Harness</button>
+<button name="action" value="install" formnovalidate>Tải và xác minh tunnel-client</button>
+</fieldset></form>
+{{if $t.Installing}}<p role="status">Đang tải và xác minh SHA-256.</p>{{end}}
+<form action="/admin/secure-tunnel" method="post">{{template "csrf" .CSRF}}
+<button name="action" value="disconnect" {{if and (not $t.Running) (not $t.Settings.Restore)}}disabled{{end}}>Disconnect Harness</button>
+<button name="action" value="verify" {{if or (not $t.MCPReady) $t.Verifying}}disabled{{end}}>Verify Runtime</button>
+<a href="/#secure-tunnel">Làm mới trạng thái</a>
+</form>
+<dl>
+<dt>MCP Endpoint</dt><dd>{{if $t.Endpoint}}<code>{{$t.Endpoint}}</code>{{else}}Chưa mở{{end}}</dd>
+<dt>Tunnel Health</dt><dd>Liveness {{if $t.Health.HealthOK}}PASS{{else}}chưa đạt{{end}} · Readiness {{if $t.Health.ReadyOK}}PASS{{else}}chưa đạt{{end}} · Active polling {{if $t.Health.Polled}}PASS{{else}}chưa ghi nhận{{end}}{{if $t.Health.Detail}} · {{$t.Health.Detail}}{{end}}</dd>
+<dt>Tunnels Read + Use</dt><dd>Read {{if eq $t.ReadCode 200}}PASS{{else if $t.ReadCode}}HTTP {{$t.ReadCode}}{{else if $t.ReadChecked}}không tới được OpenAI{{else}}chưa kiểm tra{{end}} · Use {{if $t.Health.Polled}}PASS{{else}}chờ poll thành công{{end}}</dd>
+<dt>MCP Health</dt><dd>{{if $t.MCPReady}}PASS · loopback đã trả tool inventory{{else}}Chưa sẵn sàng{{end}}</dd>
+<dt>Plugin configured</dt><dd>{{if $t.Settings.ID}}{{$t.Settings.Plugin}} · Tunnel ID <code>{{$t.Settings.ID}}</code>{{else}}Chưa lưu Tunnel ID{{end}}</dd>
+<dt>Plugin discovery</dt><dd>{{if $t.PluginDiscovery}}Đã nhận discovery trên kênh tunnel{{else}}Chưa nhận discovery trên kênh tunnel{{end}}. {{if not $t.Live}}Đối chiếu đúng plugin bằng lượt đọc thử bên dưới.{{end}}</dd>
+<dt>Workspace binding</dt><dd>{{if $t.Association}}Đã đối chiếu Tunnel ID và association trong Platform và ChatGPT{{else}}Chờ đối chiếu association của tổ chức Platform và workspace ChatGPT{{end}}{{if $t.Settings.Workspace}} · {{$t.Settings.Workspace}}{{end}}{{if $t.ManualTurns}} · Handoff dùng workspace được gán theo lượt{{end}}</dd>
+<dt>Permission policy</dt><dd>Workspace theo mã lượt có hạn. Ghi và chạy lệnh yêu cầu <a href="#mcp">phê duyệt Dashboard</a> từng lần. Lệnh chạy trong AppContainer trên bản sao riêng.</dd>
+</dl>
+{{if $t.HasFixture}}
+<h3>Live MCP Test</h3>
+{{if $t.FixtureActive}}
+<ol><li>Mở ChatGPT Web trong hồ sơ Edge riêng và chọn plugin <strong>{{$t.Settings.Plugin}}</strong> trong workspace đã cấu hình.</li>
+<li>Dán prompt này vào lượt chat và kiểm tra kết quả công cụ.</li></ol>
+<textarea aria-label="Prompt kiểm thử MCP" rows="4" readonly>{{$t.Prompt}}</textarea>
+<p>Dùng cùng <code>turn</code> cho các bước tiếp theo. Gọi <code>workspace_status</code>, <code>list_files</code>, <code>search_files</code> với chuỗi <code>before</code> và <code>git_status</code>{{if not $t.FixtureGit}} (Git chưa được khởi tạo trong fixture){{end}}.</p>
+<p>Dùng <code>write_file</code> tạo <code>live-note.txt</code> với nội dung <code>mcp ok</code>, sau đó dùng <code>apply_patch</code> đổi dòng <code>before</code> thành <code>after</code> trong <code>patch-target.txt</code>.</p>
+<p>{{if $t.FixtureExec}}Dùng <code>run_command</code> với <code>echo MCP fixture</code>.{{else}}AppContainer chưa khả dụng cho fixture.{{end}}
+{{if $t.FixtureGo}} Dùng <code>run_build</code> với <code>go build ./...</code> và <code>run_tests</code> với <code>go test ./...</code>.{{else}} Các công cụ build/test fixture cần Go root tin cậy.{{end}}</p>
+{{else}}<p>Mã lượt kiểm thử đã hết hạn. Kết nối lại và dùng Verify Runtime để tạo lượt mới.</p>{{end}}
+<form method="post" action="/admin/secure-tunnel">{{template "csrf" .CSRF}}
+{{if not $t.Live}}<label>Dòng ChatGPT trả về <input name="marker" maxlength="64" autocomplete="off" required></label>{{end}}
+<label><input name="reviewed" type="checkbox" required> Tôi đã đối chiếu kết quả trong cuộc chat dùng plugin này.</label>
+{{if not $t.Association}}<label><input name="associated" type="checkbox"> Tôi đã đối chiếu Tunnel ID của plugin, tổ chức Platform và association của workspace ChatGPT.</label>{{end}}
+<table><thead><tr><th>Tool</th><th>Kết quả</th><th>Đã đối chiếu trong ChatGPT</th></tr></thead><tbody>
+{{range $t.Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.State}}</td><td>{{if and .Observed (not .Confirmed) (ne .Name "read_file")}}<input aria-label="Xác nhận {{.Name}}" type="checkbox" name="called" value="{{.Name}}">{{end}}</td></tr>{{end}}
+</tbody></table>
+<button name="action" value="confirm">Đối chiếu lượt gọi ChatGPT</button>
+</form>{{end}}
+<h3>Tool Inventory</h3>
+{{range $t.Inventory}}<details><summary><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Schema}}</pre></details>
+{{else}}<p>Chưa có inventory từ Gateway MCP.</p>{{end}}
+<h3>Connection Logs</h3>
+{{if $t.Logs}}<ul>{{range $t.Logs}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>Chưa có sự kiện kết nối.</p>{{end}}
+</section>{{end}}
 <section id="activity"><h2>Hoạt động</h2>
 <h3>Yêu cầu gần đây</h3><table><thead><tr><th>Model</th><th>Trạng thái</th><th>Bắt đầu</th></tr></thead><tbody>
 {{range .History}}<tr><td>{{.Model}}{{if .Class}} · {{.Class}}{{end}}{{if .Compaction}} ({{.Compaction}}){{end}}</td><td>{{.Status}}</td><td>{{.Started.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có yêu cầu.</td></tr>{{end}}</tbody></table>
@@ -188,6 +256,9 @@ type adminPage struct {
 	Tools                      []MCPTool
 	Audit                      []activity
 	History                    []taskRecord
+	Secure                     *secureTunnelView
+	SecureError                string
+	ClaudeSeen                 bool
 }
 
 func (s *Server) adminSession(r *http.Request) string {
@@ -225,6 +296,10 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 		view.BashModel = "'" + strings.ReplaceAll(view.Route, "'", "'\\''") + "'"
 		view.Manual, view.CanStop = s.manual != nil, s.stop != nil
 		view.CanRestart = s.restart != nil
+		view.ClaudeSeen = s.claudeSeen.Load()
+		if s.secure != nil {
+			view.Secure = s.secure.view()
+		}
 		if s.harnessApprovals != nil {
 			view.CanApprove = true
 			view.Approvals = s.harnessApprovals.List()

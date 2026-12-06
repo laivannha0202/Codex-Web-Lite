@@ -39,9 +39,10 @@ type savedState struct {
 }
 
 type gatewaySettings struct {
-	MCPURL     string                 `json:"mcp_url,omitempty"` // migrated to the default slot on load
-	MCPServers map[string]mcpEndpoint `json:"mcp_servers,omitempty"`
-	Aliases    map[string]string      `json:"model_aliases,omitempty"`
+	MCPURL       string                 `json:"mcp_url,omitempty"` // migrated to the default slot on load
+	MCPServers   map[string]mcpEndpoint `json:"mcp_servers,omitempty"`
+	Aliases      map[string]string      `json:"model_aliases,omitempty"`
+	SecureTunnel *secureTunnelSettings  `json:"secure_tunnel,omitempty"`
 }
 
 type taskRecord struct {
@@ -92,6 +93,9 @@ func (s *Server) OpenState(dir string) error {
 		}
 	}
 	settings := state.Settings
+	if settings.SecureTunnel != nil && !settings.SecureTunnel.valid() {
+		return errors.New("invalid saved Secure MCP Tunnel settings")
+	}
 	if settings.MCPURL != "" {
 		if settings.MCPServers == nil {
 			settings.MCPServers = make(map[string]mcpEndpoint)

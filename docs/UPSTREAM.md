@@ -1,5 +1,11 @@
 # Upstream research and compatibility ledger
 
+## Gateway P0 Secure MCP Tunnel
+
+- `miuuyy/codex-chatgpt-web` at `7e18e5217b468393b84dbd648fb26def90f468f1`. Read Full Harness and MCP Setup in the README, `src/tunnel.ts`, `src/tunnel-service.ts`, and the runtime/connector checks in `launcher/electron/main.cjs`. The launcher pins its outbound client and checks transport readiness before verifying the connector. Its manual path keeps connector selection in the operator's chat. The Go Gateway uses the existing turn broker and verifies the selected plugin with an operator-corroborated MCP receipt. [Pinned upstream](https://github.com/miuuyy/codex-chatgpt-web/tree/7e18e5217b468393b84dbd648fb26def90f468f1).
+- `openai/tunnel-client` v0.0.22 at `a6b1820911559da47f763c0b5e3651eb63702288`. Verified the official Windows amd64 ZIP against its GitHub digest and checked the extracted binary's `--version`, `help quickstart`, `run --help` and `doctor --help`. The Gateway runs the main polling channel over outbound HTTPS. `/healthz`, `/readyz` and a recent successful-poll metric are independent. The ephemeral admin URL comes from the client's `--health.url-file`. [Release](https://github.com/openai/tunnel-client/releases/tag/v0.0.22) · [Health contract](https://github.com/openai/tunnel-client/blob/a6b1820911559da47f763c0b5e3651eb63702288/docs/health.md).
+- The runtime key exercises the documented tunnel metadata request and the official client's polling only. The Platform organization and ChatGPT workspace association are separate. The runtime metadata does not reveal the ChatGPT plugin's saved schema, policy, or identity. The Dashboard presents the current local tool schemas, observes forwarded discovery, and checks the result returned in the intended ChatGPT conversation. [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+
 ## Standalone Gateway V6
 
 Upstream HEAD and release v6.2.1 both resolve to

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,9 @@ func (s *Server) blockedWeb() bool {
 
 func (s *Server) inferenceEndpoint(next http.HandlerFunc) http.HandlerFunc {
 	return s.authorize(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages" && strings.HasPrefix(strings.ToLower(r.UserAgent()), "claude-cli/") {
+			s.claudeSeen.Store(true)
+		}
 		if s.blockedWeb() {
 			failure := webUnavailable()
 			writeRequestError(w, r, failure.Status, "api_error", failure.Code, failure.Detail)

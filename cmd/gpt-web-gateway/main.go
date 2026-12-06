@@ -39,6 +39,7 @@ type runtimeOptions struct {
 	harnessWrite                          bool
 	harnessExec                           bool
 	harnessGoRoot                         string
+	tunnelGoRoot                          string
 }
 
 const defaultProvider = "web"
@@ -73,6 +74,7 @@ func main() {
 	harnessWrite := flag.Bool("harness-write", false, "allow Dashboard-approved writes in the default workspace")
 	harnessExec := flag.Bool("harness-exec", false, "allow Dashboard-approved AppContainer commands in the default workspace")
 	harnessGoRoot := flag.String("harness-go-root", "", "trusted installed Go root for offline AppContainer build and test")
+	tunnelGoRoot := flag.String("tunnel-go-root", "", "trusted installed Go root for Secure MCP Tunnel fixture build and test")
 	flag.Func("harness-exec-root", "allow Dashboard-approved AppContainer commands in a named workspace (repeatable)", func(name string) error {
 		if !config.ValidName(name) || name == "default" {
 			return errors.New("use a name supplied by -harness-root")
@@ -136,7 +138,7 @@ func main() {
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
 			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout, diagnostics: *diagnostics,
 			workspaceHarness: *workspaceHarness, harnessRoots: harnessRoots, harnessWrite: *harnessWrite,
-			harnessExec: *harnessExec, harnessGoRoot: *harnessGoRoot,
+			harnessExec: *harnessExec, harnessGoRoot: *harnessGoRoot, tunnelGoRoot: *tunnelGoRoot,
 		}
 		if !*noBrowser {
 			options.browser = openAdmin
@@ -291,6 +293,15 @@ func run(ctx context.Context, o runtimeOptions) error {
 		}
 		defer closeHarness()
 	}
+	goRoot := o.tunnelGoRoot
+	if goRoot == "" {
+		goRoot = o.harnessGoRoot
+	}
+	closeTunnel, err := gw.ConfigureSecureTunnel(ctx, dir, goRoot)
+	if err != nil {
+		return err
+	}
+	defer closeTunnel()
 	if err := config.WriteAtomic(filepath.Join(dir, "instance.json"), active); err != nil {
 		return err
 	}

@@ -86,7 +86,8 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 		body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte(`action="/admin/web"`)) ||
 			!bytes.Contains(body, []byte("AUTOMATIC_WEB_BACKEND_BLOCKED")) ||
-			bytes.Contains(body, []byte(`action="/admin/plan"`)) || bytes.Contains(body, []byte(`type="password"`)) {
+			bytes.Contains(body, []byte(`action="/admin/plan"`)) ||
+			!bytes.Contains(body, []byte(`name="runtime_key" type="password"`)) {
 			t.Fatal("browser did not reach the authenticated Dashboard")
 		}
 	}
