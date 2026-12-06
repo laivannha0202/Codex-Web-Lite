@@ -6,10 +6,46 @@ Trên máy đã thiết lập shortcut **GPT Web Gateway - Codex Web Lite**, m�
 
 Tại GitHub Actions, lấy artifact `gpt-web-gateway-<commit>` của lượt CI đã đạt hoặc tự build một lần bằng `go run ./scripts/release -gateway-only`. Sau đó mở EXE hoặc shortcut để sử dụng.
 
+## Di chuyển dữ liệu Gateway
+
+Bản cài mới dùng `%LOCALAPPDATA%\GPT Web Gateway`. Nếu vị trí này chưa có dữ liệu Gateway và bản cũ lưu trong `%APPDATA%\GPT Web Gateway`, Gateway tiếp tục dùng dữ liệu cũ. Cờ `-data-dir` có ưu tiên cao nhất.
+
+Nếu dữ liệu hiện nằm trong thư mục dự án, hãy kết thúc các lượt đang chạy, thoát Gateway và đóng cửa sổ Edge dành riêng cho Gateway. Dùng bản EXE mới để sao chép kho DPAPI, cấu hình tunnel, thiết lập, Recent Projects và hồ sơ Edge sang một thư mục đích mới bên ngoài dự án. Chạy lệnh bằng tài khoản Windows đã lưu kho DPAPI.
+
+```powershell
+.\dist\gateway\GPT-Web-Gateway.exe -migrate-data-from 'D:\duong-dan-du-lieu-cu' -data-dir "$env:LOCALAPPDATA\GPT Web Gateway"
+```
+
+Gateway xác minh nội dung bản sao và in vị trí bản backup riêng đã xác minh. Mở Gateway bằng vị trí mới, kiểm tra trạng thái tunnel, Recent Projects và phiên đăng nhập trong hồ sơ Edge. Sau đó cập nhật đường dẫn `-data-dir` của shortcut và chạy lại `-claude-launcher enable` với đường dẫn mới cùng các cờ cài đặt đang dùng. Chỉ dọn dữ liệu cũ khỏi dự án khi các kiểm tra đã đạt.
+
+## Gõ `claude` trong terminal
+
+Chạy lệnh sau từ thư mục repo để đăng ký launcher cho tài khoản Windows hiện tại.
+
+```powershell
+.\dist\gateway\GPT-Web-Gateway.exe -claude-launcher enable
+```
+
+Nếu shortcut Gateway có `-data-dir` riêng, dùng chính thư mục đó khi đăng ký để Gateway đọc cấu hình tunnel và kho DPAPI hiện có. Thêm `-claude-bin "C:\duong-dan\claude.exe"` nếu cần chọn đúng bản Claude Code chính thức đã cài. Nếu shortcut chỉ định bộ Go tin cậy bằng `-tunnel-go-root`, truyền lại cùng đường dẫn để giữ `run_build` và `run_tests`.
+
+Khi nâng cấp từ Gateway cũ, đóng phiên Gateway cũ trong Dashboard sau khi kết thúc lượt đang chạy, rồi chạy lại `-claude-launcher enable`. Phạm vi dự án không được bao trùm thư mục dữ liệu Gateway hoặc executable Claude Code mà launcher sẽ chạy.
+
+Sau khi cài launcher, thoát hẳn VS Code hoặc ứng dụng terminal rồi mở lại từ Start hoặc Explorer. VS Code dùng môi trường của tiến trình VS Code đầu tiên. Hãy tạo terminal mới nếu terminal được khôi phục còn giữ PATH cũ. Trong PowerShell, `Get-Command claude` cho biết lệnh sẽ chạy. Trong CMD, dùng `where claude` để xem thứ tự tìm kiếm. Hai lệnh cần phân giải đến `%LOCALAPPDATA%\Programs\GPTWebGatewayLauncher\claude.exe`. Lệnh `claude --version` in phiên bản Claude Code đã cài. `-claude-launcher status` cho biết vị trí launcher, trạng thái User PATH và lệnh mà tiến trình hiện tại tìm thấy. [Môi trường terminal của VS Code](https://code.visualstudio.com/docs/terminal/advanced).
+
+Gõ `claude` để dùng đúng thư mục hiện tại trên ổ đĩa cục bộ. Thư mục con giữ phạm vi riêng và kế thừa giới hạn của workspace cha đã cấu hình. Git là tùy chọn. Nếu đang ở Desktop, thư mục người dùng hoặc vị trí không đủ điều kiện, Windows mở hộp chọn thư mục dự án. Dùng `claude -p "Yêu cầu thử"` để gửi một lượt từ dòng lệnh. Gateway tự khởi động khi cần, kết nối lại Secure MCP Tunnel bằng cấu hình đã lưu và kiểm tra MCP trước khi mở Claude Code. Khi kết nối chưa sẵn sàng, launcher báo lỗi và dừng. Xem [MCP & Secure Tunnel](#mcp--secure-tunnel) nếu cần kiểm tra kết nối.
+
+Launcher dùng bản Claude Code đã cài, profile tạm và khóa loopback riêng cho phiên. Phiên Gateway không cần đăng nhập Claude hoặc dùng Anthropic API tính phí. Full Autonomous mặc định áp dụng cho đúng thư mục hiện tại và vẫn giữ các giới hạn chặt hơn đã lưu. Gateway xử lý các lệnh trong AppContainer. Cấu hình Claude Code cá nhân giữ nguyên.
+
+Profile tạm vẫn có thể hiện màn hình chọn giao diện và xác nhận bạn tin cậy thư mục. Claude Code 2.1.337 có thể in `API Usage Billing` cạnh model `chatgpt-web-manual`. Đây là nhãn của CLI khi dùng chế độ API, còn endpoint và credential của phiên này chỉ dùng cho Gateway loopback.
+
+Khi đã gửi một yêu cầu, mở **Web handoff thủ công** trong Dashboard, dán prompt vào cuộc trò chuyện ChatGPT có plugin, rồi đợi plugin gọi `task_deliver`. Secure Tunnel mang lời gọi MCP. Automatic Web vẫn báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+
+Dùng `-claude-launcher status` để kiểm tra cài đặt hoặc `-claude-launcher disable` để gỡ launcher khỏi PATH người dùng. Sau khi gỡ, mở lại ứng dụng terminal để lệnh `claude` quay về cách phân giải trước đó.
+
 ## Open Project
 
 1. Bấm **Open Project** và chọn thư mục cục bộ trong hộp thoại Windows. Gateway dùng đúng thư mục đã chọn, kể cả thư mục trống hoặc không có Git. Có thể mở đồng thời tối đa tám dự án có phạm vi riêng. Trong **Recent Projects**, bấm **Launch Claude Code** để mở lại.
-2. Gateway tìm Claude Code trên PATH và tại các vị trí cài native và WinGet. Khi cần, Gateway tải bản stable Windows x64 từ Anthropic, kiểm SHA-256 theo manifest, xác minh chữ ký Anthropic và chạy `claude --version`. Bản cài riêng nằm ở `claude-bin` trong thư mục dữ liệu Gateway. Có thể dùng `-install-claude` để kiểm tra hoặc cài trước khi mở dự án. [Cài đặt chính thức](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
+2. Gateway tìm Claude Code đã cài trên PATH và tại các vị trí cài native và WinGet, xác minh chữ ký Anthropic rồi chạy `claude --version`. Khi chưa có bản tương thích, có thể chủ động chạy `-install-claude` để tải bản stable Windows x64, kiểm SHA-256 theo manifest và cài vào `claude-bin` trong thư mục dữ liệu Gateway. Open Project không tự tải. [Cài đặt chính thức](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
 3. Open Project mặc định dùng **Full Autonomous** trong thư mục bạn chọn, không cần vào **Diagnostics** hay bấm cấp quyền riêng. Policy Read Only hoặc Manual Approval đã lưu vẫn giới hạn phiên. Shell chạy trong Windows AppContainer và build/test chuyên dụng hiện chỉ hỗ trợ Go. Khoá loopback và cấu hình riêng của Claude Code hết hiệu lực khi dừng dự án. [Cấu hình client qua gateway](https://code.claude.com/docs/en/llm-gateway).
 4. Gateway dùng lại tunnel, key DPAPI và plugin đã lưu. Khi trạng thái tunnel đạt liveness, readiness, active polling và MCP discovery, Gateway mở Claude Code trong terminal riêng. Xem **Diagnostics** khi cần kiểm tra kết nối, quản lý policy hoặc tạo fixture live.
 5. Nhập yêu cầu trong terminal. Khi Gateway hiện yêu cầu trong **Web handoff thủ công**, gửi nguyên prompt vào chat có plugin. ChatGPT dùng `task_context` và gọi `task_deliver` để trả kết quả cho đúng phiên. Các quyền app của ChatGPT vẫn áp dụng. Suy luận Web tự động báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.

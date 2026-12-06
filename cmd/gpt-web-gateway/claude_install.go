@@ -23,12 +23,91 @@ import (
 
 const claudeReleaseURL = "https://downloads.claude.ai/claude-code-releases"
 const maxClaudeBinary = 640 << 20
+const claudeLauncherFile = "launcher.json"
+const claudeLauncherOwner = "GPT Web Gateway terminal launcher v1"
 
 var claudeVersionPattern = regexp.MustCompile(`^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})$`)
 
 type claudeInstallation struct {
 	dir, override string
 	slot          chan struct{}
+}
+
+type claudeLauncherConfig struct {
+	Owner          string `json:"owner"`
+	DataDir        string `json:"data_dir"`
+	ClaudeBin      string `json:"claude_bin"`
+	DiscoverClaude bool   `json:"discover_claude,omitempty"`
+	GatewayBin     string `json:"gateway_bin"`
+	TunnelGoRoot   string `json:"tunnel_go_root,omitempty"`
+}
+
+func (c claudeLauncherConfig) claudeOverride() string {
+	if c.DiscoverClaude {
+		return ""
+	}
+	return c.ClaudeBin
+}
+
+func claudeLauncherDir() (string, error) {
+	dir, err := defaultInstallDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(dir), "GPTWebGatewayLauncher"), nil
+}
+
+func isClaudeLauncher() bool {
+	path, err := os.Executable()
+	return err == nil && strings.EqualFold(filepath.Base(path), "claude.exe")
+}
+
+func readClaudeLauncherConfig() (claudeLauncherConfig, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return claudeLauncherConfig{}, err
+	}
+	dir := filepath.Dir(path)
+	if err := config.CheckPrivateDir(dir); err != nil {
+		return claudeLauncherConfig{}, err
+	}
+	return loadClaudeLauncherConfig(dir)
+}
+
+func loadClaudeLauncherConfig(dir string) (claudeLauncherConfig, error) {
+	var settings claudeLauncherConfig
+	path := filepath.Join(dir, claudeLauncherFile)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return settings, err
+	}
+	badConfig := errors.New("Cấu hình launcher Claude Code của Gateway không hợp lệ.")
+	if !info.Mode().IsRegular() || info.Size() > 16<<10 {
+		return settings, badConfig
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return settings, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, 16<<10+1))
+	if err != nil || len(body) > 16<<10 || json.Unmarshal(body, &settings) != nil || settings.Owner != claudeLauncherOwner {
+		return settings, badConfig
+	}
+	paths := []string{settings.DataDir, settings.ClaudeBin, settings.GatewayBin}
+	if settings.TunnelGoRoot != "" {
+		paths = append(paths, settings.TunnelGoRoot)
+	}
+	for _, path := range paths {
+		if !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) || strings.ContainsAny(path, "\x00\r\n") {
+			return settings, badConfig
+		}
+	}
+	if strings.EqualFold(filepath.Base(settings.GatewayBin), "claude.exe") ||
+		strings.EqualFold(filepath.Clean(settings.ClaudeBin), filepath.Join(dir, "claude.exe")) {
+		return settings, badConfig
+	}
+	return settings, nil
 }
 
 func provisionClaude(ctx context.Context, data, override string) error {
@@ -72,9 +151,9 @@ func (c *claudeInstallation) executable(ctx context.Context, install bool) (stri
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		version, err := checkClaudeBinary(ctx, c.dir, path)
+		native, version, err := checkClaudeBinary(ctx, c.dir, path)
 		if err == nil {
-			return path, version, nil
+			return native, version, nil
 		}
 		failure = err
 	}
@@ -85,7 +164,7 @@ func (c *claudeInstallation) executable(ctx context.Context, install bool) (stri
 		if failure != nil {
 			return "", "", failure
 		}
-		return "", "", errors.New("Chưa cài · Gateway sẽ cài khi mở dự án.")
+		return "", "", errors.New("Không tìm thấy Claude Code native. Dùng -claude-bin để chọn bản đã cài.")
 	}
 	path := filepath.Join(c.dir, "claude-bin", "claude.exe")
 	version, err := c.install(ctx, path)
@@ -98,6 +177,9 @@ func (c *claudeInstallation) candidates() []string {
 	}
 	var paths []string
 	seen := make(map[string]bool)
+	if dir, err := claudeLauncherDir(); err == nil {
+		seen[strings.ToUpper(filepath.Join(dir, "claude.exe"))] = true
+	}
 	add := func(path string) {
 		if !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) {
 			return
@@ -109,9 +191,9 @@ func (c *claudeInstallation) candidates() []string {
 			paths = append(paths, path)
 		}
 	}
-	add(filepath.Join(c.dir, "claude-bin", "claude.exe"))
 	// An outdated or unsigned entry early in PATH must not hide a later
 	// compatible installation. Never use PATH entries relative to a project.
+	// Prefer operator-installed releases over a previous Gateway-cached copy.
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		add(filepath.Join(dir, "claude.exe"))
 	}
@@ -124,6 +206,7 @@ func (c *claudeInstallation) candidates() []string {
 	if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
 		add(filepath.Join(programFiles, "WinGet", "Links", "claude.exe"))
 	}
+	add(filepath.Join(c.dir, "claude-bin", "claude.exe"))
 	return paths
 }
 
@@ -138,18 +221,34 @@ func compatibleClaudeVersion(version string) bool {
 	return major > 2 || major == 2 && (minor > 1 || minor == 1 && patch >= 286)
 }
 
-func checkClaudeBinary(ctx context.Context, dir, path string) (string, error) {
+func checkClaudeBinary(ctx context.Context, dir, path string) (string, string, error) {
 	if !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) {
-		return "", errors.New("Claude Code phải nằm trên ổ đĩa cục bộ.")
+		return "", "", errors.New("Claude Code phải nằm trên ổ đĩa cục bộ.")
 	}
+	native, err := filepath.EvalSymlinks(path)
+	if err != nil || !filepath.IsAbs(native) || strings.HasPrefix(native, `\\`) {
+		return "", "", errors.New("Không xác minh được vị trí cục bộ của Claude Code.")
+	}
+	if isClaudeLauncher() {
+		shim, err := os.Executable()
+		if err != nil {
+			return "", "", err
+		}
+		shimInfo, shimErr := os.Stat(shim)
+		nativeInfo, nativeErr := os.Stat(native)
+		if shimErr != nil || nativeErr != nil || os.SameFile(shimInfo, nativeInfo) {
+			return "", "", errors.New("Launcher Gateway không phải executable Claude Code chính thức.")
+		}
+	}
+	path = native
 	file, err := pe.Open(path)
 	if err != nil {
-		return "", errors.New("Không đọc được executable Claude Code.")
+		return "", "", errors.New("Không đọc được executable Claude Code.")
 	}
 	amd64 := file.Machine == pe.IMAGE_FILE_MACHINE_AMD64
 	_ = file.Close()
 	if !amd64 || !trustedClaudeSignature(path) {
-		return "", errors.New("Không xác minh được Claude Code Windows x64 có chữ ký Anthropic.")
+		return "", "", errors.New("Không xác minh được Claude Code Windows x64 có chữ ký Anthropic.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -158,20 +257,35 @@ func checkClaudeBinary(ctx context.Context, dir, path string) (string, error) {
 	hideClaudeCommand(cmd)
 	body, err := cmd.Output()
 	if ctx.Err() != nil {
-		return "", errors.New("Claude Code --version không phản hồi trong thời gian cho phép.")
+		return "", "", errors.New("Claude Code --version không phản hồi trong thời gian cho phép.")
 	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return "", fmt.Errorf("Claude Code --version dừng với mã %d", exit.ExitCode())
+			return "", "", fmt.Errorf("Claude Code --version dừng với mã %d", exit.ExitCode())
 		}
-		return "", errors.New("Không khởi chạy được Claude Code --version.")
+		return "", "", errors.New("Không khởi chạy được Claude Code --version.")
 	}
 	version, _ := strings.CutSuffix(strings.TrimSpace(string(body)), " (Claude Code)")
 	if !compatibleClaudeVersion(version) {
-		return "", errors.New("Cần Claude Code 2.1.286 trở lên để chạy profile Gateway.")
+		return "", "", errors.New("Cần Claude Code 2.1.286 trở lên để chạy profile Gateway.")
 	}
-	return version, nil
+	return native, version, nil
+}
+
+func checkClaudeExecutableOutsideWorkspace(bin, root string) error {
+	native, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return errors.New("Không xác minh được vị trí Claude Code native.")
+	}
+	project, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return errors.New("Không xác minh được thư mục dự án Claude Code.")
+	}
+	if rel, err := filepath.Rel(project, native); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("Chọn thư mục dự án không chứa executable Claude Code native.")
+	}
+	return nil
 }
 
 func (c *claudeInstallation) install(ctx context.Context, target string) (string, error) {
@@ -194,7 +308,7 @@ func (c *claudeInstallation) install(ctx context.Context, target string) (string
 	if err != nil {
 		return "", fmt.Errorf("Cài Claude Code từ Anthropic: %w", err)
 	}
-	verified, err := checkClaudeBinary(ctx, c.dir, path)
+	_, verified, err := checkClaudeBinary(ctx, c.dir, path)
 	if err != nil {
 		return "", err
 	}

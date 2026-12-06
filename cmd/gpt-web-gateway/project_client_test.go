@@ -30,13 +30,13 @@ func TestClaudeCandidatesConsiderLaterAbsolutePATHEntries(t *testing.T) {
 	t.Setenv("ProgramFiles", "")
 	c := &claudeInstallation{dir: dir}
 	want := []string{
-		filepath.Join(dir, "claude-bin", "claude.exe"),
 		filepath.Join(old, "claude.exe"),
 		filepath.Join(native, "claude.exe"),
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		want = append(want, filepath.Join(home, ".local", "bin", "claude.exe"))
 	}
+	want = append(want, filepath.Join(dir, "claude-bin", "claude.exe"))
 	if got := c.candidates(); !slices.Equal(got, want) {
 		t.Fatalf("candidates = %v; want %v", got, want)
 	}
@@ -77,9 +77,21 @@ func TestManagedClaudeProfileUsesLocalMessages(t *testing.T) {
 		t.Skip("set GATEWAY_CLAUDE_BIN to a signed Windows Claude Code executable")
 	}
 	root, profile := t.TempDir(), t.TempDir()
-	if _, err := checkClaudeBinary(t.Context(), profile, bin); err != nil {
+	if _, _, err := checkClaudeBinary(t.Context(), profile, bin); err != nil {
 		t.Fatal(err)
 	}
+	if err := checkClaudeManagedPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	// Project and inherited settings must not override the process-scoped route.
+	if err := os.Mkdir(filepath.Join(root, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude", "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1","ANTHROPIC_API_KEY":"project-fixture"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "inherited-fixture")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-fixture")
 	var received atomic.Int32
 	var unsafe atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +106,7 @@ func TestManagedClaudeProfileUsesLocalMessages(t *testing.T) {
 				Tools  []json.RawMessage
 				Stream bool
 			}
-			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != gateway.Route || len(request.Tools) != 0 || r.Header.Get("X-API-Key") != "fixture-loopback-key" {
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != gateway.Route || len(request.Tools) != 0 || r.Header.Get("Authorization") != "Bearer fixture-loopback-key" || r.Header.Get("X-API-Key") != "" {
 				unsafe.Store(true)
 			}
 			const message = `{"id":"msg_fixture","type":"message","role":"assistant","model":"chatgpt-web-manual","content":[],"stop_reason":null,"usage":{"input_tokens":8,"output_tokens":0}}`
@@ -116,10 +128,19 @@ func TestManagedClaudeProfileUsesLocalMessages(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, append(managedClaudeArgs(), "--print", "Return the fixture marker.")...)
-	cmd.Dir = root
-	cmd.Env = projectClaudeEnv(server.URL, "fixture-loopback-key", profile)
-	out, err := cmd.CombinedOutput()
+	_, extra, err := terminalClaudeArgs([]string{"-p", "Return the fixture marker."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	err = runManagedClaude(ctx, profile, bin, root, server.URL, "fixture-loopback-key", extra,
+		func(ctx context.Context, bin, root string, args, env []string) error {
+			cmd := exec.CommandContext(ctx, bin, args...)
+			cmd.Dir, cmd.Env = root, env
+			var err error
+			out, err = cmd.CombinedOutput()
+			return err
+		})
 	if err != nil || received.Load() == 0 || unsafe.Load() || !bytes.Contains(out, []byte("V8_MANAGED_FIXTURE")) {
 		t.Fatalf("real Claude Code did not complete fixture: err=%v messages=%d invalid=%v output=%s", err, received.Load(), unsafe.Load(), out)
 	}

@@ -37,13 +37,7 @@ func launchClaude(ctx context.Context, dir, bin, workspace, model, resume string
 	if err != nil || !info.IsDir() || strings.HasPrefix(root, `\\`) {
 		return errors.New("workspace must be an existing local directory")
 	}
-	if bin == "" {
-		bin, err = exec.LookPath("claude.exe")
-		if err != nil {
-			return errors.New("install native Claude Code or provide -claude-bin with its absolute path")
-		}
-	}
-	if !filepath.IsAbs(bin) || !strings.EqualFold(filepath.Base(bin), "claude.exe") || strings.HasPrefix(bin, `\\`) {
+	if bin != "" && (!filepath.IsAbs(bin) || !strings.EqualFold(filepath.Base(bin), "claude.exe") || strings.HasPrefix(bin, `\\`)) {
 		return errors.New("-claude-bin must be the absolute path of the local native claude.exe")
 	}
 	dir, err = gatewayDir(dir)
@@ -52,6 +46,14 @@ func launchClaude(ctx context.Context, dir, bin, workspace, model, resume string
 	}
 	base, err := runningInstance(ctx, dir)
 	if err != nil {
+		return err
+	}
+	installed := claudeInstallation{dir: dir, override: bin, slot: make(chan struct{}, 1)}
+	bin, _, err = installed.executable(ctx, false)
+	if err != nil {
+		return err
+	}
+	if err := checkClaudeExecutableOutsideWorkspace(bin, root); err != nil {
 		return err
 	}
 	if err := checkClaudeModel(ctx, base, key, model); err != nil {

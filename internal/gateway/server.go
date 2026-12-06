@@ -129,18 +129,22 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, map[string]any{"status": "ok", "provider": caps.Mode, "capabilities": caps, "web_automation": automaticWebBlocked})
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if s.blockedWeb() {
-			writeJSON(w, 503, map[string]string{"status": "unavailable", "code": automaticWebBlocked})
+		caps := s.provider.Capabilities()
+		state := map[string]string{"status": "unavailable", "provider": caps.Mode, "web_automation": automaticWebBlocked}
+		if caps.Authorization == automaticWebBlocked {
+			state["code"] = automaticWebBlocked
+			writeJSON(w, 503, state)
 			return
 		}
 		s.mu.Lock()
 		hasKeys := s.hasClientKeyLocked() && !s.stateFault
 		s.mu.Unlock()
-		if !hasKeys || !s.provider.Capabilities().Ready {
-			writeJSON(w, 503, map[string]string{"status": "unavailable"})
+		if !hasKeys || !caps.Ready {
+			writeJSON(w, 503, state)
 			return
 		}
-		writeJSON(w, 200, map[string]string{"status": "ready"})
+		state["status"] = "ready"
+		writeJSON(w, 200, state)
 	})
 	mux.HandleFunc("GET /{$}", s.admin)
 	mux.HandleFunc("GET /admin/bootstrap", s.bootstrapAdmin)
@@ -158,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/project", s.adminProject)
 	mux.HandleFunc("GET /admin/projects/live", s.adminProjectLive)
 	mux.HandleFunc("POST /native/project", s.nativeProjectRequest)
+	mux.HandleFunc("POST /native/project-session", s.nativeProjectSession)
 	mux.HandleFunc("GET /admin/live", s.adminLive)
 	mux.HandleFunc("GET /admin/handoffs", s.adminHandoffs)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))

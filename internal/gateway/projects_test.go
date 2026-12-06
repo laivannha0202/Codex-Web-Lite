@@ -101,26 +101,35 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	if res := form(t, s, "/admin/execution", cookie, overlap, s.origin); res.Code != http.StatusConflict {
 		t.Fatal("Diagnostics admitted a workspace overlapping an active project")
 	}
-	turns := make(chan *manualTurn, 2)
-	finished := make(chan int, 2)
-	handle := s.authorize(func(w http.ResponseWriter, r *http.Request) {
-		turn, err := s.manual.Open(r.Context(), InferenceRequest{Model: Route})
-		if err != nil {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		defer turn.Close()
-		turns <- turn.(*manualTurn)
-		_ = turn.Run(r.Context(), func(InferenceEvent) error { return nil })
-	})
-	for _, key := range keys {
+	handle := s.Handler()
+	ready := httptest.NewRecorder()
+	handle.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, s.origin+"/ready", nil))
+	var state map[string]string
+	if ready.Code != http.StatusOK || json.Unmarshal(ready.Body.Bytes(), &state) != nil ||
+		state["status"] != "ready" || state["provider"] != "manual_handoff" || state["web_automation"] != automaticWebBlocked {
+		t.Fatal("project readiness must identify manual handoff and keep Web automation blocked")
+	}
+	startTurn := func(key, marker string) <-chan *httptest.ResponseRecorder {
+		result := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			req := httptest.NewRequest(http.MethodPost, s.origin+"/v1/messages", nil)
-			req.Header.Set("X-API-Key", key)
+			body, _ := json.Marshal(map[string]any{
+				"model": Route, "max_tokens": 20, "stream": true,
+				"messages": []map[string]string{{"role": "user", "content": marker}},
+			})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, s.origin+"/v1/messages?beta=true", strings.NewReader(string(body)))
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Anthropic-Version", "2023-06-01")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", "claude-cli/2.1.337 (fixture)")
 			reply := httptest.NewRecorder()
-			handle(reply, req)
-			finished <- reply.Code
+			handle.ServeHTTP(reply, req)
+			result <- reply
 		}()
+		return result
+	}
+	responses := make(map[string]<-chan *httptest.ResponseRecorder)
+	for root, key := range keys {
+		responses[root] = startTurn(key, filepath.Base(root))
 	}
 	broker := &readHarness{provider: s.manual}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -143,33 +152,45 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	}
 	defer mcpSession.Close()
 	handles := make(map[string]string)
-	for range 2 {
-		select {
-		case turn := <-turns:
-			capability := turn.task.capability
-			bound, ok := broker.Bind(t.Context(), capability)
-			if !ok || keys[bound.Root] == "" || !bound.Trusted || !bound.Policy.Write || bound.Policy.Exec {
-				t.Fatal("turn lost the operator's project scope or policy")
-			}
-			call := &mcp.CallToolParams{Name: "create_file", Arguments: map[string]string{
-				"turn": capability, "path": "fixture.txt", "content": filepath.Base(bound.Root),
-			}}
-			if result, err := mcpSession.CallTool(ctx, call); err != nil || result.IsError {
-				t.Fatalf("default autonomous project must create over MCP without Gateway approval: %v, %v", result, err)
-			}
-			for _, path := range []string{"fixture.txt", "../outside.txt"} {
-				call.Arguments = map[string]string{"turn": capability, "path": path, "content": filepath.Base(bound.Root)}
-				if result, err := mcpSession.CallTool(ctx, call); err != nil || !result.IsError {
-					t.Fatalf("replay or traversal not refused: %v, %v", result, err)
-				}
-			}
-			handles[bound.Root] = capability
-		case <-time.After(5 * time.Second):
-			t.Fatal("project turn did not open")
+	for root := range keys {
+		capability := pending(t, s, filepath.Base(root)).capability
+		bound, ok := broker.Bind(t.Context(), capability)
+		if !ok || bound.Root != root || !bound.Trusted || !bound.Policy.Write || bound.Policy.Exec {
+			t.Fatal("turn lost the operator's project scope or policy")
 		}
+		call := &mcp.CallToolParams{Name: "create_file", Arguments: map[string]string{
+			"turn": capability, "path": "fixture.txt", "content": filepath.Base(root),
+		}}
+		if result, err := mcpSession.CallTool(ctx, call); err != nil || result.IsError {
+			t.Fatalf("default autonomous project must create over MCP without Gateway approval: %v, %v", result, err)
+		}
+		for _, path := range []string{"fixture.txt", "../outside.txt"} {
+			call.Arguments = map[string]string{"turn": capability, "path": path, "content": filepath.Base(root)}
+			if result, err := mcpSession.CallTool(ctx, call); err != nil || !result.IsError {
+				t.Fatalf("replay or traversal not refused: %v, %v", result, err)
+			}
+		}
+		handles[root] = capability
 	}
 	if len(prompts.List()) != 0 {
 		t.Fatal("autonomous project created a Dashboard approval")
+	}
+	delivery := startTurn(keys[projectB], "separate manual delivery fixture")
+	delivered := pending(t, s, "separate manual delivery fixture")
+	if result, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
+		"turn": delivered.capability, "text": "DELIVERY_FIXTURE_OK",
+	}}); err != nil || result.IsError {
+		t.Fatalf("project task_deliver failed: %v, %v", result, err)
+	}
+	select {
+	case reply := <-delivery:
+		if reply.Code != http.StatusOK || reply.Header().Get("X-Gateway-Handoff") != "manual" ||
+			!strings.Contains(reply.Body.String(), "DELIVERY_FIXTURE_OK") ||
+			!strings.Contains(reply.Body.String(), "event: message_stop") || !s.claudeSeen.Load() {
+			t.Fatal("the authenticated Claude Messages stream did not finish the manual handoff")
+		}
+	case <-ctx.Done():
+		t.Fatal("project delivery did not finish the Messages request")
 	}
 	s.mu.Lock()
 	var idA string
@@ -195,12 +216,12 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	if res := form(t, s, "/admin/execution", cookie, url.Values{"action": {"stop-all"}}, s.origin); res.Code != http.StatusSeeOther {
 		t.Fatalf("Stop All Tasks returned %d", res.Code)
 	}
-	for _, capability := range handles {
+	for root, capability := range handles {
 		if _, ok := broker.Bind(t.Context(), capability); ok {
 			t.Fatal("retired turn is still usable")
 		}
 		select {
-		case <-finished:
+		case <-responses[root]:
 		case <-time.After(5 * time.Second):
 			t.Fatal("project request did not cancel")
 		}
@@ -295,7 +316,7 @@ func TestOpenProjectPreservesExplicitRestrictions(t *testing.T) {
 					}}
 				}
 			}
-			got := s.projectWorkspaceLocked(root)
+			got := s.projectWorkspaceLocked(root, false)
 			if got.mode != tc.wantMode || got.write != tc.wantWrite || (got.runner != nil) != tc.wantExec {
 				t.Fatalf("policy=%s write=%t exec=%t, want %s, %t, %t", got.mode, got.write, got.runner != nil, tc.wantMode, tc.wantWrite, tc.wantExec)
 			}

@@ -1,5 +1,41 @@
 # Implementation progress — one install, one command, one policy
 
+## P0 · Claude Gateway launcher và migration Windows · 2026-12-06
+
+- Đã cài shim và EXE Windows x64, cập nhật User PATH, shortcut Desktop và mục Explorer. Gateway kiểm Secure Tunnel cùng danh sách tool MCP trước khi cấp khóa loopback theo phiên.
+- Đã xác nhận từ PowerShell và CMD rằng launcher nhận đúng source repo và các dự án thử trên C, D. Thư mục người dùng mở hộp chọn dự án Windows. Thư mục con giữ đúng phạm vi hiện tại và kế thừa giới hạn đã lưu của thư mục cha.
+- Đã sao lưu và chuyển dữ liệu thật sang `%LOCALAPPDATA%\GPT Web Gateway`. Secure Tunnel khôi phục được sau cutover, năm Recent Projects cũ còn nguyên và bản gốc được lưu ngoài repo với ACL cũ.
+- Yêu cầu từ Claude Code thật đã tới Web handoff qua localhost. Windows Terminal portable đã chạy shim và mở Claude Code. VS Code đã khởi động lại với PATH mới và mở terminal tại repo, còn thiếu lần chạy `claude` trực tiếp trong terminal đó. Trạng thái đăng nhập ChatGPT trong hồ sơ Edge và `task_deliver` từ ChatGPT live còn chờ nghiệm thu. Suy luận Web tự động vẫn `AUTOMATIC_WEB_BACKEND_BLOCKED`. [Báo cáo nghiệm thu](ACCEPTANCE-REPORT.md#p0--launcher-windows-và-migration--2026-12-06).
+
+## Gateway · Claude Code 2.1.337 trong terminal Windows · 2026-12-06
+
+- `-claude-launcher enable|status|disable` quản lý một launcher riêng trong
+  PATH người dùng. Đã bật trên máy Windows, dùng lại đúng EXE Claude Code có
+  Authenticode hợp lệ, cấu hình tunnel và Go root từ shortcut hiện có. Không
+  tải lại Claude Code hay đổi cấu hình cá nhân.
+- Đã kiểm thử trực tiếp qua PowerShell và CMD. Lệnh `claude` cold-start Gateway
+  và tunnel đã lưu. Phiên thử CMD đi tới ô nhập mà không có màn hình đăng nhập,
+  dùng đúng thư mục đang mở và tạo lượt trong Web handoff. Phiên có khóa
+  loopback tạm, mặc định Full Autonomous trong Gateway với AppContainer.
+- Kiểm thử fixture xác nhận `task_deliver` hoàn tất đúng Messages SSE và
+  thu hồi khóa khi đóng phiên. Chưa xác minh lượt connector ChatGPT thật trả
+  kết quả về Claude Code. Web tự động vẫn `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+  Xem [nghiệm thu](ACCEPTANCE-REPORT.md#launcher-claude-code-21337-trên-windows--2026-12-06).
+
+## Gateway V9 · Nghiệm thu tiếp từ `35b7131`
+
+- GitHub xác nhận nhánh [review/v9-preview](https://github.com/laivannha0202/Codex-Web-Lite/tree/review/v9-preview)
+  trỏ tới `35b71312577e40481d13303d7b41bd361c3f6bb2`. EXE tại shortcut khớp
+  manifest của commit này.
+- Chuẩn bị dự án Go bốn file trong `.tmp/v9-live-stock-35b7131`. Hai test
+  baseline thất bại đúng dự kiến. Gateway chuyển sang `manual_handoff` và đã
+  khởi động Claude Code cùng tunnel. Để ghi kết quả live, cần lượt gọi từ
+  chat có app Codex Web Lite, marker `V9-STOCK-35B7131` trong đúng cửa sổ
+  Claude Code và hậu kiểm stock test gốc.
+- Đối chiếu lại profile Open Project và [các khả năng upstream](V5-FEATURE-PARITY.md).
+  [Điều kiện Automatic Web](UPSTREAM.md#gateway-v9-follow-up-at-35b7131)
+  vẫn thiếu quyền và hợp đồng tích hợp theo lượt từ OpenAI.
+
 ## Gateway V9 preview · 2026-12-06
 
 - **Open Project** và **Recent Projects** dùng Full Autonomous nếu chưa có

@@ -81,6 +81,11 @@ type secureTunnelRun struct {
 	fixtureEpoch uint64
 }
 
+// connected is called with secureTunnel.mu held.
+func (r *secureTunnelRun) connected() bool {
+	return r.ctx.Err() == nil && r.health.HealthOK && r.health.ReadyOK && r.health.Polled
+}
+
 // ConfigureSecureTunnel installs the Dashboard-managed tunnel lifecycle. Call
 // after admitting any manual harness workspaces and before serving Web Admin.
 func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) (func(), error) {
@@ -134,6 +139,79 @@ func (s *Server) ConfigureSecureTunnel(ctx context.Context, dir, goRoot string) 
 }
 
 var errSecureTunnelClient = errors.New("tunnel-client chưa sẵn sàng")
+
+// An explicit terminal launch can start the saved tunnel without changing the
+// Dashboard's preference for restoring it on ordinary Gateway starts.
+func (c *secureTunnel) startForTerminal(ctx context.Context) error {
+	c.mu.Lock()
+	if c.run != nil {
+		c.mu.Unlock()
+		return nil
+	}
+	if !c.installing {
+		err := c.launchSavedForTerminalLocked()
+		if runtime.GOOS != "windows" || !errors.Is(err, errSecureTunnelClient) {
+			c.mu.Unlock()
+			return err
+		}
+		c.installLocked(false)
+	}
+	installed := c.installDone
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-installed:
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != nil {
+		return nil
+	}
+	if c.fault != "" {
+		return fmt.Errorf("Không thể khôi phục Secure Tunnel: %s", c.fault)
+	}
+	return c.launchSavedForTerminalLocked()
+}
+
+func (c *secureTunnel) launchSavedForTerminalLocked() error {
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	c.server.mu.Lock()
+	saved := c.server.settings.SecureTunnel
+	c.server.mu.Unlock()
+	if saved == nil {
+		return errors.New("Chưa có Secure MCP Tunnel đã lưu. Cấu hình tunnel trong Gateway Diagnostics rồi chạy lại claude.")
+	}
+	return c.launchLocked(*saved)
+}
+
+// Probe the authenticated loopback catalog in the current run before giving
+// a project a client key. OpenAI polling and ChatGPT tool invocation are
+// independent signals.
+func (c *secureTunnel) checkProjectMCP(ctx context.Context) bool {
+	c.mu.Lock()
+	run := c.run
+	if run == nil || !run.connected() || run.inspection == nil {
+		c.mu.Unlock()
+		return false
+	}
+	inspection := run.inspection
+	c.mu.Unlock()
+	tools, err := inspection.List(ctx)
+	if err != nil {
+		return false
+	}
+	var taskContext, taskDeliver bool
+	for _, tool := range tools {
+		taskContext = taskContext || tool.Name == "task_context"
+		taskDeliver = taskDeliver || tool.Name == "task_deliver"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return taskContext && taskDeliver && c.run == run && run.connected()
+}
 
 func (c *secureTunnel) saveLocked(settings secureTunnelSettings) error {
 	s := c.server

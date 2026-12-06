@@ -93,7 +93,8 @@ func TestRefusesSymlinkEscape(t *testing.T) {
 
 func TestRefusesCredentialLikePaths(t *testing.T) {
 	w := newWS(t, Policy{Write: true})
-	for _, p := range []string{".env", "deploy.pem", ".ssh/id_rsa", "conf/app.key", "secrets/token.p12"} {
+	for _, p := range []string{".env", "deploy.pem", ".ssh/id_rsa", "conf/app.key", "secrets/token.p12",
+		"legacy/edge-web-profile/Local State", "legacy/tunnel-secrets/vault.key", "legacy/gateway-state.json"} {
 		full := filepath.Join(w.Root, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
@@ -107,6 +108,13 @@ func TestRefusesCredentialLikePaths(t *testing.T) {
 		if _, err := w.WriteFile(context.Background(), p, "x", false, false); !errors.Is(err, ErrDenied) {
 			t.Fatalf("WriteFile(%q) err = %v, want ErrDenied", p, err)
 		}
+		if includeCommandFile(p) {
+			t.Fatalf("AppContainer snapshot included %q", p)
+		}
+	}
+	entries, err := w.List("legacy", 3)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("workspace listing exposed Gateway data: %v, %v", entries, err)
 	}
 	if _, err := w.ApplyPatch(context.Background(), "--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-x\n+y\n", false); !errors.Is(err, ErrDenied) {
 		t.Fatalf("patch touching .env: err = %v, want ErrDenied", err)

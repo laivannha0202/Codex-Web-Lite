@@ -79,6 +79,14 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 	if view := c.view(); !view.Connected || !view.MCPReady || view.PluginDiscovery || view.FullHarness || view.Live {
 		t.Fatal("loopback inventory and polling were not kept separate from forwarded evidence")
 	}
+	if err := s.waitProjectTunnel(ctx); err != nil {
+		t.Fatalf("healthy tunnel and authenticated MCP should admit a project: %v", err)
+	}
+	manager.bearer = "stale-discovery-credential"
+	if c.checkProjectMCP(ctx) {
+		t.Fatal("cached inventory concealed a failed fresh MCP discovery")
+	}
+	manager.bearer = local
 	if verify(config.PolicyManual) != fixture {
 		t.Fatal("Verify Runtime replaced an active fixture")
 	}

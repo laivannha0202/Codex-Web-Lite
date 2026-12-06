@@ -359,3 +359,54 @@ phiên Web handoff hiện là **NOT SUPPORTED**. Trạng thái tài khoản Chat
   `claude_install.go` đạt 51,0%. Folder Picker chưa được đo tự động. Mục
   tiêu 95% của kỹ năng `coverage-check` chưa đạt. Go coverprofile không cung
   cấp số đo branch coverage riêng.
+## Launcher Claude Code 2.1.337 trên Windows · 2026-12-06
+
+EXE Windows x64 được build lại qua `go run ./scripts/release -gateway-only`.
+`dist/gateway/GPT-Web-Gateway.exe` khớp `SHA256SUMS` với SHA-256
+`a530dc294ca6d8a4dccd7212309a5e2839a6457dd1222ab73093f3c19bf22842`.
+
+| Hạng mục | Trạng thái và bằng chứng |
+|---|---|
+| Dùng lại Claude Code và launcher Windows | PASS · Bản cài `2.1.337 (Claude Code)` có Authenticode `Valid`, signer `Anthropic, PBC`. Đã bật `-claude-launcher enable`, đọc lại PATH registry, và kiểm tra PowerShell cùng CMD phân giải tới launcher. Không tải hoặc ghi đè EXE gốc. VS Code đã mở cần khởi động lại để kế thừa PATH. |
+| Xác thực và thư mục hiện tại | PASS · Kiểm tra PowerShell đến màn hình trust, sau đó chạy `claude` từ CMD trong project trống ngoài repo. Sau hướng dẫn và xác nhận người dùng của Claude, CLI đi tới ô nhập mà không hiển thị đăng nhập. Dashboard thấy project chính xác chạy `autonomous` và lượt thử từ Claude Code. Client chỉ nhận Bearer loopback dùng theo phiên. Nhãn `API Usage Billing` của Claude Code vẫn hiện nhưng Gateway không gửi lượt tới Anthropic. |
+| Tự khởi động Gateway và Secure MCP Tunnel | PASS · Sau khi đóng Gateway cũ đang rảnh, launcher chủ động chạy tiến trình Gateway mới và `tunnel-client` bằng cấu hình/DPAPI đã lưu. Dashboard đo polling thành công và MCP discovery. `/ready` trả HTTP 200 cho `manual_handoff`, với `web_automation=AUTOMATIC_WEB_BACKEND_BLOCKED`. Native session endpoint từ chối yêu cầu thiếu khóa (HTTP 401). |
+| Full Autonomous và sandbox | PASS · `TestPackagedGatewayAppContainer` chạy EXE mới, xác minh `run_command`, `run_build`, `run_tests`, giới hạn workspace, truy cập mạng, đường dẫn nhạy cảm và dọn cây tiến trình. `TestTerminalProjectLease` xác minh khóa riêng, thu hồi khi đóng kết nối, Dashboard stop và chế độ Read Only đã lưu. Không bật tool native trên Windows. |
+| Trả câu trả lời về đúng phiên | PASS · Fixture `TestManagedClaudeProfileUsesLocalMessages` dùng binary 2.1.337 thật, model catalog, Bearer không có Anthropic API key, không gửi native tools, phản hồi SSE. `TestOpenProjectsKeepIndependentKeysTurnsAndRecentState` kiểm MCP `task_deliver` vào đúng luồng Messages SSE bằng hai project riêng. Đây là fixture, không phải phản hồi ChatGPT thật. |
+| ChatGPT connector hoàn tất một lượt thật | BLOCKED · Prompt thử đã tới Dashboard, nhưng người vận hành phải chuyển prompt sang cuộc trò chuyện ChatGPT có app MCP. Chưa có biên nhận `task_deliver` live cho lượt này. |
+| Automatic Web inference | BLOCKED · `AUTOMATIC_WEB_BACKEND_BLOCKED`. Không có đường suy luận Web tự động được xác minh và không có fallback tài khoản/API. Anthropic không hỗ trợ dùng model ngoài Claude qua client. [Phạm vi hỗ trợ](https://code.claude.com/docs/en/llm-gateway). |
+
+`go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...`,
+`go test -race ./...` trên Windows và fuzz 3 giây cho `FuzzPatchPaths` cùng
+`FuzzReadFileWindow` đã qua. Cross-build `CGO_ENABLED=0` đạt trên Windows,
+Linux và macOS cho cả amd64 và arm64. Đã chạy `cwl mcp-probe --invoke
+workspace_status` và smoke HTTP MCP. Codex Plan và Codex Web Handoff đã qua
+với Codex thật và upstream fixture, không kiểm chứng tài khoản SIWC hoặc
+suy luận live.
+
+## P0 · Launcher Windows và migration · 2026-12-06
+
+Bản Windows x64 cài tại `%LOCALAPPDATA%\Programs\GPTWebGateway`.
+EXE trong `dist\gateway`, EXE cài đặt và shim có cùng SHA-256
+`1945c770c31efd68d112132a1652ce3a4f4ccff78334ec567d6dea012b473ea4`.
+
+### Kiểm tra trên Windows thật
+
+| Hạng mục | Kết quả |
+|---|---|
+| User PATH và phân giải lệnh | **PASS** · PowerShell 5.1.26100.9818, PowerShell 7.7.0 và CMD tìm thấy shim trước Claude Code native khi dùng PATH Windows mới. `claude --version` in `2.1.337 (Claude Code)`. |
+| Dự án trên C, D và source repo | **PASS** · `claude` trong CMD trên ổ C, PowerShell 5.1 trên dự án ổ D và PowerShell tại `D:\codex-web-lite` đều mở Claude Code bản ký chính thức. Gateway ghi nhận đúng ba workspace. Hai dự án thử không có Git. |
+| Folder Picker | **PASS** · Khởi chạy launcher tại thư mục người dùng và quan sát hộp thoại Windows **Chọn thư mục dự án** mở. Hủy lựa chọn đóng hộp thoại. |
+| Cold start, tunnel và MCP | **PASS** · Lần thử đầu hết hạn 30 giây. Với giới hạn mới 75 giây, PowerShell từ ổ D tự khởi động Gateway, khôi phục tunnel và kiểm tra MCP trước khi mở Claude Code. Gateway báo `autonomous` và nhận lượt Web handoff thật ở localhost. |
+| Credential và định tuyến | **PASS** · Claude Code thật qua CMD gửi marker `-p` vào Web handoff bằng khóa Gateway, không hiện đăng nhập. Quan sát lúc lượt chờ thấy một kết nối loopback và không thấy kết nối ngoài máy từ các tiến trình Claude do Gateway chạy. Phiên tương tác tới màn hình chọn giao diện và thông báo bảo mật của Claude. Các xác nhận gốc vẫn do người dùng thực hiện. |
+| Bản cài, shortcut và dữ liệu | **PASS** · Migration xác minh backup và đích bằng SHA-256, giữ năm Recent Projects, khôi phục tunnel bằng vault DPAPI, và cập nhật shim, User PATH, shortcut Desktop và menu Explorer. Dữ liệu chạy ở `%LOCALAPPDATA%\GPT Web Gateway`. Nguồn cũ được lưu ngoài repo với ACL cũ. |
+| VS Code Integrated Terminal | **BLOCKED** · Đã thoát và mở lại VS Code với PATH mới, rồi mở Integrated Terminal PowerShell. Prompt hiển thị `D:\codex-web-lite`. Chưa chạy `claude` trực tiếp trong Integrated Terminal. [Môi trường VS Code](https://code.visualstudio.com/docs/terminal/advanced#_process-environment). |
+| Windows Terminal | **PASS** · Bản portable Windows Terminal 1.25.3131.0 x64 có chữ ký Microsoft và khớp SHA-256 bản phát hành. Tab CMD chạy `claude --version` trả `2.1.337 (Claude Code)` và lệnh `claude` đi qua shim. [Bản phát hành Microsoft](https://github.com/microsoft/terminal/releases/tag/v1.25.3131.0). |
+| Đăng nhập ChatGPT trong Edge và trả kết quả qua app live | **BLOCKED** · Hồ sơ Edge đã được sao chép và đối chiếu. Chưa xác minh trạng thái đăng nhập bằng giao diện ChatGPT sau migration, và chưa có biên nhận `task_deliver` từ app live. |
+| Automatic Web inference | **BLOCKED** · `AUTOMATIC_WEB_BACKEND_BLOCKED`. Tuyến đã chạy là Web handoff thủ công. |
+
+### Kiểm thử và fixture
+
+- `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...`, `go test -race ./...` và hai fuzz test `FuzzPatchPaths`, `FuzzReadFileWindow` chạy trên Windows. Cross-build `CGO_ENABLED=0` đạt trên Windows, Linux và macOS cho amd64 và arm64.
+- `cwl mcp-probe --invoke workspace_status` và HTTP MCP smoke đạt. Native Codex Plan và Provider smoke đạt với upstream fixture. Provider smoke hoàn tất qua `task_deliver` trên MCP và qua `cwl web claim`/`push`/`finish` trong hai lượt riêng. Không dùng grant Plan live.
+- Fixture dùng đúng Claude Code ký số kiểm tra model, Bearer loopback và Messages SSE. Test giữ phạm vi thư mục con, thu hẹp quyền đã lưu, bảo vệ dữ liệu Gateway và xử lý launcher update lỗi. EXE đóng gói chạy đạt `TestPackagedGatewayAppContainer` với `run_command`, `run_build` và `run_tests`.
+- Coverage có file dưới 95%. Go coverprofile đo statement và không cung cấp số liệu branch riêng.

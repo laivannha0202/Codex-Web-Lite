@@ -51,10 +51,11 @@ func (g executionGrant) apply(w harnessWorkspace) harnessWorkspace {
 }
 
 func (s *Server) openDashboardWorkspace(path string) (harnessWorkspace, error) {
-	if !filepath.IsAbs(path) || len(path) > 2048 || strings.HasPrefix(path, `\\`) {
-		return harnessWorkspace{}, errors.New("Chọn đường dẫn tuyệt đối đến một thư mục dự án cục bộ.")
-	}
 	data, err := filepath.EvalSymlinks(filepath.Dir(s.statePath))
+	if err != nil {
+		return harnessWorkspace{}, err
+	}
+	path, err = ResolveProjectPath(path, data)
 	if err != nil {
 		return harnessWorkspace{}, err
 	}
@@ -62,15 +63,37 @@ func (s *Server) openDashboardWorkspace(path string) (harnessWorkspace, error) {
 	if err != nil {
 		return harnessWorkspace{}, err
 	}
-	// Require a project folder apart from system and credential locations,
-	// including paths that would grant a parent of the whole user profile.
-	if !dashboardWorkspaceAllowed(root.root.Root) {
+	if !sameProjectPath(path, root.root.Root) {
 		_ = root.root.Close()
-		return harnessWorkspace{}, errors.New("Workspace phải là thư mục dự án tách khỏi hồ sơ tài khoản và thư mục hệ thống.")
+		return harnessWorkspace{}, ErrProjectFolder
 	}
 	root.runner = s.workspaceRunner
 	return root, nil
 }
+
+var ErrProjectFolder = errors.New("Chọn thư mục dự án cục bộ tách khỏi dữ liệu Gateway, thư mục hệ thống và hồ sơ tài khoản.")
+
+// ResolveProjectPath validates the exact directory. A subdirectory is its own
+// workspace even when a project marker or Git root exists above it.
+func ResolveProjectPath(path, data string) (string, error) {
+	if !filepath.IsAbs(path) || len(path) > 2048 || strings.HasPrefix(path, `\\`) {
+		return "", ErrProjectFolder
+	}
+	root, err := filepath.EvalSymlinks(path)
+	if err != nil || len(root) > 2048 || !dashboardWorkspaceAllowed(root) || !localProjectVolume(root) {
+		return "", ErrProjectFolder
+	}
+	if data != "" && (within(root, data) || within(data, root)) {
+		return "", ErrProjectFolder
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return "", ErrProjectFolder
+	}
+	return root, nil
+}
+
+var localProjectVolume = func(string) bool { return true }
 
 func dashboardWorkspaceAllowed(root string) bool {
 	if root == filepath.Dir(root) || strings.HasPrefix(root, `\\`) {
@@ -78,7 +101,7 @@ func dashboardWorkspaceAllowed(root string) bool {
 	}
 	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		switch strings.ToLower(filepath.Base(dir)) {
-		case ".git", ".ssh", ".aws", ".gnupg", ".codex", ".claude", ".cwl-home", "edge-web-profile", "appdata":
+		case ".git", ".ssh", ".aws", ".gnupg", ".codex", ".claude", ".cwl-home", "edge-web-profile", "tunnel-secrets", "claude-sessions", "command-scratch", "appdata":
 			return false
 		}
 	}
@@ -163,8 +186,11 @@ func (s *Server) changeExecution(action, name, path, mode string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	root := s.harnessRoots[name]
-	previous := root
 	grant := s.settings.Execution[name]
+	policyPath := grant.Path
+	if root.root != nil {
+		policyPath = root.root.Root
+	}
 	newRoot := false
 	switch action {
 	case "save":
@@ -229,14 +255,14 @@ func (s *Server) changeExecution(action, name, path, mode string) error {
 		return errors.New("Không lưu được Execution Mode.")
 	}
 	s.setExecutionLocked(name, root, grant)
-	// Policy changes retire a project using this directory rather than leave
-	// its old capabilities usable until Claude Code exits.
+	// Retire projects that inherited this policy before they can use stale
+	// capabilities. Terminal projects can inherit from an ancestor directory.
 	if s.projects != nil {
-		if previous.root == nil {
-			previous = root
+		if policyPath == "" && root.root != nil {
+			policyPath = root.root.Root
 		}
 		for _, session := range s.projects.sessions {
-			if previous.root != nil && sameProjectPath(previous.root.Root, session.workspace.root.Root) {
+			if policyPath != "" && projectPolicyCovers(policyPath, session.workspace.root.Root, session.terminal != nil) {
 				s.stopProjectLocked(session)
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -27,6 +28,16 @@ type projectSession struct {
 	workspace harnessWorkspace
 	ctx       context.Context
 	cancel    context.CancelFunc
+	terminal  *terminalProject
+}
+
+type terminalProject struct {
+	ready chan terminalProjectLease
+	done  chan error
+}
+
+type terminalProjectLease struct {
+	Root, Key, Mode string
 }
 
 // ProjectClient is injected by the Windows launcher. The Start key is an
@@ -105,21 +116,32 @@ func (s *Server) waitProjectTunnel(ctx context.Context) error {
 	if s.secure == nil {
 		return errors.New("Secure Tunnel chưa được cấu hình.")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		view := s.secure.view()
 		if view.Connected && view.MCPReady {
-			return nil
+			if s.secure.checkProjectMCP(waitCtx) {
+				return nil
+			}
 		}
 		if !view.Installing && (!view.Running || view.Closing) {
+			if view.Notice != "" {
+				return errors.New(view.Notice)
+			}
 			return errors.New("Secure Tunnel chưa kết nối. Kiểm tra trạng thái trong Diagnostics.")
 		}
 		select {
-		case <-ctx.Done():
-			return errors.New("Secure Tunnel chưa sẵn sàng cho Web handoff.")
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if view.Connected {
+				return errors.New("Gateway MCP chưa xác minh được công cụ task_context và task_deliver qua loopback.")
+			}
+			return errors.New("Secure Tunnel chưa xác nhận được liveness, readiness và polling cho Web handoff.")
 		case <-tick.C:
 		}
 	}
@@ -132,13 +154,12 @@ func (s *Server) projectModeLocked() string {
 	return config.PolicyAutonomous
 }
 
-// An earlier, explicit workspace grant can narrow Open Project. Match only the
-// canonical directory and keep the grant's write/exec limits without reusing
-// its scope. The global mode can narrow the result further.
-func (s *Server) projectWorkspaceLocked(root harnessWorkspace) harnessWorkspace {
+// Keep earlier write/exec limits without reusing the grant's scope. A terminal
+// working directory below a Diagnostics root inherits that root's limits.
+func (s *Server) projectWorkspaceLocked(root harnessWorkspace, terminal bool) harnessWorkspace {
 	mode := s.projectModeLocked()
 	for name, existing := range s.harnessRoots {
-		if existing.root == nil || !sameProjectPath(root.root.Root, existing.root.Root) {
+		if existing.root == nil || !projectPolicyCovers(existing.root.Root, root.root.Root, terminal) {
 			continue
 		}
 		root.write = root.write && existing.write
@@ -155,9 +176,9 @@ func (s *Server) projectWorkspaceLocked(root harnessWorkspace) harnessWorkspace 
 		break
 	}
 	// A path-based Dashboard policy is still a restriction if restoring its
-	// workspace at startup failed but the exact directory is accessible now.
+	// workspace at startup failed but this directory is accessible now.
 	if grant := s.settings.Execution[defaultHarnessWorkspace]; root.mode == "" && grant.Path != "" &&
-		sameProjectPath(root.root.Root, grant.Path) {
+		projectPolicyCovers(grant.Path, root.root.Root, terminal) {
 		root = grant.apply(root)
 	}
 	switch {
@@ -174,6 +195,10 @@ func (s *Server) projectWorkspaceLocked(root harnessWorkspace) harnessWorkspace 
 
 func sameProjectPath(a, b string) bool { return within(a, b) && within(b, a) }
 
+func projectPolicyCovers(policy, path string, terminal bool) bool {
+	return within(policy, path) && (terminal || within(path, policy))
+}
+
 // OpenProject takes an operator-selected directory from the picker or native
 // launcher. The selected directory is the exact boundary even inside a Git repo.
 func (s *Server) OpenProject(path string) error {
@@ -181,46 +206,55 @@ func (s *Server) OpenProject(path string) error {
 }
 
 func (s *Server) openProject(path string, recent bool) error {
+	_, err := s.admitProject(path, recent, nil)
+	return err
+}
+
+func (s *Server) admitProject(path string, recent bool, terminal *terminalProject) (*projectSession, error) {
 	if s.projects == nil {
-		return errors.New("Open Project requires the Gateway Web route.")
+		return nil, errors.New("Open Project requires the Gateway Web route.")
 	}
 	root, err := s.openDashboardWorkspace(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if recent && !sameProjectPath(root.root.Root, path) {
+	if (recent || terminal != nil) && !sameProjectPath(root.root.Root, path) {
 		_ = root.root.Close()
-		return errors.New("Thư mục dự án đã thay đổi. Hãy chọn lại bằng Open Project.")
+		return nil, errors.New("Thư mục dự án đã thay đổi. Hãy chọn lại bằng Open Project.")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.scheduleProjectLocked(root); err != nil {
+	session, err := s.scheduleProjectLocked(root, terminal)
+	if err != nil {
 		_ = root.root.Close()
-		return err
 	}
-	return nil
+	return session, err
 }
 
-func (s *Server) scheduleProjectLocked(root harnessWorkspace) error {
+func (s *Server) scheduleProjectLocked(root harnessWorkspace, terminal *terminalProject) (*projectSession, error) {
 	p := s.projects
 	if p.ctx.Err() != nil {
-		return errors.New("Gateway đang dừng.")
+		return nil, errors.New("Gateway đang dừng.")
 	}
 	path := root.root.Root
 	for _, session := range p.sessions {
 		other := session.workspace.root.Root
 		if within(path, other) || within(other, path) {
-			return errors.New("Thư mục này trùng hoặc nằm trong phạm vi của một dự án đang mở.")
+			return nil, errors.New("Thư mục này trùng hoặc nằm trong phạm vi của một dự án đang mở.")
 		}
 	}
 	for _, existing := range s.harnessRoots {
 		other := existing.root.Root
-		if !sameProjectPath(path, other) && (within(path, other) || within(other, path)) {
-			return errors.New("Thư mục này chồng lấn với workspace đã cấp quyền trong Diagnostics.")
+		if !projectPolicyCovers(other, path, terminal != nil) && (within(path, other) || within(other, path)) {
+			return nil, errors.New("Thư mục này chồng lấn với workspace đã cấp quyền trong Diagnostics.")
 		}
 	}
+	if saved := s.settings.Execution[defaultHarnessWorkspace].Path; terminal != nil && saved != "" &&
+		within(path, saved) && !sameProjectPath(path, saved) {
+		return nil, errors.New("Thư mục này chứa một workspace đã có giới hạn trong Diagnostics. Chọn thư mục dự án cụ thể hơn.")
+	}
 	if len(p.sessions) >= maxTasks {
-		return errors.New("Đã đạt giới hạn phiên dự án đang mở.")
+		return nil, errors.New("Đã đạt giới hạn phiên dự án đang mở.")
 	}
 	entry := recentProject{ID: "project_" + token()[:32], Path: path}
 	next := s.settings
@@ -240,26 +274,29 @@ func (s *Server) scheduleProjectLocked(root harnessWorkspace) error {
 		next.RecentProjects = slices.Delete(next.RecentProjects, i, i+1)
 	}
 	if err := s.changeSettings(next); err != nil {
-		return errors.New("Không lưu được danh sách dự án gần đây.")
+		return nil, errors.New("Không lưu được danh sách dự án gần đây.")
 	}
 	for id := range p.status {
 		if !slices.ContainsFunc(next.RecentProjects, func(other recentProject) bool { return other.ID == id }) {
 			delete(p.status, id)
 		}
 	}
-	root = s.projectWorkspaceLocked(root)
+	root = s.projectWorkspaceLocked(root, terminal != nil)
 	ctx, cancel := context.WithCancel(p.ctx)
-	session := &projectSession{workspace: root, ctx: ctx, cancel: cancel}
+	session := &projectSession{workspace: root, ctx: ctx, cancel: cancel, terminal: terminal}
 	p.sessions[entry.ID] = session
 	p.status[entry.ID] = "Đang chuẩn bị Claude Code"
 	p.wg.Go(func() { s.runProject(entry.ID, session) })
-	return nil
+	return session, nil
 }
 
 func (s *Server) runProject(id string, session *projectSession) {
 	p := s.projects
 	var err error
 	var digest [32]byte
+	if session.terminal != nil {
+		defer func() { session.terminal.done <- err }()
+	}
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -276,12 +313,21 @@ func (s *Server) runProject(id string, session *projectSession) {
 		session.cancel()
 		_ = session.workspace.root.Close()
 	}()
-	if err = s.prepareProjectClient(session.ctx, true); err != nil {
-		return
+	// The terminal launcher already verifies Claude Code before opening a
+	// lease. Keep the Dashboard's existing install-on-demand behavior.
+	if session.terminal == nil {
+		if err = s.prepareProjectClient(session.ctx, true); err != nil {
+			return
+		}
 	}
 	s.mu.Lock()
 	p.status[id] = "Đang kiểm tra Secure Tunnel"
 	s.mu.Unlock()
+	if session.terminal != nil && s.secure != nil {
+		if err = s.secure.startForTerminal(session.ctx); err != nil {
+			return
+		}
+	}
 	if err = p.ready(session.ctx); err != nil {
 		return
 	}
@@ -301,26 +347,80 @@ func (s *Server) runProject(id string, session *projectSession) {
 	s.manual.mu.Unlock()
 	p.status[id] = "Đang chạy Claude Code · " + session.workspace.mode
 	s.mu.Unlock()
+	if terminal := session.terminal; terminal != nil {
+		select {
+		case terminal.ready <- terminalProjectLease{session.workspace.root.Root, secret, session.workspace.mode}:
+			<-session.ctx.Done()
+		case <-session.ctx.Done():
+		}
+		return
+	}
 	err = p.client.Start(session.ctx, session.workspace.root.Root, s.origin, secret)
 }
 
 // NativeProjectRequest is deliberately separate from the browser picker. A
 // local launcher must prove instance ownership and use its runtime credential.
 func (s *Server) nativeProjectRequest(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.bootstrapKey)) {
-		http.Error(w, "local launcher credential required", http.StatusUnauthorized)
+	path, ok := s.nativeProjectPath(w, r)
+	if !ok {
 		return
 	}
-	var input struct{ Path string }
-	if err := decode(http.MaxBytesReader(w, r.Body, 8192), &input); err != nil {
-		http.Error(w, "invalid project request", http.StatusBadRequest)
-		return
-	}
-	if err := s.OpenProject(input.Path); err != nil {
+	if err := s.OpenProject(path); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) nativeProjectPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	auth := r.Header.Values("Authorization")
+	if len(r.Header.Values("Origin")) != 0 || len(auth) != 1 || !hmac.Equal([]byte(auth[0]), []byte("Bearer "+s.bootstrapKey)) {
+		http.Error(w, "local launcher credential required", http.StatusUnauthorized)
+		return "", false
+	}
+	var input struct{ Path string }
+	if err := decode(http.MaxBytesReader(w, r.Body, 8192), &input); err != nil {
+		http.Error(w, "invalid project request", http.StatusBadRequest)
+		return "", false
+	}
+	return input.Path, true
+}
+
+// The authenticated loopback connection owns this project. A Dashboard stop,
+// Gateway shutdown, or loss of the terminal connection retires its key and turns.
+func (s *Server) nativeProjectSession(w http.ResponseWriter, r *http.Request) {
+	path, ok := s.nativeProjectPath(w, r)
+	if !ok {
+		return
+	}
+	terminal := &terminalProject{ready: make(chan terminalProjectLease), done: make(chan error, 1)}
+	session, err := s.admitProject(path, false, terminal)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	defer session.cancel()
+	select {
+	case err := <-terminal.done:
+		if err == nil {
+			err = errors.New("Phiên dự án đã đóng trước khi Claude Code khởi chạy.")
+		}
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case <-r.Context().Done():
+	case grant := <-terminal.ready:
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(grant); err != nil {
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-terminal.done:
+		}
+	}
 }
 
 func (s *Server) adminProject(w http.ResponseWriter, r *http.Request) {

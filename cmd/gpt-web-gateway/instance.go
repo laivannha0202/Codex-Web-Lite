@@ -106,10 +106,14 @@ func openRunningProject(ctx context.Context, dir, path string) error {
 }
 
 func findRunningInstance(ctx context.Context, dir string) (instance, error) {
+	return waitRunningInstance(ctx, dir, 3*time.Second)
+}
+
+func waitRunningInstance(ctx context.Context, dir string, timeout time.Duration) (instance, error) {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
-	until := time.NewTimer(3 * time.Second)
+	until := time.NewTimer(timeout)
 	defer until.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

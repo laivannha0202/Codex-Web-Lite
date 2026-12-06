@@ -1,5 +1,15 @@
 # Upstream research and compatibility ledger
 
+### Gateway V9 follow-up at `35b7131`
+
+GitHub still reports `main` of the reference repository at the pinned
+`v6.2.1` commit. The follow-up checked the current ChatGPT release notes and
+two additional official surfaces. ChatKit uses an application-controlled
+agent backend and thread state. Compliance Platform documents workspace
+audit data and logs. The reviewed documentation leaves Gateway's Web dispatch,
+turn-scoped inference stream, tool round trips and cancellation without a
+documented entitlement or contract. [Reference comparison](https://github.com/miuuyy/codex-chatgpt-web/compare/7e18e5217b468393b84dbd648fb26def90f468f1...main) · [Release notes](https://help.openai.com/en/articles/6825453-chatgpt-release-notes) · [ChatKit](https://developers.openai.com/api/docs/guides/chatkit) · [Compliance Platform](https://help.openai.com/en/articles/9261474-compliance-api-for-enterprise-customers).
+
 ## Gateway V9 · 2026-12-06
 
 - GitHub lists `v6.2.1` as the latest release of `miuuyy/codex-chatgpt-web`.
@@ -267,3 +277,28 @@ browser mechanism. Model choice, effort and Temporary Chat stay in the
 operator's own ChatGPT UI where they belong; cwl owns the task, the prompt
 rendering, the answer routing, the tool round trip and the approvals. Anything
 that would need the Web DOM has no counterpart and is reported as such.
+
+## Gateway V9 · Windows terminal launcher for Claude Code 2.1.337
+
+- Claude Code documents a local gateway URL and a gateway-issued credential.
+  `ANTHROPIC_BASE_URL` selects the loopback endpoint and `ANTHROPIC_AUTH_TOKEN`
+  carries the project's ephemeral Gateway credential as an authorization bearer.
+  Bare mode skips OAuth credentials and the system keychain. Anthropic's
+  gateway support excludes routing Claude Code to non-Claude models. Local
+  Messages protocol compatibility and any authorized hosted workflow have
+  separate acceptance gates. [Connect to a Gateway](https://code.claude.com/docs/en/llm-gateway-connect) ·
+  [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol) ·
+  [Bare mode](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode) ·
+  [Support scope](https://code.claude.com/docs/en/llm-gateway).
+- Claude Code's shell sandbox supports macOS, Linux and WSL2. The native
+  Windows launcher uses a separate `CLAUDE_CONFIG_DIR`, a bare session,
+  disabled native tools, and strict empty MCP configuration. Workspace commands
+  remain in the Gateway's AppContainer runner, subject to the selected directory
+  and saved execution restrictions. [Sandbox platforms](https://code.claude.com/docs/en/sandboxing) ·
+  [CLI flags](https://code.claude.com/docs/en/cli-reference) ·
+  [Settings and precedence](https://code.claude.com/docs/en/settings).
+- Secure MCP Tunnel carries MCP requests and results from the configured
+  ChatGPT app. The operator submits the manual handoff prompt in ChatGPT and
+  the app calls `task_deliver` to return the result to the matching turn.
+  Automatic Web dispatch and turn streaming are still
+  `AUTOMATIC_WEB_BACKEND_BLOCKED`. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#how-it-works).

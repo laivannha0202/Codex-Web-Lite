@@ -49,7 +49,7 @@ func (c *secureTunnel) view() *secureTunnelView {
 		return view
 	}
 	view.Running, view.Closing, view.Verifying, view.Health = true, run.ctx.Err() != nil, run.probeBusy, run.health
-	view.Connected = !view.Closing && run.health.HealthOK && run.health.ReadyOK && run.health.Polled
+	view.Connected = run.connected()
 	view.ReadCode, view.ReadChecked = run.readCode, run.readChecked
 	if run.inspection != nil {
 		view.Endpoint = run.inspection.endpoint
@@ -127,7 +127,7 @@ func (c *secureTunnel) verify(mode string) error {
 		c.addLogLocked("Verify Runtime · Gateway đã trả catalog MCP qua loopback.")
 		current := run.fixture
 		needsFixture := current == nil || !current.active() || current.root.mode != mode
-		connected := run.health.HealthOK && run.health.ReadyOK && run.health.Polled
+		connected := run.connected()
 		if needsFixture && !connected {
 			c.fault = "Chờ tunnel đạt liveness, readiness và active polling để tạo lượt kiểm thử."
 		}

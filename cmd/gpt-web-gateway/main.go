@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -51,9 +52,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "GPT Web Gateway requires Windows 10/11 x64")
 		os.Exit(1)
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if isClaudeLauncher() {
+		if len(os.Args) == 2 && os.Args[1] == terminalDaemonArg {
+			exitOnGatewayError(runTerminalDaemon(ctx))
+			return
+		}
+		exitOnGatewayError(runTerminalClaude(ctx, os.Args[1:]))
+		return
+	}
 	addr := flag.String("listen", "127.0.0.1:8787", "numeric loopback address (port 0 selects an available port)")
 	timeout := flag.Duration("timeout", 10*time.Minute, "time allowed for a manual handoff")
 	data := flag.String("data-dir", "", "private Gateway data directory")
+	migrateFrom := flag.String("migrate-data-from", "", "copy and verify stopped Gateway data into a new -data-dir, retaining a private backup")
 	noBrowser := flag.Bool("no-browser", false, "serve without opening Web Admin")
 	diagnostics := flag.Bool("diagnostics", false, "emit redacted Dashboard request diagnostics to stderr")
 	mcpURL := flag.String("mcp-url", "", "save a numeric loopback MCP endpoint for discovery, or 'off' to clear it")
@@ -95,6 +107,7 @@ func main() {
 	autostart := flag.String("autostart", "", "enable, disable or status for Windows logon")
 	claude := flag.Bool("claude", false, "run Claude Code in the current terminal")
 	claudeBin := flag.String("claude-bin", "", "absolute path to native claude.exe")
+	claudeLauncher := flag.String("claude-launcher", "", "enable, disable or check the per-user Claude terminal launcher (enable|disable|status)")
 	installClaude := flag.Bool("install-claude", false, "diagnostics: install or verify native Claude Code for Gateway")
 	workspace := flag.String("workspace", "", "absolute workspace path for Claude Code")
 	project := flag.String("project", "", "open a folder in Gateway and start Claude Code when the handoff is ready")
@@ -140,16 +153,27 @@ func main() {
 		fmt.Println("GPT Web Gateway V9 preview (windows/amd64)")
 		return
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if *packageAction != "" {
+	if *migrateFrom != "" {
+		err = migrateGatewayData(ctx, *migrateFrom, *data, os.Stdout)
+	} else if *packageAction != "" {
 		err = runPackage(*packageAction, *installDir, *packageFile, *packageHash, os.Stdout)
+	} else if *claudeLauncher != "" {
+		err = configureClaudeLauncher(ctx, *claudeLauncher, *data, *claudeBin, *tunnelGoRoot, os.Stdout)
 	} else if *installClaude {
 		err = provisionClaude(ctx, *data, *claudeBin)
 	} else if *explorer != "" {
 		err = configureExplorer(*explorer, *addr, *data)
 	} else if launch.legacy {
 		err = launchClaude(ctx, *data, *claudeBin, *workspace, *model, *resume)
+	} else if *claude {
+		if *provider != defaultProvider {
+			err = errors.New("Claude Code trong terminal chỉ dùng luồng Web handoff của Gateway.")
+		} else if bin, pathErr := os.Executable(); pathErr != nil {
+			err = pathErr
+		} else {
+			err = startTerminalClaude(ctx, claudeLauncherConfig{DataDir: *data, ClaudeBin: *claudeBin, GatewayBin: bin, TunnelGoRoot: *tunnelGoRoot},
+				launch.project, *addr, "session", nil)
+		}
 	} else if *autostart != "" {
 		err = configureAutostart(*autostart, *addr, *data)
 	} else {
@@ -179,10 +203,19 @@ func main() {
 			}
 		}
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	exitOnGatewayError(err)
+}
+
+func exitOnGatewayError(err error) {
+	if err == nil {
+		return
 	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() > 0 {
+		os.Exit(exit.ExitCode())
+	}
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
 
 type claudeLaunch struct {
@@ -219,11 +252,7 @@ func validAddress(addr string) bool {
 
 func gatewayDir(dir string) (string, error) {
 	if dir == "" {
-		userDir, err := os.UserConfigDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(userDir, "GPT Web Gateway")
+		return defaultGatewayDataDir()
 	}
 	return filepath.Abs(dir)
 }

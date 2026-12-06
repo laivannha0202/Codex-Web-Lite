@@ -100,7 +100,9 @@ func openFolderDialog() (string, error) {
 	if int32(dlg.call(10, uintptr(unsafe.Pointer(&opts)))) < 0 || int32(dlg.call(9, opts|fosPickFolders|fosForceFileSystem|fosPathMustExist)) < 0 {
 		return "", ErrUnavailable
 	}
-	if hr := dlg.call(3, 0); uint32(hr) == 0x800704C7 { // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+	dlg.call(17, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Chọn thư mục dự án")))) // SetTitle
+	dlg.call(18, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Mở dự án"))))           // SetOkButtonLabel
+	if hr := dlg.call(3, 0); uint32(hr) == 0x800704C7 {                                   // HRESULT_FROM_WIN32(ERROR_CANCELLED)
 		return "", ErrCancelled
 	} else if int32(hr) < 0 {
 		return "", ErrUnavailable

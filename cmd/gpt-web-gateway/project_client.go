@@ -33,10 +33,21 @@ func (c *claudeInstallation) start(ctx context.Context, root, base, key string) 
 	if err != nil {
 		return err
 	}
+	return runManagedClaude(ctx, c.dir, bin, root, base, key, nil, runClaudeConsole)
+}
+
+func runManagedClaude(ctx context.Context, dir, bin, root, base, key string, extra []string,
+	run func(context.Context, string, string, []string, []string) error) error {
+	if err := checkClaudeExecutableOutsideWorkspace(bin, root); err != nil {
+		return err
+	}
+	if err := checkClaudeManagedPolicy(); err != nil {
+		return err
+	}
 	if err := checkClaudeModel(ctx, base, key, gateway.Route); err != nil {
 		return errors.New("Claude Code không xác minh được model Web handoff qua Gateway.")
 	}
-	profiles := filepath.Join(c.dir, "claude-sessions")
+	profiles := filepath.Join(dir, "claude-sessions")
 	if err := config.EnsurePrivateDir(profiles); err != nil {
 		return errors.New("Không thể mở thư mục profile riêng cho Claude Code.")
 	}
@@ -51,10 +62,7 @@ func (c *claudeInstallation) start(ctx context.Context, root, base, key string) 
 	}); err != nil {
 		return errors.New("Không thể lưu cấu hình phiên Claude Code.")
 	}
-	if err := runClaudeConsole(ctx, bin, root, managedClaudeArgs(), projectClaudeEnv(base, key, profile)); err != nil && ctx.Err() == nil {
-		return err
-	}
-	return ctx.Err()
+	return run(ctx, bin, root, append(managedClaudeArgs(), extra...), projectClaudeEnv(base, key, profile))
 }
 
 func managedClaudeArgs() []string {
@@ -77,12 +85,13 @@ func managedClaudeEnv() []string {
 		paths = append(paths, filepath.Join(programFiles, "Git", "cmd"))
 	}
 	return append(env, "PATH="+strings.Join(paths, string(os.PathListSeparator)), "COMSPEC="+filepath.Join(system, "cmd.exe"),
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1")
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
+		"DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1")
 }
 
 func projectClaudeEnv(base, key, profile string) []string {
 	return append(managedClaudeEnv(), "CLAUDE_CONFIG_DIR="+profile,
-		"ANTHROPIC_BASE_URL="+base, "ANTHROPIC_API_KEY="+key, "ANTHROPIC_MODEL="+gateway.Route,
+		"ANTHROPIC_BASE_URL="+base, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_MODEL="+gateway.Route,
 		"ANTHROPIC_CUSTOM_MODEL_OPTION="+gateway.Route, "MAX_THINKING_TOKENS=0", "ENABLE_TOOL_SEARCH=false",
 		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1",
 		"CLAUDE_CODE_GATEWAY_HINT_HEADERS=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")

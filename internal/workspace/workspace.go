@@ -143,6 +143,8 @@ var deniedNames = map[string]bool{
 	".git": true, "id_rsa": true, "id_ed25519": true, "id_ecdsa": true,
 	".netrc": true, ".pgpass": true, ".git-credentials": true,
 	"mcp-token": true, "state.json": true, "host.json": true,
+	"edge-web-profile": true, "tunnel-secrets": true, "claude-sessions": true,
+	"command-scratch": true, "gateway-state.json": true, "instance.json": true,
 }
 var deniedSuffix = []string{".pem", ".key", ".p12", ".pfx", ".kdbx"}
 
@@ -245,6 +247,12 @@ func (w *Workspace) List(rel string, depth int) ([]Entry, error) {
 			return nil // one unreadable entry must not abort the walk
 		}
 		if p == clean {
+			return nil
+		}
+		if sensitivePath(p) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		level := strings.Count(strings.TrimPrefix(p, clean), "/")
@@ -762,8 +770,16 @@ func includeCommandFile(path string) bool {
 		return false
 	}
 	switch strings.ToLower(filepath.Base(path)) {
-	case ".agents", ".claude", ".codex", ".cwl-home", "edge-web-profile", "instance.json", "gateway-state.json":
+	case ".agents", ".claude", ".codex", ".cwl-home", ".cwl-cache", ".xbuild", ".refdocs", ".refschema":
 		return false
+	}
+	// Keep generated output and standalone executables out of the root
+	// snapshot so a source checkout can be built within the copy budget.
+	if filepath.Base(path) == path {
+		switch strings.ToLower(path) {
+		case ".tmp", "bin", "dist", "cwl.exe":
+			return false
+		}
 	}
 	return true
 }
