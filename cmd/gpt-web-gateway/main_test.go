@@ -5,11 +5,72 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestSelectClaudeLaunchUsesExplicitClientOptions(t *testing.T) {
+	t.Setenv("GATEWAY_CLIENT_KEY", "inherited-key-fixture")
+	project := filepath.Join(t.TempDir(), "Dự án thử")
+	for _, tc := range []struct {
+		name                              string
+		claude                            bool
+		project, workspace, model, resume string
+		want                              claudeLaunch
+		wantError                         bool
+	}{
+		{name: "dashboard", want: claudeLaunch{}},
+		{name: "folder drop", project: project, want: claudeLaunch{project: project}},
+		{name: "terminal working directory", claude: true, want: claudeLaunch{project: "."}},
+		{name: "terminal selected workspace", claude: true, workspace: project, want: claudeLaunch{project: project}},
+		{name: "legacy explicit model", claude: true, model: "manual", want: claudeLaunch{legacy: true}},
+		{name: "legacy resume", claude: true, model: "manual", resume: "session", want: claudeLaunch{legacy: true}},
+		{name: "ambiguous project and legacy model", claude: true, project: project, model: "manual", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := selectClaudeLaunch(tc.claude, tc.project, tc.workspace, tc.model, tc.resume)
+			if (err != nil) != tc.wantError || got != tc.want {
+				t.Fatalf("selectClaudeLaunch = %+v, %v; want %+v, error=%v", got, err, tc.want, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestRuntimeRecoversFromOccupiedDefaultPort(t *testing.T) {
+	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	options := runtimeOptions{
+		address: occupied.Addr().String(), dataDir: t.TempDir(), provider: defaultProvider, timeout: time.Second,
+	}
+	if err := run(t.Context(), options); err == nil {
+		t.Fatal("Gateway unexpectedly bound the explicitly occupied port")
+	}
+	options.fallbackPort = true
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, options) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Gateway shutdown: %v", err)
+			}
+		case <-time.After(6 * time.Second):
+			t.Error("Gateway failed to stop")
+		}
+	})
+	base, err := runningInstance(ctx, options.dataDir)
+	if err != nil || base == "http://"+options.address {
+		t.Fatalf("Gateway did not prove ownership on a fallback loopback port: %q %v", base, err)
+	}
+}
 
 func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gateway")

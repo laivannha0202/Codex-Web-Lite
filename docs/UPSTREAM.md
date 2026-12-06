@@ -1,5 +1,30 @@
 # Upstream research and compatibility ledger
 
+## Gateway V9 · 2026-12-06
+
+- GitHub lists `v6.2.1` as the latest release of `miuuyy/codex-chatgpt-web`.
+  The GitHub comparison of `main` with the release commit
+  `7e18e5217b468393b84dbd648fb26def90f468f1` reported `identical`, zero
+  commits ahead and zero behind. The pinned source still implements
+  automatic submission with a browser worker and offers a separate manual
+  handoff through MCP. [Latest release](https://github.com/miuuyy/codex-chatgpt-web/releases/tag/v6.2.1) · [Branch comparison](https://github.com/miuuyy/codex-chatgpt-web/compare/7e18e5217b468393b84dbd648fb26def90f468f1...main) · [Pinned worker](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/src/adapters/chatgpt-web/browser-worker.ts).
+- Secure MCP Tunnel carries MCP discovery and tool calls from ChatGPT to
+  the Gateway. Its transport can stream MCP events. ChatGPT's plugin and
+  workspace permissions still govern tool use. The plugin UI bridge can
+  post a follow-up from a component rendered inside ChatGPT. Its published
+  contract covers component messages and MCP results. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#how-it-works) · [ChatGPT plugin permissions](https://help.openai.com/en/articles/20001495-managing-app-permissions-in-chatgpt) · [Plugin UI bridge](https://developers.openai.com/plugins/build/chatgpt-ui).
+- Automatic Web inference, Automatic Prompt Transfer and Golden Live
+  remain `BLOCKED` (`AUTOMATIC_WEB_BACKEND_BLOCKED`). Gateway needs a
+  documented ChatGPT Web integration and a grant from OpenAI for submitting
+  turns from the local client, exposing eligible models, returning the
+  per-turn inference stream, carrying tool calls and results, and honoring
+  cancellation. The prior findings for SIWC, MCP Events and Workspace
+  Agents still apply. [Integration review](V5-UPSTREAM-AUDIT.md#đối-chiếu-cuối-theo-cây-source-v621).
+- Anthropic documents the Messages-compatible gateway transport and
+  explicitly excludes routing Claude Code to non-Claude models from its
+  support. A successful Claude Code fixture verifies the local protocol
+  behavior exercised by that fixture. [Anthropic gateway support](https://code.claude.com/docs/en/llm-gateway) · [Gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol).
+
 ## Gateway V8
 
 - Native Claude Code documents a per-user Windows installer, a versioned

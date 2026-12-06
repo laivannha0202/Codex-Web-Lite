@@ -4,17 +4,18 @@
 MCP Tunnel. Mở shortcut Desktop, bấm **Open Project** rồi chọn thư mục trong
 hộp thoại Windows. Gateway tìm Claude Code hoặc tải bản Windows x64 từ
 Anthropic, kiểm tra chữ ký và mở một phiên tại thư mục đã chọn khi tunnel
-sẵn sàng. **Recent Projects** mở lại thư mục đã dùng. Trong **Settings**, chọn
-**Full Autonomous** một lần để áp dụng cho các phiên mới. Shell, Go build và
-Go test chạy qua AppContainer khi bộ công cụ tương ứng khả dụng. **Stop All
-Tasks** hủy yêu cầu và đóng các phiên Claude Code do Gateway mở.
+sẵn sàng. **Open Project** và **Recent Projects** mặc định dùng
+**Full Autonomous** trong đúng thư mục được chọn. Các hạn chế **Read Only**
+hoặc **Manual Approval** đã lưu vẫn áp dụng. Shell, Go build và Go test chỉ
+chạy qua AppContainer khi có bộ công cụ tương ứng. Có thể dừng từng dự án
+hoặc dùng **Stop All Tasks** để hủy toàn bộ phiên Gateway đã mở.
 
 Trong luồng Claude Code, gửi nguyên prompt handoff vào ChatGPT Web một lần mỗi
 lượt. Prompt chứa mã lượt do Gateway cấp. Plugin lấy ngữ cảnh, gọi công cụ và
 trả kết quả qua `task_deliver`. ChatGPT áp dụng quyền app riêng. Tuyến suy luận
 Web tự động vẫn báo `AUTOMATIC_WEB_BACKEND_BLOCKED`.
 [Hướng dẫn sử dụng](docs/V5-USER-GUIDE.md#open-project) ·
-[Báo cáo nghiệm thu](docs/ACCEPTANCE-REPORT.md#gateway-v8).
+[Báo cáo nghiệm thu](docs/ACCEPTANCE-REPORT.md#gateway-v9).
 
 Biên bản V3 ghi kết quả Claude Code thật với provider fixture và tuyến
 ChatGPT Plan thử nghiệm trước đây.

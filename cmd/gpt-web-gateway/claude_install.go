@@ -96,18 +96,33 @@ func (c *claudeInstallation) candidates() []string {
 	if c.override != "" {
 		return []string{c.override}
 	}
-	paths := []string{filepath.Join(c.dir, "claude-bin", "claude.exe")}
-	if path, err := exec.LookPath("claude.exe"); err == nil && filepath.IsAbs(path) {
-		paths = append(paths, path)
+	var paths []string
+	seen := make(map[string]bool)
+	add := func(path string) {
+		if !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) {
+			return
+		}
+		path = filepath.Clean(path)
+		key := strings.ToUpper(path)
+		if !seen[key] {
+			seen[key] = true
+			paths = append(paths, path)
+		}
+	}
+	add(filepath.Join(c.dir, "claude-bin", "claude.exe"))
+	// An outdated or unsigned entry early in PATH must not hide a later
+	// compatible installation. Never use PATH entries relative to a project.
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		add(filepath.Join(dir, "claude.exe"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".local", "bin", "claude.exe"))
+		add(filepath.Join(home, ".local", "bin", "claude.exe"))
 	}
 	if local := os.Getenv("LOCALAPPDATA"); local != "" {
-		paths = append(paths, filepath.Join(local, "Microsoft", "WinGet", "Links", "claude.exe"))
+		add(filepath.Join(local, "Microsoft", "WinGet", "Links", "claude.exe"))
 	}
 	if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
-		paths = append(paths, filepath.Join(programFiles, "WinGet", "Links", "claude.exe"))
+		add(filepath.Join(programFiles, "WinGet", "Links", "claude.exe"))
 	}
 	return paths
 }

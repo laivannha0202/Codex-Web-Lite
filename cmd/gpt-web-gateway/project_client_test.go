@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,32 @@ import (
 
 	"github.com/laivannha0202/codex-web-lite/internal/gateway"
 )
+
+func TestClaudeCandidatesConsiderLaterAbsolutePATHEntries(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "Gateway")
+	old := filepath.Join(root, "Old install")
+	native := filepath.Join(root, "Native install")
+	t.Setenv("PATH", strings.Join([]string{old, ".", "relative", native, old}, string(os.PathListSeparator)))
+	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("ProgramFiles", "")
+	c := &claudeInstallation{dir: dir}
+	want := []string{
+		filepath.Join(dir, "claude-bin", "claude.exe"),
+		filepath.Join(old, "claude.exe"),
+		filepath.Join(native, "claude.exe"),
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		want = append(want, filepath.Join(home, ".local", "bin", "claude.exe"))
+	}
+	if got := c.candidates(); !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v; want %v", got, want)
+	}
+	c.override = filepath.Join(native, "custom.exe")
+	if got := c.candidates(); !slices.Equal(got, []string{c.override}) {
+		t.Fatalf("explicit Claude Code override unexpectedly searched PATH: %v", got)
+	}
+}
 
 func TestClaudeDownloadChecksStableManifest(t *testing.T) {
 	const binary = "native binary fixture"

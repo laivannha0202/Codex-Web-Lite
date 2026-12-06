@@ -1,5 +1,64 @@
 # Nghiệm thu CWL 0.6.2-rc.1 · 2026-12-03
 
+## Gateway V9
+
+Windows x64, Go 1.27.4, baseline `e1df2a4`. Bản V9 là preview. Kết quả
+fixture không chứng minh ChatGPT Web inference, không thay bằng kết quả SIWC
+và không kế thừa PASS-LIVE từ V8. [Nguồn và blocker](UPSTREAM.md#gateway-v9).
+
+- `go mod tidy -diff`, `go mod verify`, `go vet ./...`, suite Go chuẩn
+  và suite race chuẩn đạt trên Windows. Fuzz `FuzzPatchPaths` chạy 10.167
+  lượt trong khoảng 3 giây và `FuzzReadFileWindow` chạy 26.209 lượt trong
+  10 giây. `cwl mcp-probe --invoke workspace_status` thấy 19 tool, 14
+  read-only. Smoke HTTP trong suite kiểm health và từ chối thiếu bearer.
+- `go run ./scripts/release -gateway-only` tạo EXE Windows x64 và
+  `SHA256SUMS`; hash đo trực tiếp khớp manifest. EXE trả HTTP 200 ở health,
+  503 ở readiness và 401 ở models khi thiếu credential. Shortcut Desktop
+  và Explorer đều đã trỏ đúng đường dẫn EXE, nên giữ nguyên tham số và dữ
+  liệu người dùng. Mẫu chạy không trình duyệt, tunnel hay Claude Code ghi
+  nhận 205 ms từ lúc launcher trả handle đến health và working set 14,3 MiB.
+  Đây là một mẫu cục bộ, không phải benchmark toàn cây hay so sánh upstream.
+- Coverage fixture theo statement là 40,3% ở gói cmd Gateway, 68,3% ở
+  `internal/gateway` và 37,9% ở `internal/proc`. Không giả định độ bao phủ
+  nhánh từ Go coverprofile.
+- Codex CLI 0.172.0 hoàn tất cả `TestCodexConsumesPlanProxy` và
+  `TestCodexConsumesWebHandoff`. Handoff dùng `cwl install --profile-only`
+  trong hai home cô lập, qua `task_deliver` và qua CLI fallback. Hai đường
+  này là `PASS-MOCK`, không dùng tài khoản thật hay thay cho Automatic Web.
+
+| Mục | Trạng thái V9 | Bằng chứng hoặc giới hạn |
+|---|---|---|
+| T01 · Cài Claude Code trên máy sạch | PARTIAL | Endpoint manifest giả lập và từ chối checksum sai đã được test. Binary đã cài có chữ ký thật được kiểm. Chưa tải/cài lại từ máy sạch ở V9. |
+| T02 · Cấu hình Claude Code | PASS-MOCK | `TestManagedClaudeProfileUsesLocalMessages` dùng Claude Code 2.1.332 có chữ ký với Messages SSE fixture và profile riêng. |
+| T03, T21, T22 · Local credential tự cấp, khác nhau, thu hồi | PASS-LOCAL | `TestOpenProjectsKeepIndependentKeysTurnsAndRecentState` kiểm hai khóa, hủy, từ chối khóa cũ và mở lại với khóa mới. |
+| T04–T06 · Không vào Settings, mặc định Full Autonomous, không cấp quyền riêng | PASS-LOCAL | Cùng test mở từ picker giả lập và launcher có xác thực mà không lưu policy hay cấp quyền riêng. `TestOpenProjectPreservesExplicitRestrictions` kiểm chính sách hạn chế, khả năng ghi/chạy đã cấp và workspace khác phạm vi. |
+| T07 · Ổ C | NOT-TESTED | Chưa mở dự án thật trên C: lại với V9. V8 có bằng chứng riêng. |
+| T08, T10, T11 · Ổ D, thư mục trống, không Git | PASS-LOCAL | Hai thư mục D: cô lập chưa có Git được mở qua handler với client fixture. |
+| T09 · Ổ khác | NOT-TESTED | Chưa có lần thử thêm ổ đĩa. |
+| T12, T13 · Tiếng Việt và khoảng trắng | PASS-LOCAL | Dùng thư mục Windows thật `Dự án A` và `Project B` qua picker giả lập và POST launcher. Chưa thao tác UI picker thật ở V9. |
+| T14, T15, T17 · Đồng thời, tách workspace, Recent Projects | PASS-LOCAL | Hai dự án được cấp lượt MCP riêng, file mang nội dung riêng và Recent được lưu qua restart. |
+| T16, T18 · Explorer và kéo thả | PARTIAL | Giữ handler Windows và route positional/`-project`. Kiểm đường dẫn tích hợp không thay cho thao tác click/kéo thả trong Explorer. |
+| T19 · Tunnel tự kết nối lại | PARTIAL | Kiểm supervisor và fixture local. Chưa nghiệm thu polling hosted lại trên V9. |
+| T20 · Tự kiểm tra MCP | PASS-MOCK | Kiểm liveness, readiness, polling và discovery độc lập trong fixture Secure Tunnel. |
+| T23–T26 · Read, create, write và patch | PASS-LOCAL | MCP HTTP với ingress giả lập dùng file thật. Kiểm quyền write, create mặc định trên project V9 và apply patch trong fixture Git. Chưa có PASS-LIVE từ ChatGPT trên V9. |
+| T27 · Shell | PASS-LOCAL | AppContainer Windows thật và shell qua EXE thử. |
+| T28, T29 · Go build và test | PASS-LOCAL | `TestPackagedGatewayAppContainer` đạt trong 112,12 giây khi chạy riêng, gồm Go build, test cố ý lỗi, cập nhật source và test lại thành công. Lượt chạy cùng nhiều gate từng timeout, chưa chứng minh thời hạn 120 giây qua tunnel hosted. |
+| T30–T35 · Không queue với đủ quyền, ngoài scope, replay, expiry, hủy, Stop All | PASS-LOCAL | MCP từ chối traversal, replay và lượt fixture hết hạn. Stop Project thu hồi đúng lượt, Stop All hủy phần còn lại. |
+| T36 · Không orphan | PASS-LOCAL | Job Object dọn cây tiến trình trong AppContainer fixture Windows. |
+| T37 · Không rò credential | PASS-LOCAL | Kiểm canary trong runner và kiểm không đưa runtime key vào state HTML/JSON. Không đọc bí mật người dùng. |
+| T38–T42 · Resume, compaction, subagents, song song, streaming | PARTIAL | Claude Code 2.1.336 hoàn tất coding fixture, resume, compaction và foreground Agent qua loopback `PASS-MOCK`. Fixture rộng với 2.1.332 không ổn định. Managed profile không bật native tools hay slash commands ngoài harness. Không có stream suy luận Web hoặc nghiệm thu live tương ứng. |
+| T43, T44 · Model discovery Web và reasoning effort | BLOCKED | Chưa có contract hoặc quyền cung cấp catalog theo tài khoản Web. |
+| T45, T46 · Không fallback API trả phí/Claude | PASS-LOCAL | Tuyến Web là handoff hoặc trả trạng thái blocked. Managed launcher định tuyến loopback và không dùng API key Anthropic hay profile cá nhân. |
+| T47–T49 · Prompt transfer tự động, Web inference thật, Golden Live | BLOCKED | Thiếu tích hợp được OpenAI cấp quyền cho Gateway gửi và nhận lượt ChatGPT Web, stream, tool round-trip và cancellation. Anthropic không hỗ trợ cấu hình với model ngoài Claude. |
+| T50 · Restart dùng lại cấu hình | PARTIAL | State, recent, mode, khóa thu hồi được kiểm local. Chưa restart instance người dùng với live tunnel trên V9. |
+
+**Giới hạn riêng.** Build/test chuyên dụng vẫn chỉ hỗ trợ Go ngoại tuyến.
+Chưa có artifact export từ AppContainer, cập nhật qua kênh phát hành tự động,
+kéo vào Dashboard, benchmark toàn cây đồng tải hay so sánh với upstream.
+Mốc hosted còn mở là chạy `write_file`, `create_file`, `apply_patch`,
+`run_command`, `run_build`, `run_tests` từ plugin ChatGPT hiện có, đối chiếu
+file và exit code trong cùng lượt. App permissions của ChatGPT vẫn áp dụng.
+
 ## Gateway Full Autonomous
 
 Windows x64, Go 1.27.4. Dashboard tiếp tục dùng phiên localhost có CSRF và

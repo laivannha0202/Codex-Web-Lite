@@ -1,6 +1,14 @@
-# Ma trận parity Gateway V6
+# Ma trận parity Gateway · V6–V9
 
 Nguồn upstream `7e18e5217b468393b84dbd648fb26def90f468f1`. Mốc Secure MCP Tunnel tiếp từ `0582aa0` trên Windows x64. Kết quả Claude Code thật với provider giả lập được ghi `PASS-MOCK`. [Mã nguồn upstream theo nhóm](V5-UPSTREAM-AUDIT.md) · [Nghiệm thu Gateway V6](V5-ACCEPTANCE-REPORT.md) · [Nghiệm thu Secure MCP Tunnel](ACCEPTANCE-REPORT.md#gateway-p0-secure-mcp-tunnel).
+
+V9 mặc định Full Autonomous cho Open Project theo thư mục, giữ policy hạn chế
+đã lưu và thêm dừng riêng từng dự án. Đọc bằng chứng mới thay vì suy diễn từ
+các mốc V6. Native Claude Code fixtures và managed Web profile là hai cấu hình
+khác nhau. Profile managed tắt native tools, MCP bên ngoài và slash commands
+để tránh thực thi ngoài ranh giới Gateway. Anthropic không hỗ trợ dùng model
+ngoài Claude qua Gateway. [Nghiệm thu V9](ACCEPTANCE-REPORT.md#gateway-v9) ·
+[Nguồn và điều kiện](UPSTREAM.md#gateway-v9).
 
 | Tính năng | Module upstream và hành vi | Gateway và mức triển khai | Bằng chứng và trạng thái live | Còn thiếu hoặc blocker |
 |---|---|---|---|---|

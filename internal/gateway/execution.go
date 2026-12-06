@@ -163,6 +163,7 @@ func (s *Server) changeExecution(action, name, path, mode string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	root := s.harnessRoots[name]
+	previous := root
 	grant := s.settings.Execution[name]
 	newRoot := false
 	switch action {
@@ -182,6 +183,21 @@ func (s *Server) changeExecution(action, name, path, mode string) error {
 			root.scope = token()
 			grant.Path = root.root.Root
 			newRoot = true
+			for _, existing := range s.harnessRoots {
+				if within(root.root.Root, existing.root.Root) || within(existing.root.Root, root.root.Root) {
+					_ = root.root.Close()
+					return errors.New("Workspace chồng lấn với một workspace đã cấu hình.")
+				}
+			}
+			if s.projects != nil {
+				for _, session := range s.projects.sessions {
+					path, other := root.root.Root, session.workspace.root.Root
+					if !sameProjectPath(path, other) && (within(path, other) || within(other, path)) {
+						_ = root.root.Close()
+						return errors.New("Workspace chồng lấn với một dự án đang mở.")
+					}
+				}
+			}
 		}
 		grant.Mode, grant.Scope, grant.Write, grant.Exec = mode, root.scope, root.write, root.runner != nil
 	case "revoke":
@@ -213,6 +229,18 @@ func (s *Server) changeExecution(action, name, path, mode string) error {
 		return errors.New("Không lưu được Execution Mode.")
 	}
 	s.setExecutionLocked(name, root, grant)
+	// Policy changes retire a project using this directory rather than leave
+	// its old capabilities usable until Claude Code exits.
+	if s.projects != nil {
+		if previous.root == nil {
+			previous = root
+		}
+		for _, session := range s.projects.sessions {
+			if previous.root != nil && sameProjectPath(previous.root.Root, session.workspace.root.Root) {
+				s.stopProjectLocked(session)
+			}
+		}
+	}
 	s.executionFault = ""
 	return nil
 }

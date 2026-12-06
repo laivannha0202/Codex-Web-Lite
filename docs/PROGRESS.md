@@ -1,5 +1,20 @@
 # Implementation progress — one install, one command, one policy
 
+## Gateway V9 preview · 2026-12-06
+
+- **Open Project** và **Recent Projects** dùng Full Autonomous nếu chưa có
+  hạn chế đã lưu. Policy cũ và giới hạn ghi/chạy của workspace chính xác
+  vẫn được giữ. Phạm vi của từng phiên và khóa loopback tiếp tục tách riêng.
+  Diagnostics giữ trang quản trị. Có thể dừng riêng một dự án mà không hủy
+  lượt của dự án khác.
+- Launcher terminal không để khóa kế thừa tự chọn luồng Claude cũ. Dò Claude
+  qua các mục PATH tuyệt đối theo thứ tự, vẫn kiểm chữ ký và phiên bản.
+  AppContainer kiểm giới hạn snapshot trước khi đọc cả thư mục và kiểm hủy
+  trong lúc sao chép file. Không thêm toolchain hay endpoint suy luận.
+- Bản thử chạy trên Windows x64. [Ma trận nghiệm thu V9](ACCEPTANCE-REPORT.md#gateway-v9)
+  tách fixture local khỏi hosted. Automatic Web, Automatic Prompt Transfer
+  và Golden Live vẫn BLOCKED. Không sửa thông tin đăng nhập hay đổi provider.
+
 ## Gateway V8 · 2026-12-06
 
 - Open Project gọi Windows Folder Picker, lưu Recent Projects và dùng đúng

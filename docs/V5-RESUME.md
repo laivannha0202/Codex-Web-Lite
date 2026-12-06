@@ -1,6 +1,11 @@
 # Tiếp tục GPT Web Gateway
 
-Gateway Windows x64 lưu Execution Mode theo workspace và tự kết nối Secure MCP Tunnel từ shortcut hiện có. Lượt đủ quyền Full Autonomous chạy công cụ trong workspace riêng và AppContainer mà không vào hàng chờ Dashboard. Điểm kiểm tra tiếp theo là chạy sáu tool ghi/chạy trên fixture Full Autonomous từ plugin thật trong ChatGPT. Đối chiếu file, exit code và output trong cùng lượt. [Nghiệm thu Full Autonomous](ACCEPTANCE-REPORT.md#gateway-full-autonomous).
+Gateway V9 mặc định Full Autonomous cho thư mục mở bằng Open Project, giữ
+Read Only và Manual Approval đã lưu. Không cần Settings. Lượt đủ quyền có
+thể chạy công cụ trong workspace và AppContainer mà không vào hàng chờ
+Gateway. Điểm kiểm tra tiếp theo cần người vận hành dùng plugin đã kết nối
+trong ChatGPT Web để chạy sáu tool ghi/chạy trên fixture Full Autonomous và
+đối chiếu output. Việc đó không nghiệm thu luồng Automatic. [Nghiệm thu V9](ACCEPTANCE-REPORT.md#gateway-v9).
 
 1. Đọc `docs/PROGRESS.md`, tài liệu này và `V5-FEATURE-PARITY.md`. Kiểm tra `git status --short --branch` và diff. Hai file `baseline-native.jsonl` và `baseline-tests.jsonl` đã có trước thay đổi V6.
 2. Phần P0 còn mở là OpenAI cấp quyền cho một giao diện ChatGPT Web có contract model discovery, text/tool stream, tool round-trip, cancellation và billing có thể xác minh. Chỉ rà soát lại các hướng đã loại khi có thông tin mới về contract hoặc quyền. [Điều kiện chính xác](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web).

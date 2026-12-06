@@ -12,12 +12,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	projectA, projectB := t.TempDir(), t.TempDir()
+	projectA := filepath.Join(t.TempDir(), "Dự án A")
+	projectB := filepath.Join(t.TempDir(), "Project B")
+	for _, path := range []string{projectA, projectB} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	projectA, err := filepath.EvalSymlinks(projectA)
 	if err != nil {
 		t.Fatal(err)
@@ -53,9 +62,6 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	defer stop()
 	s.projects.ready = func(context.Context) error { return nil }
 	cookie := fixtureAdminCookie(t, s)
-	if res := form(t, s, "/admin/project", cookie, url.Values{"action": {"settings"}, "mode": {config.PolicyAutonomous}}, s.origin); res.Code != http.StatusSeeOther {
-		t.Fatalf("saving project policy returned %d", res.Code)
-	}
 	if res := form(t, s, "/admin/project", cookie, url.Values{"action": {"pick"}, "path": {projectB}}, s.origin); res.Code != http.StatusSeeOther {
 		t.Fatalf("Open Project returned %d", res.Code)
 	}
@@ -91,6 +97,10 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	if err := s.OpenProject(projectA); err == nil {
 		t.Fatal("duplicate project started another client")
 	}
+	overlap := url.Values{"action": {"save"}, "workspace": {"default"}, "path": {filepath.Dir(projectA)}, "mode": {config.PolicyAutonomous}}
+	if res := form(t, s, "/admin/execution", cookie, overlap, s.origin); res.Code != http.StatusConflict {
+		t.Fatal("Diagnostics admitted a workspace overlapping an active project")
+	}
 	turns := make(chan *manualTurn, 2)
 	finished := make(chan int, 2)
 	handle := s.authorize(func(w http.ResponseWriter, r *http.Request) {
@@ -113,32 +123,74 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 		}()
 	}
 	broker := &readHarness{provider: s.manual}
-	var handles []string
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run := &secureTunnelRun{ctx: ctx}
+	ts := httptest.NewUnstartedServer(nil)
+	remote := token()
+	prompts := approval.NewSilent()
+	defer prompts.Close()
+	secure := &secureTunnel{server: s, approvals: prompts}
+	ts.Config.Handler = secure.secureMCPHandler(run, nil, ts.Listener.Addr().String(), token(), remote)
+	ts.Start()
+	defer ts.Close()
+	peer := mcp.NewClient(&mcp.Implementation{Name: "project-test", Version: "1"}, nil)
+	mcpSession, err := peer.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp",
+		HTTPClient: &http.Client{Transport: fixtureBearer(remote)}, DisableStandaloneSSE: true},
+		&mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mcpSession.Close()
+	handles := make(map[string]string)
 	for range 2 {
 		select {
 		case turn := <-turns:
 			capability := turn.task.capability
 			bound, ok := broker.Bind(t.Context(), capability)
-			if !ok || keys[bound.Root] == "" || !bound.Trusted || !bound.Policy.Write {
+			if !ok || keys[bound.Root] == "" || !bound.Trusted || !bound.Policy.Write || bound.Policy.Exec {
 				t.Fatal("turn lost the operator's project scope or policy")
 			}
-			ws, err := bound.OpenWorkspace(bound.Policy)
-			if err != nil {
-				t.Fatal(err)
+			call := &mcp.CallToolParams{Name: "create_file", Arguments: map[string]string{
+				"turn": capability, "path": "fixture.txt", "content": filepath.Base(bound.Root),
+			}}
+			if result, err := mcpSession.CallTool(ctx, call); err != nil || result.IsError {
+				t.Fatalf("default autonomous project must create over MCP without Gateway approval: %v, %v", result, err)
 			}
-			if _, err := ws.WriteFile(bound.Context, "fixture.txt", filepath.Base(bound.Root), true, false); err != nil {
-				_ = ws.Close()
-				t.Fatal(err)
+			for _, path := range []string{"fixture.txt", "../outside.txt"} {
+				call.Arguments = map[string]string{"turn": capability, "path": path, "content": filepath.Base(bound.Root)}
+				if result, err := mcpSession.CallTool(ctx, call); err != nil || !result.IsError {
+					t.Fatalf("replay or traversal not refused: %v, %v", result, err)
+				}
 			}
-			if _, err := ws.ReadFile("../fixture.txt", 0, 0); err == nil {
-				_ = ws.Close()
-				t.Fatal("workspace allowed traversal")
-			}
-			_ = ws.Close()
-			handles = append(handles, capability)
+			handles[bound.Root] = capability
 		case <-time.After(5 * time.Second):
 			t.Fatal("project turn did not open")
 		}
+	}
+	if len(prompts.List()) != 0 {
+		t.Fatal("autonomous project created a Dashboard approval")
+	}
+	s.mu.Lock()
+	var idA string
+	for _, entry := range s.settings.RecentProjects {
+		if entry.Path == projectA {
+			idA = entry.ID
+		}
+	}
+	s.mu.Unlock()
+	stopA := url.Values{"action": {"stop"}, "project": {idA}}
+	if res := form(t, s, "/admin/project", cookie, stopA, "https://foreign.example"); res.Code != http.StatusForbidden {
+		t.Fatal("unauthorized origin stopped a project")
+	}
+	if res := form(t, s, "/admin/project", cookie, stopA, s.origin); res.Code != http.StatusSeeOther {
+		t.Fatalf("Stop Project returned %d", res.Code)
+	}
+	if _, ok := broker.Bind(t.Context(), handles[projectA]); ok {
+		t.Fatal("stopped project's turn is still available")
+	}
+	if _, ok := broker.Bind(t.Context(), handles[projectB]); !ok {
+		t.Fatal("stopping one project retired another project's turn")
 	}
 	if res := form(t, s, "/admin/execution", cookie, url.Values{"action": {"stop-all"}}, s.origin); res.Code != http.StatusSeeOther {
 		t.Fatalf("Stop All Tasks returned %d", res.Code)
@@ -168,7 +220,8 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 		}
 	}
 	restored := start()
-	if restored.settings.ProjectMode != config.PolicyAutonomous || len(restored.settings.RecentProjects) != 2 || len(restored.keys) != 0 {
+	if restored.settings.ProjectMode != "" || restored.projectModeLocked() != config.PolicyAutonomous ||
+		len(restored.settings.RecentProjects) != 2 || len(restored.keys) != 0 {
 		t.Fatal("restart did not retain recent project metadata and discard the keys")
 	}
 	stopRestored := restored.EnableProjects(t.Context(), client)
@@ -185,5 +238,70 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("recent project did not reopen")
+	}
+}
+
+func TestOpenProjectPreservesExplicitRestrictions(t *testing.T) {
+	for _, tc := range []struct {
+		name, global, saved, wantMode                           string
+		matching, notRestored, write, exec, wantWrite, wantExec bool
+	}{
+		{name: "new", wantMode: config.PolicyAutonomous, wantWrite: true, wantExec: true},
+		{name: "global read only", global: config.PolicyReadOnly, wantMode: config.PolicyReadOnly},
+		{name: "global manual", global: config.PolicyManual, wantMode: config.PolicyManual, wantWrite: true, wantExec: true},
+		{name: "exact read only", saved: config.PolicyReadOnly, matching: true, wantMode: config.PolicyReadOnly},
+		{name: "saved exact path not restored", saved: config.PolicyReadOnly, matching: true, notRestored: true, wantMode: config.PolicyReadOnly},
+		{name: "exact manual", saved: config.PolicyManual, matching: true, write: true, wantMode: config.PolicyManual, wantWrite: true},
+		{name: "exact autonomous without writes", saved: config.PolicyAutonomous, matching: true, exec: true, wantMode: config.PolicyAutonomous, wantExec: true},
+		{name: "global read only caps exact manual", global: config.PolicyReadOnly, saved: config.PolicyManual, matching: true, exec: true, write: true, wantMode: config.PolicyReadOnly},
+		{name: "global manual caps exact autonomous", global: config.PolicyManual, saved: config.PolicyAutonomous, matching: true, exec: true, write: true, wantMode: config.PolicyManual, wantWrite: true, wantExec: true},
+		{name: "exact launch root without saved policy", matching: true, wantMode: config.PolicyManual},
+		{name: "unrelated read only", saved: config.PolicyReadOnly, wantMode: config.PolicyAutonomous, wantWrite: true, wantExec: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "data")
+			s, err := NewWeb("127.0.0.1:8787", fixtureBootstrapKey, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.OpenState(dir); err != nil {
+				t.Fatal(err)
+			}
+			root, err := s.openDashboardWorkspace(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.root.Close()
+			root.runner = new(proc.AppContainer)
+			s.settings.ProjectMode = tc.global
+			if tc.saved != "" || tc.matching {
+				existing := root
+				if !tc.matching {
+					existing, err = s.openDashboardWorkspace(t.TempDir())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer existing.root.Close()
+				}
+				if tc.saved == "" {
+					existing.write, existing.runner = false, nil
+				}
+				if !tc.notRestored {
+					s.harnessRoots = map[string]harnessWorkspace{defaultHarnessWorkspace: existing}
+				}
+				if tc.saved != "" {
+					s.settings.Execution = map[string]executionGrant{defaultHarnessWorkspace: {
+						Mode: tc.saved, Scope: existing.scope, Path: existing.root.Root, Write: tc.write, Exec: tc.exec,
+					}}
+				}
+			}
+			got := s.projectWorkspaceLocked(root)
+			if got.mode != tc.wantMode || got.write != tc.wantWrite || (got.runner != nil) != tc.wantExec {
+				t.Fatalf("policy=%s write=%t exec=%t, want %s, %t, %t", got.mode, got.write, got.runner != nil, tc.wantMode, tc.wantWrite, tc.wantExec)
+			}
+			if got.scope == root.scope || got.root != root.root {
+				t.Fatal("project did not retain the exact directory with an independent scope")
+			}
+		})
 	}
 }

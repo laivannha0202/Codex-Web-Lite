@@ -113,6 +113,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Supply one project folder.")
 		os.Exit(2)
 	}
+	launch, err := selectClaudeLaunch(*claude, *project, *workspace, *model, *resume)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	for name := range harnessWriteRoots {
 		entry, exists := harnessRoots[name]
 		if !exists {
@@ -132,29 +137,23 @@ func main() {
 		harnessRoots[name] = entry
 	}
 	if *version {
-		fmt.Println("GPT Web Gateway V8 preview (windows/amd64)")
+		fmt.Println("GPT Web Gateway V9 preview (windows/amd64)")
 		return
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	var err error
 	if *packageAction != "" {
 		err = runPackage(*packageAction, *installDir, *packageFile, *packageHash, os.Stdout)
 	} else if *installClaude {
 		err = provisionClaude(ctx, *data, *claudeBin)
 	} else if *explorer != "" {
 		err = configureExplorer(*explorer, *addr, *data)
-	} else if *claude && os.Getenv("GATEWAY_CLIENT_KEY") != "" {
+	} else if launch.legacy {
 		err = launchClaude(ctx, *data, *claudeBin, *workspace, *model, *resume)
 	} else if *autostart != "" {
 		err = configureAutostart(*autostart, *addr, *data)
 	} else {
-		if *claude && *project == "" {
-			*project = *workspace
-			if *project == "" {
-				*project = "."
-			}
-		}
+		*project = launch.project
 		if *project != "" {
 			*project, err = filepath.Abs(*project)
 			if err != nil || *provider != defaultProvider {
@@ -184,6 +183,32 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+type claudeLaunch struct {
+	project string
+	legacy  bool
+}
+
+// The explicit client options select the legacy launcher. An inherited key
+// alone must not change where a bare -claude or Open Project sends a turn.
+func selectClaudeLaunch(claude bool, project, workspace, model, resume string) (claudeLaunch, error) {
+	if !claude {
+		return claudeLaunch{project: project}, nil
+	}
+	if model != "" || resume != "" {
+		if project != "" {
+			return claudeLaunch{}, errors.New("Use -project for a managed session or -claude with -model for a legacy session.")
+		}
+		return claudeLaunch{legacy: true}, nil
+	}
+	if project != "" {
+		return claudeLaunch{project: project}, nil
+	}
+	if workspace == "" {
+		workspace = "."
+	}
+	return claudeLaunch{project: workspace}, nil
 }
 
 func validAddress(addr string) bool {

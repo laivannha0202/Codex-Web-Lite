@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -35,6 +36,51 @@ type appContainerReport struct {
 	Facts     appContainerFacts
 	ChildPID  uint32
 	ToolError string
+}
+
+func TestCommandSnapshotBoundsDirectoryListing(t *testing.T) {
+	source := t.TempDir()
+	for _, name := range []string{"first.txt", "second.txt"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	include := func(string) bool { return true }
+	target := t.TempDir()
+	if err := copyContainerTree(t.Context(), root.FS(), target, include, 1, 100); err == nil || !strings.Contains(err.Error(), "snapshot entry limit exceeded") {
+		t.Fatalf("expected a bounded directory error, got %v", err)
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("over-budget directory began staging files: %v, %v", entries, err)
+	}
+	if err := copyContainerTree(t.Context(), root.FS(), target, include, 2, 100); err != nil {
+		t.Fatalf("could not stage directory at exact entry limit: %v", err)
+	}
+	for _, name := range []string{"first.txt", "second.txt"} {
+		data, err := os.ReadFile(filepath.Join(target, name))
+		if err != nil || string(data) != name {
+			t.Fatalf("staged %s = %q, %v", name, data, err)
+		}
+	}
+}
+
+func TestCommandSnapshotFileReadStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader := commandSnapshotReader{ctx: ctx, reader: iotest.OneByteReader(strings.NewReader("ab"))}
+	var buf [1]byte
+	if n, err := reader.Read(buf[:]); n != 1 || err != nil || buf[0] != 'a' {
+		t.Fatalf("first read = %d, %v, %q", n, err, buf)
+	}
+	cancel()
+	if n, err := reader.Read(buf[:]); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read = %d, %v", n, err)
+	}
 }
 
 func TestWindowsAppContainerIsolation(t *testing.T) {

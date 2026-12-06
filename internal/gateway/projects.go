@@ -115,7 +115,7 @@ func (s *Server) waitProjectTunnel(ctx context.Context) error {
 			return nil
 		}
 		if !view.Installing && (!view.Running || view.Closing) {
-			return errors.New("Secure Tunnel chưa kết nối. Kiểm tra Secure Tunnel trong Settings.")
+			return errors.New("Secure Tunnel chưa kết nối. Kiểm tra trạng thái trong Diagnostics.")
 		}
 		select {
 		case <-ctx.Done():
@@ -129,8 +129,50 @@ func (s *Server) projectModeLocked() string {
 	if mode := s.settings.ProjectMode; mode != "" {
 		return mode
 	}
-	return config.PolicyReadOnly
+	return config.PolicyAutonomous
 }
+
+// An earlier, explicit workspace grant can narrow Open Project. Match only the
+// canonical directory and keep the grant's write/exec limits without reusing
+// its scope. The global mode can narrow the result further.
+func (s *Server) projectWorkspaceLocked(root harnessWorkspace) harnessWorkspace {
+	mode := s.projectModeLocked()
+	for name, existing := range s.harnessRoots {
+		if existing.root == nil || !sameProjectPath(root.root.Root, existing.root.Root) {
+			continue
+		}
+		root.write = root.write && existing.write
+		if existing.runner == nil {
+			root.runner = nil
+		}
+		if grant := s.settings.Execution[name]; existing.scope == grant.Scope && validMode(grant.Mode) {
+			root = grant.apply(root)
+		} else {
+			// A root passed through explicit launcher flags is manual unless a
+			// matching grant says otherwise. Reopening it must not widen it.
+			root.mode = config.PolicyManual
+		}
+		break
+	}
+	// A path-based Dashboard policy is still a restriction if restoring its
+	// workspace at startup failed but the exact directory is accessible now.
+	if grant := s.settings.Execution[defaultHarnessWorkspace]; root.mode == "" && grant.Path != "" &&
+		sameProjectPath(root.root.Root, grant.Path) {
+		root = grant.apply(root)
+	}
+	switch {
+	case mode == config.PolicyReadOnly || root.mode == config.PolicyReadOnly:
+		root.mode, root.write, root.runner = config.PolicyReadOnly, false, nil
+	case mode == config.PolicyManual || root.mode == config.PolicyManual:
+		root.mode = config.PolicyManual
+	default:
+		root.mode = config.PolicyAutonomous
+	}
+	root.scope = token()
+	return root
+}
+
+func sameProjectPath(a, b string) bool { return within(a, b) && within(b, a) }
 
 // OpenProject takes an operator-selected directory from the picker or native
 // launcher. The selected directory is the exact boundary even inside a Git repo.
@@ -146,7 +188,7 @@ func (s *Server) openProject(path string, recent bool) error {
 	if err != nil {
 		return err
 	}
-	if recent && (!within(root.root.Root, path) || !within(path, root.root.Root)) {
+	if recent && !sameProjectPath(root.root.Root, path) {
 		_ = root.root.Close()
 		return errors.New("Thư mục dự án đã thay đổi. Hãy chọn lại bằng Open Project.")
 	}
@@ -173,7 +215,7 @@ func (s *Server) scheduleProjectLocked(root harnessWorkspace) error {
 	}
 	for _, existing := range s.harnessRoots {
 		other := existing.root.Root
-		if !(within(path, other) && within(other, path)) && (within(path, other) || within(other, path)) {
+		if !sameProjectPath(path, other) && (within(path, other) || within(other, path)) {
 			return errors.New("Thư mục này chồng lấn với workspace đã cấp quyền trong Diagnostics.")
 		}
 	}
@@ -183,7 +225,7 @@ func (s *Server) scheduleProjectLocked(root harnessWorkspace) error {
 	entry := recentProject{ID: "project_" + token()[:32], Path: path}
 	next := s.settings
 	next.RecentProjects = slices.DeleteFunc(slices.Clone(next.RecentProjects), func(other recentProject) bool {
-		if within(path, other.Path) && within(other.Path, path) {
+		if sameProjectPath(path, other.Path) {
 			entry.ID = other.ID
 			return true
 		}
@@ -205,11 +247,7 @@ func (s *Server) scheduleProjectLocked(root harnessWorkspace) error {
 			delete(p.status, id)
 		}
 	}
-	root.scope = token()
-	root.mode = s.projectModeLocked()
-	if root.mode == config.PolicyReadOnly {
-		root.write, root.runner = false, nil
-	}
+	root = s.projectWorkspaceLocked(root)
 	ctx, cancel := context.WithCancel(p.ctx)
 	session := &projectSession{workspace: root, ctx: ctx, cancel: cancel}
 	p.sessions[entry.ID] = session
@@ -299,6 +337,12 @@ func (s *Server) adminProject(w http.ResponseWriter, r *http.Request) {
 		err = s.pickProject(r.Context())
 	case "recent":
 		err = s.openRecentProject(r.PostForm.Get("project"))
+	case "stop":
+		s.mu.Lock()
+		if session := s.projects.sessions[r.PostForm.Get("project")]; session != nil {
+			s.stopProjectLocked(session)
+		}
+		s.mu.Unlock()
 	case "settings":
 		mode := r.PostForm.Get("mode")
 		if !validMode(mode) {
@@ -321,6 +365,13 @@ func (s *Server) adminProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/#projects", http.StatusSeeOther)
+}
+
+func (s *Server) stopProjectLocked(session *projectSession) {
+	session.cancel()
+	s.manual.mu.Lock()
+	s.manual.cancelLocked(session.workspace.scope)
+	s.manual.mu.Unlock()
 }
 
 func (s *Server) pickProject(ctx context.Context) error {
@@ -396,7 +447,7 @@ form{margin-block:.35rem}button{font:inherit;cursor:pointer} p{margin:.35rem 0}
 <dt>Secure Tunnel</dt><dd>{{if .Secure}}{{if .Secure.Connected}}Đã kết nối và polling{{else if .Secure.Running}}Đang kết nối{{else}}Đã ngắt{{end}}{{else}}Chưa cấu hình{{end}}</dd>
 <dt>Full Harness</dt><dd>{{if .Secure}}{{if .Secure.FullHarness}}Đã có biên nhận đọc qua ChatGPT{{else if .Secure.MCPReady}}MCP loopback sẵn sàng · chờ xác minh live{{else}}Chưa sẵn sàng{{end}}{{else}}Chưa sẵn sàng{{end}}</dd></dl>
 <h2>Recent Projects</h2><ul>{{range .Recent}}<li><strong>{{.Path}}</strong>{{if .Status}}<p>{{.Status}}</p>{{end}}
-{{if not .Active}}<form method="post" action="/admin/project" target="_parent">
+<form method="post" action="/admin/project" target="_parent">
 <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="project" value="{{.ID}}">
-<button name="action" value="recent">Launch Claude Code</button></form>{{end}}</li>{{else}}<li>Chưa mở dự án nào.</li>{{end}}</ul>
+{{if .Active}}<button name="action" value="stop">Dừng dự án</button>{{else}}<button name="action" value="recent">Launch Claude Code</button>{{end}}</form></li>{{else}}<li>Chưa mở dự án nào.</li>{{end}}</ul>
 </body></html>`))

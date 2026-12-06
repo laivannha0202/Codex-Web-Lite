@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -114,7 +115,12 @@ func (a *AppContainer) run(ctx context.Context, root *os.Root, include func(stri
 		if err := os.Mkdir(toolchain, 0o700); err != nil {
 			return -1, err
 		}
-		if err := copyContainerTree(ctx, os.DirFS(a.goRoot), toolchain, goRuntimeFile, 32000, 384<<20); err != nil {
+		tools, err := os.OpenRoot(a.goRoot)
+		if err != nil {
+			return -1, fmt.Errorf("open trusted Go toolchain: %w", err)
+		}
+		defer tools.Close()
+		if err := copyContainerTree(ctx, tools.FS(), toolchain, goRuntimeFile, 32000, 384<<20); err != nil {
 			return -1, fmt.Errorf("stage trusted Go toolchain: %w", err)
 		}
 		exe = filepath.Join(toolchain, "bin", "go.exe")
@@ -148,7 +154,8 @@ func goRuntimeFile(path string) bool {
 }
 
 func copyContainerTree(ctx context.Context, source fs.FS, target string, include func(string) bool, entries int, budget int64) error {
-	return fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, err error) error {
+	snapshot := &commandSnapshotFS{FS: source, ctx: ctx, entries: entries}
+	return fs.WalkDir(snapshot, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -161,10 +168,6 @@ func copyContainerTree(ctx context.Context, source fs.FS, target string, include
 		name := entry.Name()
 		if strings.TrimRight(name, ". ") != name || strings.ContainsRune(name, ':') {
 			return errors.New("snapshot refused a non-canonical Windows path")
-		}
-		entries--
-		if entries < 0 {
-			return errors.New("snapshot entry limit exceeded")
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -180,8 +183,48 @@ func copyContainerTree(ctx context.Context, source fs.FS, target string, include
 		if entry.IsDir() {
 			return os.Mkdir(dest, 0o700)
 		}
-		return copyContainerFile(source, path, dest, &budget)
+		return copyContainerFile(ctx, source, path, dest, &budget)
 	})
+}
+
+type commandSnapshotFS struct {
+	fs.FS
+	ctx     context.Context
+	entries int
+}
+
+func (s *commandSnapshotFS) ReadDir(path string) ([]fs.DirEntry, error) {
+	f, err := s.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dir, ok := f.(fs.ReadDirFile)
+	if !ok {
+		return nil, errors.New("snapshot source does not support directory streaming")
+	}
+	// WalkDir sorts whole directory listings. Limit each listing before it
+	// allocates, and charge entries when they first enter memory.
+	var list []fs.DirEntry
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch, err := dir.ReadDir(min(128, s.entries+1))
+		s.entries -= len(batch)
+		if s.entries < 0 {
+			return nil, errors.New("snapshot entry limit exceeded")
+		}
+		list = append(list, batch...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(list, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return list, nil
 }
 
 func reparsePoint(info fs.FileInfo) bool {
@@ -189,7 +232,7 @@ func reparsePoint(info fs.FileInfo) bool {
 	return !ok || attr.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-func copyContainerFile(source fs.FS, path, dest string, budget *int64) error {
+func copyContainerFile(ctx context.Context, source fs.FS, path, dest string, budget *int64) error {
 	// Both admitted workspace and trusted Go source expose an OS file handle.
 	in, err := source.Open(path)
 	if err != nil {
@@ -215,12 +258,24 @@ func copyContainerFile(source fs.FS, path, dest string, budget *int64) error {
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(out, io.LimitReader(in, *budget+1))
+	n, copyErr := io.Copy(out, io.LimitReader(commandSnapshotReader{ctx: ctx, reader: in}, *budget+1))
 	*budget -= n
 	if *budget < 0 {
 		copyErr = errors.Join(copyErr, errors.New("snapshot byte limit exceeded"))
 	}
 	return errors.Join(copyErr, out.Close())
+}
+
+type commandSnapshotReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r commandSnapshotReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 var appContainerDLL = windows.NewLazySystemDLL("userenv.dll")

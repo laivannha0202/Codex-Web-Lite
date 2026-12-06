@@ -1,12 +1,14 @@
 # Codex Web Lite — implementation specification
 
 The standalone GPT Web Gateway has a [V6 parity specification](docs/V5-MASTER.md)
-and a [V8 Windows setup guide](docs/V5-USER-GUIDE.md#open-project). Its Go binary serves
+and a [V9 Windows setup guide](docs/V5-USER-GUIDE.md#open-project). Its Go binary serves
 loopback API and Web Admin independently of the three CWL paths below. The
 default Web route opens ChatGPT in a dedicated Edge profile and reports
 `AUTOMATIC_WEB_BACKEND_BLOCKED`. Open Project scopes the manual Web handoff
-and Workspace Harness to the selected directory and applies the saved project
-policy. The existing standalone Plan adapter requires `-provider plan`
+and Workspace Harness to the exact selected directory. In V9, that explicit
+project launch defaults to Full Autonomous, honors saved restrictions, and
+keeps execution confined to AppContainer. This default does not apply to
+`cwl` or enable inference. The existing standalone Plan adapter requires `-provider plan`
 and stores its grant through `internal/chatgptplan`.
 
 Version: 10.0 MCP tool server + Web handoff + ChatGPT Plan (SIWC) | 2026-12-03 |
