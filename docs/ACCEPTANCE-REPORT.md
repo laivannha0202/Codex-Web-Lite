@@ -14,6 +14,7 @@ hoặc lượt gọi của plugin trên loopback. [Hướng dẫn vận hành](V
 | Discovery, receipt và phê duyệt của Secure Harness | PASS | `TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof` xác minh probe loopback không tạo bằng chứng từ tunnel, kết quả đọc cần khớp thử thách và thao tác ghi cần phê duyệt Dashboard. |
 | Bảo vệ key và xác thực Dashboard | PASS | `TestSecureTunnelDashboardKeepsRuntimeKeyOutOfStateAndHTML` xác minh endpoint cần phiên quản trị, từ chối binary bị thay và không render hoặc ghi key vào JSON. `internal/secret` kiểm tra DPAPI trong suite Windows. |
 | EXE và HTTP smoke | PASS | Build bằng `go run ./scripts/release`. SHA-256 của Gateway đã chạy là `fc154183fde4a8dbdca148e379625987672c19d7997179674d05249c6a5bef88`. Dashboard tại `127.0.0.1:8787` dùng hồ sơ Edge hiện có. `GET /health` trả `ok` và `AUTOMATIC_WEB_BACKEND_BLOCKED`. CWL đóng gói trả 200 ở `/healthz` và 401 với POST `/mcp` thiếu bearer. |
+| Mở Gateway từ Desktop | PASS | Dừng phiên trước qua Dashboard, mở shortcut `GPT Web Gateway - Codex Web Lite`, nhận PID mới và health 200 từ EXE đóng gói. Shortcut dùng thư mục dữ liệu của hồ sơ Edge hiện có. |
 | Ghi, shell, Go build và Go test qua bản EXE | PASS | `TestPackagedGatewayAppContainer` xác minh phê duyệt Dashboard và cách ly workspace của EXE bằng fixture. |
 | Kiểm tra không cần tài khoản | PASS | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, `go test ./...`, `go test -race ./...`, fuzz 3 giây cho hai parser, cross-build CGO=0, `go build -trimpath ./cmd/cwl` và `cwl mcp-probe --invoke workspace_status`. Codex SIWC smoke dùng upstream mock. |
 | Provider Web handoff | PASS | Codex thật, `cwl install --profile-only` với hai home cô lập. `TestCodexConsumesWebHandoff` hoàn thành một lượt fixture qua MCP `task_deliver` và một lượt qua `claim` / `push` / `finish`. |
@@ -22,10 +23,10 @@ hoặc lượt gọi của plugin trên loopback. [Hướng dẫn vận hành](V
 
 | Gate | Kết quả | Điều kiện nghiệm thu |
 |---|---|---|
-| Secure Tunnel Connected, Tunnels Read + Use | BLOCKED | Tunnel ID đã lưu trong Dashboard. Kiểm tra trạng thái kho cục bộ chưa thấy runtime key. Cần người vận hành nhập key trên Dashboard rồi quan sát metadata và polling của tunnel thật. |
+| Secure Tunnel Connected, Tunnels Read + Use | PASS | Runtime key đã lưu bằng DPAPI và đã bật khôi phục kết nối. Dashboard ghi nhận Tunnels Read, Tunnels Use, liveness, readiness và active polling. `/health/control-plane` của tunnel-client thật trả trạng thái `polling` và `ok`. |
 | Plugin, workspace association, quyền Allow all và schema đã lưu | BLOCKED | Cần đối chiếu cấu hình plugin đang dùng và workspace trong Platform/ChatGPT. |
-| Discovery của plugin và MCP Full Harness Connected | BLOCKED | Cần một discovery hoặc tool call đi qua tunnel thật. |
-| `workspace_status`, `list_files`, `read_file`, `search_files`, `git_status`, `write_file`, `apply_patch`, `run_command`, `run_build`, `run_tests` | BLOCKED | Chưa có receipt đối chiếu với lượt ChatGPT Web thật. |
+| Discovery của plugin và MCP Full Harness Connected | BLOCKED | Gateway trả tool inventory qua loopback. Tunnel-client báo `not_observed` cho MCP, chưa thấy initialize hoặc tools/list do phía hosted chuyển xuống. |
+| `workspace_status`, `list_files`, `read_file`, `search_files`, `git_status`, `write_file`, `apply_patch`, `run_command`, `run_build`, `run_tests` | BLOCKED | Verify Runtime đã tạo workspace và file thử, nhưng Gateway chưa ghi nhận receipt `read_file` từ plugin ChatGPT Web. |
 | Automatic Web Inference và Golden Live | BLOCKED | Secure Tunnel là transport MCP. Gateway tiếp tục báo `AUTOMATIC_WEB_BACKEND_BLOCKED`. |
 
 ## Nghiệm thu riêng của GPT Web Gateway V6 · 2026-12-06

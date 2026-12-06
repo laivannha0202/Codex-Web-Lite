@@ -5,8 +5,9 @@
 Windows x64 Dashboard quản lý official tunnel-client, DPAPI, Connect,
 Disconnect, Verify Runtime và fixture ChatGPT với receipt từng tool.
 Gateway dùng loopback riêng và các phê duyệt/AppContainer hiện có.
-Trạng thái live phụ thuộc lượt gọi từ plugin thật trong hồ sơ Edge của
-người vận hành. [Hướng dẫn](V5-USER-GUIDE.md#mcp--secure-tunnel) ·
+Shortcut Desktop đã khởi động Gateway sau khi dừng phiên cũ. Tunnel thật
+đạt Read, Use và active polling. Verify Runtime đã tạo workspace thử,
+còn chờ yêu cầu MCP từ plugin ChatGPT Web. [Hướng dẫn](V5-USER-GUIDE.md#mcp--secure-tunnel) ·
 [Nghiệm thu](ACCEPTANCE-REPORT.md#gateway-p0-secure-mcp-tunnel).
 
 ## Standalone Gateway V6 · 2026-12-06
