@@ -48,7 +48,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <section id="chatgpt-web"><h2>ChatGPT Web</h2>
 {{if .WebProfile}}
 <form method="post" action="/admin/web">{{template "csrf" .CSRF}}<button>Mở ChatGPT Web trong hồ sơ riêng</button></form>
-<p>Đăng nhập hoặc chọn <strong>Đăng xuất</strong> trong menu tài khoản của ChatGPT. Edge quản lý và duy trì phiên trong hồ sơ riêng này.</p>
+<p>Đăng nhập hoặc chọn <strong>Đăng xuất</strong> trong menu tài khoản của ChatGPT. Xem trạng thái tài khoản trực tiếp trong Edge, nơi giữ phiên cho hồ sơ này.</p>
 {{if .WebError}}<p role="alert">{{.WebError}}</p>{{end}}
 {{else}}
 <p><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Đăng nhập ChatGPT Web</a></p>
@@ -129,8 +129,10 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 <section id="mcp"><h2>MCP</h2>
 {{if .Capabilities.GatewayReadHarness}}<p>Gateway Read Harness · <code>{{.Base}}/mcp</code></p>{{end}}
 {{if .Capabilities.GatewayHarness}}<p>Gateway Workspace Harness · <code>{{.Base}}/mcp</code></p>{{end}}
+{{if .CommandWorkspaces}}<p>Lệnh AppContainer yêu cầu phê duyệt từng lần. Lệnh chạy trên bản sao tạm, không ghi kết quả về workspace.</p>
+<p>Shell Windows{{if .CommandGo}} · Go build và test ngoại tuyến{{end}} · {{range .CommandWorkspaces}}<code>{{.}}</code> {{end}}</p>{{end}}
 {{if .CanApprove}}
-<h3>Phê duyệt thay đổi workspace</h3>
+<h3>Phê duyệt thao tác workspace</h3>
 {{range .Approvals}}<form method="post" action="/admin/harness/approval">{{template "csrf" $.CSRF}}
 <input name="id" type="hidden" value="{{.ID}}">
 <p><code>{{.Tool}}</code> · {{.Workspace}} · {{.Detail}}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Preview}}</pre>
@@ -181,6 +183,8 @@ type adminPage struct {
 	MCPServers                 map[string]mcpEndpoint
 	Aliases                    map[string]string
 	Workspaces                 []string
+	CommandWorkspaces          []string
+	CommandGo                  bool
 	Tools                      []MCPTool
 	Audit                      []activity
 	History                    []taskRecord
@@ -229,6 +233,12 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 		view.MCPServers = maps.Clone(s.settings.MCPServers)
 		view.Aliases = maps.Clone(s.settings.Aliases)
 		view.Workspaces = slices.Sorted(maps.Keys(s.harnessRoots))
+		for _, name := range view.Workspaces {
+			if runner := s.harnessRoots[name].runner; runner != nil {
+				view.CommandWorkspaces = append(view.CommandWorkspaces, name)
+				view.CommandGo = runner.SupportsGo()
+			}
+		}
 		for _, id := range s.keys {
 			view.Keys = append(view.Keys, id)
 		}

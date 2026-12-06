@@ -412,6 +412,8 @@ func confinement(w *workspace.Workspace) string {
 		return base + "command execution is off, so nothing is executed at all"
 	}
 	switch {
+	case w.Policy.AppContainer != nil:
+		return base + "commands execute in a capability-free Windows AppContainer on a disposable workspace copy, with per-command Dashboard approval, a timeout and Job Object cleanup"
 	case w.ReadIsolated():
 		return base + "commands run inside the operator's Codex sandbox (Windows restricted token or MXC container: workspace and build caches writable, no network, no read outside the workspace and the denied directories), bounded by a job object"
 	case w.Contained():

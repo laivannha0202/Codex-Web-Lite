@@ -60,6 +60,9 @@ type Policy struct {
 	// operator's own rights. Nil, or a host where Detect fails, means every
 	// command needs a human: nothing bounds what an uncontained command does.
 	Sandbox *proc.Sandbox
+	// AppContainer, when configured by Gateway, is the only command runner for
+	// this workspace. Its failure never falls through to the host shell.
+	AppContainer *proc.AppContainer
 	// ExecRequiresIsolation fails a command closed unless that sandbox also
 	// refuses reads outside the workspace. An unattended session has no human to
 	// catch what a merely write-confined process can read (this install's token,
@@ -74,7 +77,7 @@ type Policy struct {
 
 // Contained reports whether a command here runs inside real OS containment.
 func (w *Workspace) Contained() bool {
-	return w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect()
+	return w.Policy.AppContainer != nil || (w.Policy.Sandbox != nil && w.Policy.Sandbox.Detect())
 }
 
 // ReadIsolated reports whether that containment also refuses reads outside the
@@ -675,11 +678,30 @@ type CommandResult struct {
 // enough. Without containment a command is unbounded in rights and reach, so it
 // always asks a human, even in a trusted root.
 func (w *Workspace) Run(ctx context.Context, command string, timeout time.Duration) (CommandResult, error) {
+	return w.RunTool(ctx, "run_command", command, timeout)
+}
+
+func (w *Workspace) RunTool(ctx context.Context, tool, command string, timeout time.Duration) (CommandResult, error) {
 	if !w.Policy.Exec {
 		return CommandResult{}, fmt.Errorf("%w: command execution disabled; start the server with --allow-exec", ErrDenied)
 	}
 	if timeout <= 0 || timeout > MaxTimeout {
 		timeout = DefaultTimeout
+	}
+	if runner := w.Policy.AppContainer; runner != nil {
+		started := time.Now()
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		out := &limitedWriter{max: w.MaxOut}
+		code, err := runner.Run(cctx, w.root, includeCommandFile, tool, command, out)
+		result := CommandResult{Command: command, ExitCode: code, Output: out.String(), Truncated: out.truncated,
+			DurationMS: time.Since(started).Milliseconds(), Sandboxed: code >= 0,
+			TimedOut: errors.Is(cctx.Err(), context.DeadlineExceeded)}
+		if result.TimedOut && err == context.DeadlineExceeded {
+			result.ExitCode = -1
+			return result, nil
+		}
+		return result, err
 	}
 	exe, args := shellCommand(command)
 	if exe == "" {
@@ -733,6 +755,17 @@ func (w *Workspace) Run(ctx context.Context, command string, timeout time.Durati
 		res.ExitCode = -1
 	}
 	return res, nil
+}
+
+func includeCommandFile(path string) bool {
+	if sensitivePath(path) {
+		return false
+	}
+	switch strings.ToLower(filepath.Base(path)) {
+	case ".agents", ".claude", ".codex", ".cwl-home", "edge-web-profile", "instance.json", "gateway-state.json":
+		return false
+	}
+	return true
 }
 
 // scratchHome points a command's home at a writable directory inside the root.

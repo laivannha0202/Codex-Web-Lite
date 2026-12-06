@@ -26,3 +26,9 @@
 - AppContainer trống capability đã chạy cmd builtin, Go build/test fixture, chặn đọc/ghi tệp đối chứng ngoài scope và TCP/UDP loopback. Job Object đã dọn cây tiến trình. Runner production vẫn tắt vì chưa đạt các kiểm tra boundary còn lại. [Khảo sát Windows](V5-UPSTREAM-AUDIT.md#sandbox-cho-gateway-owned-commands).
 - Bổ sung regression cho tool call thiếu định danh, stream bị cắt, phiên Admin hết hiệu lực sau restart và rollback sai hash. Đã build lại EXE, nghiệm thu package offline và chạy lại Claude Code fixture. [Kết quả](V5-ACCEPTANCE-REPORT.md#xác-minh-bổ-sung-trên-7eb9d37).
 - Login, restart, sign out và re-login cần người vận hành xác nhận trong Edge. Quyền cho Automatic Web và Golden Live vẫn là gate riêng. [Checkpoint](V5-RESUME.md).
+
+## Nghiệm thu tiếp từ `3b05184`
+
+- Người vận hành xác nhận đăng nhập thật, mở chat thường và giữ phiên sau restart Gateway và thoát/mở EXE. Trình duyệt giữ phiên trong hồ sơ Edge riêng. [Luồng đăng nhập](V5-LOGIN.md).
+- Workspace Harness có runner AppContainer opt-in theo root, phê duyệt theo từng thao tác và chặn replay theo turn. EXE release qua MCP và Dashboard thật đã chạy shell, Go build/test, kiểm tra dấu hiệu thoát phạm vi, timeout và hủy cây process. [Nghiệm thu](V5-ACCEPTANCE-REPORT.md#nghiệm-thu-tiếp-từ-3b05184).
+- Catalog của tuyến Web mặc định rỗng sau login. Automatic Web và Golden Live vẫn chờ grant tích hợp ChatGPT Web có contract phù hợp. [Checkpoint](V5-RESUME.md).

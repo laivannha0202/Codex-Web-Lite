@@ -400,9 +400,12 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			pol = "write enabled"
 		}
 		if t.exec {
-			if w.Contained() {
+			switch {
+			case w.Policy.AppContainer != nil:
+				pol += ", commands use a temporary AppContainer workspace copy after each Dashboard approval"
+			case w.Contained():
 				pol += ", command execution enabled inside the operator's Codex sandbox"
-			} else {
+			default:
 				pol += ", command execution enabled, but uncontained on this host: every command needs a human"
 			}
 		}
@@ -499,6 +502,34 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 				return toolError(fmt.Errorf("%w: command execution is off for this turn; the operator enables it on the dashboard's policy page", workspace.ErrDenied))
 			}
 			cmd := in.Command
+			if w.Policy.AppContainer != nil && name != "run_command" {
+				if !w.Policy.AppContainer.SupportsGo() {
+					return toolError(errors.New("no trusted Go toolchain is configured for this workspace"))
+				}
+				verb := "build"
+				if name == "run_tests" {
+					verb = "test"
+				}
+				expected := "go " + verb + " ./..."
+				if cmd != "" && cmd != expected {
+					return toolError(errors.New("use the configured Go workspace command for build or test"))
+				}
+				cmd = expected
+			}
+			if w.Policy.AppContainer != nil && (strings.TrimSpace(cmd) == "" || len(cmd) > 4096 || strings.ContainsAny(cmd, "\x00\r\n")) {
+				return toolError(errors.New("expected one command of at most 4096 bytes"))
+			}
+			preview := cmd
+			if w.Policy.AppContainer != nil {
+				seconds := in.TimeoutSeconds
+				if seconds < 0 || seconds > int(workspace.MaxTimeout/time.Second) {
+					return toolError(errors.New("AppContainer timeout must be between 0 and 115 seconds"))
+				}
+				if seconds == 0 {
+					seconds = int(workspace.DefaultTimeout / time.Second)
+				}
+				preview = fmt.Sprintf("%s\nAppContainer workspace copy. Timeout: %d seconds.", cmd, seconds)
+			}
 			if cmd == "" {
 				cmd = detectCommand(w, name)
 				if cmd == "" {
@@ -507,12 +538,12 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			}
 			if res, ok := gate(ctx, req, t, w, sideEffect{
 				tool: name, action: "run this command",
-				target: cmd, preview: cmd,
+				target: cmd, preview: preview,
 				bind: []any{t.handle, name, cmd, in.TimeoutSeconds},
 			}); !ok {
 				return res, nil, nil
 			}
-			res, err := w.Run(ctx, cmd, time.Duration(in.TimeoutSeconds)*time.Second)
+			res, err := w.RunTool(ctx, name, cmd, time.Duration(in.TimeoutSeconds)*time.Second)
 			if err != nil {
 				return toolError(err)
 			}

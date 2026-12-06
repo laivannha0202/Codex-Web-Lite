@@ -15,6 +15,7 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/approval"
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
@@ -26,15 +27,17 @@ type readHarness struct {
 const defaultHarnessWorkspace = "default"
 
 type harnessWorkspace struct {
-	root  *workspace.Workspace
-	scope string
-	write bool
+	root   *workspace.Workspace
+	scope  string
+	write  bool
+	runner *proc.AppContainer
 }
 
 // HarnessRoot is a directory and its operator-selected write policy.
 type HarnessRoot struct {
 	Path  string
 	Write bool
+	Exec  bool
 }
 
 type harnessWorkspaceKey struct{}
@@ -56,7 +59,7 @@ type deliverInput struct {
 // EnableReadHarness selects Gateway-owned file reads in place of client tools.
 // The workspace and independent MCP credential are supplied by the operator.
 func (s *Server) EnableReadHarness(root, credential string) (func() error, error) {
-	return s.enableHarness(root, credential, false, false, nil)
+	return s.enableHarness(HarnessRoot{Path: root}, credential, false, nil, nil)
 }
 
 // EnableWorkspaceHarness reuses the turn-bound MCP catalog. The operator can
@@ -68,14 +71,20 @@ func (s *Server) EnableWorkspaceHarness(root, credential string, write bool) (fu
 // EnableNamedWorkspaceHarness admits a default root and additional roots.
 // Additional roots are selected through local API keys issued in Web Admin.
 func (s *Server) EnableNamedWorkspaceHarness(root, credential string, write bool, named map[string]HarnessRoot) (func() error, error) {
-	return s.enableHarness(root, credential, true, write, named)
+	return s.EnableWorkspaceHarnessWithCommands(HarnessRoot{Path: root, Write: write}, credential, named, nil)
 }
 
-func (s *Server) enableHarness(root, credential string, full, write bool, named map[string]HarnessRoot) (func() error, error) {
+// EnableWorkspaceHarnessWithCommands admits the same turn-bound roots and
+// optionally gives selected roots a fail-closed native runner.
+func (s *Server) EnableWorkspaceHarnessWithCommands(root HarnessRoot, credential string, named map[string]HarnessRoot, runner *proc.AppContainer) (func() error, error) {
+	return s.enableHarness(root, credential, true, named, runner)
+}
+
+func (s *Server) enableHarness(root HarnessRoot, credential string, full bool, named map[string]HarnessRoot, runner *proc.AppContainer) (func() error, error) {
 	if s.manual == nil || s.harness != nil || len(credential) < 32 || len(credential) > 1024 {
 		return nil, errors.New("Gateway harness requires manual handoff and an independent MCP credential of 32–1024 bytes")
 	}
-	roots, err := s.openHarnessRoots(HarnessRoot{Path: root, Write: write}, named)
+	roots, err := s.openHarnessRoots(root, named, runner)
 	if err != nil {
 		return nil, err
 	}
@@ -83,15 +92,20 @@ func (s *Server) enableHarness(root, credential string, full, write bool, named 
 	harness := &readHarness{provider: s.manual, workspace: w}
 	var peer *mcp.Server
 	if full {
-		anyWrite := write
+		var anyWrite, anyExec bool
 		for _, scope := range roots {
 			anyWrite = anyWrite || scope.write
+			anyExec = anyExec || scope.runner != nil
 		}
-		if anyWrite {
+		if anyWrite || anyExec {
 			s.harnessApprovals = approval.NewSilent()
 		}
 		peer = mcpserver.NewConnServer(harness, s.harnessApprovals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: anyWrite})
-		peer.RemoveTools("run_command", "run_build", "run_tests")
+		if !anyExec {
+			peer.RemoveTools("run_command", "run_build", "run_tests")
+		} else if !runner.SupportsGo() {
+			peer.RemoveTools("run_build", "run_tests")
+		}
 		if !anyWrite {
 			peer.RemoveTools("write_file", "apply_patch")
 		}
@@ -133,7 +147,7 @@ func (s *Server) enableHarness(root, credential string, full, write bool, named 
 	}, nil
 }
 
-func (s *Server) openHarnessRoots(root HarnessRoot, named map[string]HarnessRoot) (map[string]harnessWorkspace, error) {
+func (s *Server) openHarnessRoots(root HarnessRoot, named map[string]HarnessRoot, runner *proc.AppContainer) (map[string]harnessWorkspace, error) {
 	if len(named) > 7 {
 		return nil, errors.New("Gateway harness supports up to eight workspace roots")
 	}
@@ -154,9 +168,15 @@ func (s *Server) openHarnessRoots(root HarnessRoot, named map[string]HarnessRoot
 	}
 	roots := make(map[string]harnessWorkspace, len(paths))
 	for name, config := range paths {
+		if config.Exec && runner == nil {
+			return nil, errors.Join(errors.New("workspace commands require a Windows AppContainer runner"), closeHarnessRoots(roots))
+		}
 		entry, err := openHarnessRoot(config, data, roots)
 		if err != nil {
 			return nil, errors.Join(err, closeHarnessRoots(roots))
+		}
+		if config.Exec {
+			entry.runner = runner
 		}
 		roots[name] = entry
 	}
@@ -222,7 +242,7 @@ func (h *readHarness) Bind(ctx context.Context, handle string) (mcpserver.Turn, 
 	}
 	return mcpserver.Turn{
 		Handle: handle, Task: t.ID, Root: t.workspace.root.Root, Context: t.toolsCtx,
-		Policy: workspace.Policy{Write: t.workspace.write}, OpenWorkspace: t.workspace.root.OpenSession,
+		Policy: workspace.Policy{Write: t.workspace.write, Exec: t.workspace.runner != nil, AppContainer: t.workspace.runner}, OpenWorkspace: t.workspace.root.OpenSession,
 		ClaimMutation: func(digest string) (func(bool), bool) {
 			h.provider.mu.Lock()
 			defer h.provider.mu.Unlock()

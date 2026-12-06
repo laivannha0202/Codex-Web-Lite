@@ -25,6 +25,11 @@ and Job Object cleanup on Windows 11. The production shell gate remains open.
 The rebuilt package and stream, admin session and rollback regressions passed.
 See the [updated checkpoint](V5-RESUME.md).
 
+The `3b05184` follow-up adds opt-in AppContainer commands to the packaged
+Gateway's workspace MCP broker and records operator-confirmed Web login and
+session persistence. Web inference still requires an OpenAI-authorized
+integration. See the [Gateway acceptance report](V5-ACCEPTANCE-REPORT.md).
+
 ## V10 RC · 2026-12-03
 
 Branch `codex/v10-runtime-hardening`, base `ece95d4`, build `0.6.2-rc.1`.

@@ -2,6 +2,8 @@
 
 Windows 11 24H2 x64 build 26100, Go 1.27.4, Claude Code 2.1.336, Codex CLI 0.174.0-alpha.17. Nguồn Gateway là working tree trên `813d18e40304`. Upstream v6.2.1 tại `7e18e5217b468393b84dbd648fb26def90f468f1`.
 
+[Kết quả hiện hành về tài khoản thật và runner Windows](#nghiệm-thu-tiếp-từ-3b05184).
+
 ## Runtime Windows
 
 | Gate | Expected | Actual và bằng chứng | Trạng thái |
@@ -52,3 +54,18 @@ Windows 11 24H2 x64 build 26100, Go 1.27.4, Claude Code 2.1.336, Codex CLI 0.174
 | Statement coverage | 50,2% toàn repo | Tăng từ 50,0%. Gateway tăng từ 62,6% lên 63,4%. `internal/gateway/provider.go` đạt 43/54 statement (79,6%). Go coverprofile không đo branch coverage. |
 | ChatGPT Web login, restart và sign out | Chờ người vận hành | EXE mới đã mở Dashboard từ profile thử riêng, `/health` 200 và `/ready` 503. Bước xác thực tài khoản, giữ phiên sau restart, đăng xuất và đăng nhập lại cần xác nhận trong Edge. [Quy trình](V5-LOGIN.md#đối-chiếu-v621-và-nghiệm-thu-thật). |
 | Automatic Web và Golden Live | BLOCKED | `/ready` tiếp tục trả `AUTOMATIC_WEB_BACKEND_BLOCKED`. Cần chính Gateway được OpenAI cấp quyền dùng giao diện ChatGPT Web đáp ứng model discovery, streaming theo lượt, native tool call/result và cancellation. [Yêu cầu tích hợp](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web). |
+
+## Nghiệm thu tiếp từ `3b05184`
+
+| Gate | Trạng thái | Bằng chứng |
+|---|---|---|
+| Hồ sơ Edge và tài khoản thật | PASS-LIVE | Người vận hành xác nhận đăng nhập và mở được chat bình thường. Gateway mở profile riêng qua Dashboard. Người vận hành đóng các cửa sổ Edge của hồ sơ thử, Gateway nhận restart 202 và mở lại đúng hồ sơ, phiên vẫn đăng nhập. Gateway sau đó thoát hẳn và chạy EXE mới trong tiến trình khác với cùng thư mục dữ liệu. Người vận hành xác nhận tab mới dùng phiên cũ. Edge vẫn mở trong lượt thoát/mở EXE. |
+| Đăng xuất và đăng nhập lại | NOT-TESTED | Người vận hành yêu cầu giữ phiên hiện tại. |
+| Automatic Web, model và readiness | BLOCKED | Sau login thật, Gateway mặc định trả `/health` 200, `/v1/models` 200 với danh sách rỗng, `/ready` và `/v1/messages` 503 với `AUTOMATIC_WEB_BACKEND_BLOCKED`. Khóa Gateway tạm dùng cho catalog đã được thu hồi. [Điều kiện cấp quyền](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web). |
+| Golden Live | BLOCKED | Chưa có grant chính thức cho Gateway dùng ChatGPT Web với contract model, streaming, tool call/result và cancellation. |
+| Shell, Go build/test qua Windows Gateway | PASS-LOCAL | `TestPackagedGatewayAppContainer` đạt trong 64,22 giây với EXE release. Bài thử tạo lượt tổng hợp qua HTTP trên broker local, gọi MCP và duyệt qua HTTP Dashboard đã xác thực. Kiểm tra tool chạy trong AppContainer, từ chối root chỉ đọc và capability sai, chặn call trùng và từ chối dùng lại quyết định đã tiêu thụ. Chạy build/test ngoại tuyến với bản sao Go cài sẵn. |
+| Cách ly và vòng đời | PASS-LOCAL theo phạm vi | Host đối chứng kết nối được loopback trước khi worker bị chặn. Worker đọc/ghi được bản sao, không ghi ngược về root, bị từ chối đọc/ghi tệp ngoài, không nhận `.env` và biến môi trường fixture. Junction không xuất hiện trong bản sao. Có hard link thì từ chối toàn lệnh. Timeout trả trạng thái riêng và hủy lượt đã dọn descendant cùng scratch. [Phạm vi Windows](V5-UPSTREAM-AUDIT.md#sandbox-cho-gateway-owned-commands). |
+| EXE và Dashboard | PASS-LOCAL | Windows amd64, 13.988.352 byte, SHA-256 `a1a22d6db0da5ef76771a3b994ec0ecee9b80e98939ca1b1015c04246d73e812`. Đã đối chiếu manifest và mở Dashboard từ bản cuối bằng cùng thư mục dữ liệu. `workspace_status` báo AppContainer cho các root được cấu hình. |
+| Regression | PASS-LOCAL / PASS-MOCK | Module tidy/verify, vet, Go tests, race toàn repo và chạy lại race cho package chỉnh cuối. Fuzz `FuzzPatchPaths` 58.850 lượt và `FuzzReadFileWindow` 11.782 lượt. CWL build và MCP probe 19 tools. Claude Code 2.1.336 qua loopback fixture. Suite coverage mặc định đo 48,8% statement, từ 50,2% trước khi thêm runner. Phép thử EXE chạy riêng. Bản instrumented xác nhận các đường shell/approval đi qua các package runtime. |
+
+Runner được bật qua Gateway-owned Workspace Harness opt-in. Các shell tools riêng của Claude Code Windows native tiếp tục bị chặn. Những gate còn lại gồm Windows 10 x64, mạng ngoài loopback, quota dung lượng ghi, artifact từ bản sao và cập nhật có chữ ký. [Hướng dẫn](V5-USER-GUIDE.md#chạy-lệnh-trong-workspace-windows).

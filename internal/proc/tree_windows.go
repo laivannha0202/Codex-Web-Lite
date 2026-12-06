@@ -8,6 +8,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
@@ -59,12 +61,22 @@ type extendedLimitInfo struct {
 // Process.Kill would leave running, and losing this process closes the handle
 // and takes the tree with it.
 func attachTree(proc *os.Process) (*treeGuard, error) {
+	job, err := attachTreePID(uint32(proc.Pid), 0, 0)
+	runtime.KeepAlive(proc)
+	return job, err
+}
+
+func attachTreePID(pid uint32, active uint32, memory uintptr) (*treeGuard, error) {
 	h, _, err := procCreateJobObjectW.Call(0, 0)
 	if h == 0 {
 		return nil, err
 	}
 	job := &treeGuard{h: syscall.Handle(h)}
 	info := extendedLimitInfo{LimitFlags: jobObjectLimitKillOnJobClose}
+	if active != 0 {
+		info.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		info.ActiveProcessLimit, info.JobMemoryLimit = active, memory
+	}
 	if r, _, err := procSetInformationJobObject.Call(uintptr(job.h),
 		jobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
 		job.close()
@@ -72,7 +84,7 @@ func attachTree(proc *os.Process) (*treeGuard, error) {
 	}
 	const processSetQuota = 0x0100
 	const processTerminate = 0x0001
-	ph, err := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(proc.Pid))
+	ph, err := syscall.OpenProcess(processSetQuota|processTerminate, false, pid)
 	if err != nil {
 		job.close()
 		return nil, err
@@ -82,7 +94,6 @@ func attachTree(proc *os.Process) (*treeGuard, error) {
 		job.close()
 		return nil, err
 	}
-	runtime.KeepAlive(proc)
 	return job, nil
 }
 

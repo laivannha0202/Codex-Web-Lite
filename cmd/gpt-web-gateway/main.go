@@ -22,6 +22,7 @@ import (
 	"github.com/laivannha0202/codex-web-lite/internal/config"
 	"github.com/laivannha0202/codex-web-lite/internal/gateway"
 	"github.com/laivannha0202/codex-web-lite/internal/loopnet"
+	"github.com/laivannha0202/codex-web-lite/internal/proc"
 )
 
 var errInstanceRunning = errors.New("another Gateway instance owns the data directory")
@@ -36,6 +37,8 @@ type runtimeOptions struct {
 	workspaceHarness                      string
 	harnessRoots                          map[string]gateway.HarnessRoot
 	harnessWrite                          bool
+	harnessExec                           bool
+	harnessGoRoot                         string
 }
 
 const defaultProvider = "web"
@@ -55,6 +58,7 @@ func main() {
 	workspaceHarness := flag.String("workspace-harness", "", "manual handoff with the Gateway-owned MCP workspace tools")
 	harnessRoots := make(map[string]gateway.HarnessRoot)
 	harnessWriteRoots := make(map[string]bool)
+	harnessExecRoots := make(map[string]bool)
 	flag.Func("harness-root", "additional manual workspace as name=absolute-directory (repeatable)", func(value string) error {
 		name, root, ok := strings.Cut(value, "=")
 		if !ok || !config.ValidName(name) || name == "default" || !filepath.IsAbs(root) {
@@ -67,6 +71,15 @@ func main() {
 		return nil
 	})
 	harnessWrite := flag.Bool("harness-write", false, "allow Dashboard-approved writes in the default workspace")
+	harnessExec := flag.Bool("harness-exec", false, "allow Dashboard-approved AppContainer commands in the default workspace")
+	harnessGoRoot := flag.String("harness-go-root", "", "trusted installed Go root for offline AppContainer build and test")
+	flag.Func("harness-exec-root", "allow Dashboard-approved AppContainer commands in a named workspace (repeatable)", func(name string) error {
+		if !config.ValidName(name) || name == "default" {
+			return errors.New("use a name supplied by -harness-root")
+		}
+		harnessExecRoots[name] = true
+		return nil
+	})
 	flag.Func("harness-write-root", "allow Dashboard-approved writes in a named workspace (repeatable)", func(name string) error {
 		if !config.ValidName(name) || name == "default" {
 			return errors.New("use a name supplied by -harness-root")
@@ -96,6 +109,15 @@ func main() {
 		entry.Write = true
 		harnessRoots[name] = entry
 	}
+	for name := range harnessExecRoots {
+		entry, exists := harnessRoots[name]
+		if !exists {
+			fmt.Fprintln(os.Stderr, "-harness-exec-root requires a matching -harness-root")
+			os.Exit(2)
+		}
+		entry.Exec = true
+		harnessRoots[name] = entry
+	}
 	if *version {
 		fmt.Println("GPT Web Gateway V6 preview (windows/amd64)")
 		return
@@ -114,6 +136,7 @@ func main() {
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
 			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout, diagnostics: *diagnostics,
 			workspaceHarness: *workspaceHarness, harnessRoots: harnessRoots, harnessWrite: *harnessWrite,
+			harnessExec: *harnessExec, harnessGoRoot: *harnessGoRoot,
 		}
 		if !*noBrowser {
 			options.browser = openAdmin
@@ -156,8 +179,8 @@ func run(ctx context.Context, o runtimeOptions) error {
 	if !validAddress(addr) {
 		return errors.New("gateway requires a numeric loopback host and port")
 	}
-	if (o.harnessRoot != "" && o.workspaceHarness != "") || (o.workspaceHarness == "" && (o.harnessWrite || len(o.harnessRoots) != 0)) {
-		return errors.New("choose one harness, and use -harness-write and -harness-root only with -workspace-harness")
+	if (o.harnessRoot != "" && o.workspaceHarness != "") || (o.workspaceHarness == "" && (o.harnessWrite || o.harnessExec || o.harnessGoRoot != "" || len(o.harnessRoots) != 0)) {
+		return errors.New("choose one harness; workspace write, command and named root settings require -workspace-harness")
 	}
 	if o.provider != "manual" && (o.harnessRoot != "" || o.workspaceHarness != "") {
 		return errors.New("the Gateway-owned MCP harness requires -provider manual")
@@ -247,7 +270,22 @@ func run(ctx context.Context, o runtimeOptions) error {
 		defer closeHarness()
 	}
 	if o.workspaceHarness != "" {
-		closeHarness, err := gw.EnableNamedWorkspaceHarness(o.workspaceHarness, o.mcpToken, o.harnessWrite, o.harnessRoots)
+		var runner *proc.AppContainer
+		anyExec := o.harnessExec
+		for _, entry := range o.harnessRoots {
+			anyExec = anyExec || entry.Exec
+		}
+		if o.harnessGoRoot != "" && !anyExec {
+			return errors.New("-harness-go-root requires AppContainer execution on an admitted workspace")
+		}
+		if anyExec {
+			runner, err = proc.NewAppContainer(filepath.Join(dir, "command-scratch"), o.harnessGoRoot)
+			if err != nil {
+				return err
+			}
+		}
+		root := gateway.HarnessRoot{Path: o.workspaceHarness, Write: o.harnessWrite, Exec: o.harnessExec}
+		closeHarness, err := gw.EnableWorkspaceHarnessWithCommands(root, o.mcpToken, o.harnessRoots, runner)
 		if err != nil {
 			return err
 		}
