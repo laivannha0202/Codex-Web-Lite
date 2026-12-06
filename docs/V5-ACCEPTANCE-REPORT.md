@@ -39,3 +39,16 @@ Windows 11 24H2 x64 build 26100, Go 1.27.4, Claude Code 2.1.336, Codex CLI 0.174
 | Windows 10, logon thật và auto-update | Kiểm tra trên host tương ứng và kênh phát hành có xác thực | Kiểm thử trên Windows build 26100.9974; update offline được kiểm theo hash. Kênh tải tự động và chữ ký phát hành chưa có. | NOT-TESTED hoặc UNSUPPORTED |
 
 [Ma trận đầy đủ](V5-FEATURE-PARITY.md) · [Giới hạn benchmark](V5-BENCHMARK.md).
+
+## Xác minh bổ sung trên `7eb9d37`
+
+| Gate | Trạng thái | Bằng chứng mới |
+|---|---|---|
+| Windows x64 EXE và package | PASS-LOCAL | `go run ./scripts/release -gateway-only`; EXE 13.896.704 byte, SHA-256 `e5775127628306a46d1b4c4fb9fafdcc12fdd1417b91f1aef31ed557f0a67d26`. Cài, cập nhật bằng PE fixture, rollback và gỡ qua EXE. Test từ chối rollback bằng bản PE sai hash, giữ nguyên file đang dùng, dọn file staging, rồi rollback thành công bằng đúng bản lưu. |
+| AppContainer trên Windows 11 x64 | PASS-LOCAL cho fixture | `TestWindowsAppContainerIsolation` với `CWL_VERIFY_APPCONTAINER=1` và `CWL_VERIFY_APPCONTAINER_GO=1`. Cmd builtin, `go build .` và `go test .` chạy với toolchain/cache riêng. Đối chứng xác nhận sandbox từ chối đọc và ghi ngoài thư mục fixture, chặn TCP/UDP IPv4 loopback. Đóng Job Object kết thúc parent và descendant. [Phạm vi](V5-UPSTREAM-AUDIT.md#sandbox-cho-gateway-owned-commands). |
+| Shell/build/test sản phẩm | BLOCKED | Còn thiếu runner production liên kết approval theo lượt và các kiểm tra ranh giới được nêu trong khảo sát sandbox. Gateway tiếp tục chặn shell tools native. |
+| Provider, auth và recovery | PASS-LOCAL | Ba stream từ chối tool call thiếu định danh hoặc stream thiếu sự kiện kết thúc. Sau restart, phiên Admin cũ không thể thu hồi key, key hợp lệ vẫn hoạt động. Mở Edge qua Dashboard để bắt đầu nghiệm thu không làm readiness đổi trạng thái. |
+| Test Go và Claude Code | PASS-LOCAL / PASS-MOCK | `go mod tidy -diff`, `go mod verify`, `go vet ./...`, suite Go, race toàn repo và chạy lại race trên các package đổi, fuzz hai parser (63.171 và 19.838 lượt), MCP probe 19 tools. Claude Code 2.1.336 chạy lại streaming, tool loop, MCP, resume, subagent foreground và `/compact` trên loopback fixture. |
+| Statement coverage | 50,2% toàn repo | Tăng từ 50,0%. Gateway tăng từ 62,6% lên 63,4%. `internal/gateway/provider.go` đạt 43/54 statement (79,6%). Go coverprofile không đo branch coverage. |
+| ChatGPT Web login, restart và sign out | Chờ người vận hành | EXE mới đã mở Dashboard từ profile thử riêng, `/health` 200 và `/ready` 503. Bước xác thực tài khoản, giữ phiên sau restart, đăng xuất và đăng nhập lại cần xác nhận trong Edge. [Quy trình](V5-LOGIN.md#đối-chiếu-v621-và-nghiệm-thu-thật). |
+| Automatic Web và Golden Live | BLOCKED | `/ready` tiếp tục trả `AUTOMATIC_WEB_BACKEND_BLOCKED`. Cần chính Gateway được OpenAI cấp quyền dùng giao diện ChatGPT Web đáp ứng model discovery, streaming theo lượt, native tool call/result và cancellation. [Yêu cầu tích hợp](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web). |

@@ -57,6 +57,20 @@ func TestPackageInstallUpdateRollbackUninstall(t *testing.T) {
 	if err := runPackage("status", dir, "", "", &status); err != nil || !strings.Contains(status.String(), first) || !strings.Contains(status.String(), second) {
 		t.Fatalf("status did not list the active and saved packages: %v", err)
 	}
+	backup := backupPath(dir, first)
+	if err := os.WriteFile(backup, append(image, []byte("tampered backup")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPackage("rollback", dir, "", first, io.Discard); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("rollback did not reject a tampered PE backup: %v", err)
+	}
+	assertPackage(target, second)
+	if staged, err := filepath.Glob(filepath.Join(dir, ".gateway-package-*.exe")); err != nil || len(staged) != 0 {
+		t.Fatalf("rollback left staged executables: %v, %v", staged, err)
+	}
+	if err := os.WriteFile(backup, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := runPackage("rollback", dir, "", first, io.Discard); err != nil {
 		t.Fatal(err)
 	}

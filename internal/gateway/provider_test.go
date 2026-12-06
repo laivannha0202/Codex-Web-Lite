@@ -59,6 +59,52 @@ func TestProviderDeliversBeforeTerminalAndCancelsOnDisconnect(t *testing.T) {
 	}
 }
 
+func TestProviderRejectsUnidentifiedToolAndMissingTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body, done string
+		invalid                []InferenceEvent
+	}{
+		{
+			name: "Messages missing tool identity", path: "/v1/messages", done: "event: message_stop",
+			body: `{"model":"gateway-coding-fixture","max_tokens":20,"stream":true,"messages":[{"role":"user","content":"fixture"}]}`,
+			invalid: []InferenceEvent{
+				{Kind: BlockStart, Block: block{Type: "tool_use", Name: "unidentified_fixture_tool"}},
+				{Kind: ToolInputDelta, Delta: `{}`}, {Kind: BlockStop}, {Kind: InferenceStop, StopReason: "tool_use"},
+			},
+		},
+		{
+			name: "Responses missing terminal", path: "/v1/responses", done: "event: response.completed",
+			body: `{"model":"gateway-coding-fixture","input":"fixture","stream":true}`,
+		},
+		{
+			name: "Chat missing terminal", path: "/v1/chat/completions", done: "data: [DONE]",
+			body: `{"model":"gateway-coding-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, base, _, key := fixture(t, time.Second)
+			s.provider = fixtureProvider{open: func(InferenceRequest) func(context.Context, func(InferenceEvent) error) error {
+				return func(_ context.Context, emit func(InferenceEvent) error) error {
+					events := []InferenceEvent{{Kind: BlockStart, Block: block{Type: "text"}}, {Kind: TextDelta, Delta: "partial fixture text"}, {Kind: BlockStop}}
+					for _, update := range append(events, tc.invalid...) {
+						if err := emit(update); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}}
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, request(t.Context(), http.MethodPost, base+tc.path, key, tc.body))
+			output := w.Body.String()
+			partial, failure := strings.Index(output, "partial fixture text"), strings.Index(output, "PROVIDER_ERROR")
+			if w.Code != http.StatusOK || partial < 0 || failure < partial || strings.Contains(output, tc.done) || strings.Contains(output, "unidentified_fixture_tool") {
+				t.Fatalf("malformed turn did not end with only a provider error: %d %s", w.Code, output)
+			}
+		})
+	}
+}
+
 func TestMessagesOptionsAreBoundedAndEstimatesAreLabeled(t *testing.T) {
 	s, base, _, key := fixture(t, time.Second)
 	do := func(version, body string) *httptest.ResponseRecorder {

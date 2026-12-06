@@ -135,6 +135,9 @@ func (r *inferenceResult) apply(event InferenceEvent) error {
 		if r.open || len(r.blocks) == 64 || (event.Block.Type != "text" && event.Block.Type != "tool_use") {
 			return incomplete
 		}
+		if event.Block.Type == "tool_use" && (event.Block.ID == "" || event.Block.Name == "") {
+			return errors.New("provider tool call is missing its ID or name")
+		}
 		r.blocks = append(r.blocks, event.Block)
 		r.open = true
 	case TextDelta, ToolInputDelta:

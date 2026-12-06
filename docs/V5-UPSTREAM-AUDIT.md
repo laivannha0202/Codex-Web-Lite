@@ -54,4 +54,21 @@ Kiểm kê 199 đường dẫn dưới `src/` và `launcher/` trong bản tham c
 
 ### Sandbox cho Gateway-owned commands
 
-Windows Sandbox CLI có quyền chia sẻ thư mục điều phối từ host, có lệnh stop và hiện chưa truyền I/O của process qua `wsb exec`. `wsb.exe`, `WindowsSandbox.exe`, `WindowsSandboxClient.exe` và `wxc-exec.exe` đều không có trong PATH trên máy test Windows x64 build 26100.9974. Danh sách Appx của người dùng sau khi chạy kiểm tra cục bộ không có Windows Sandbox. Win32 `Experimental_CreateProcessInSandbox` có mặt trong `processmodel.dll` nhưng cần sandbox specification và kiểm tra thực tế boundary file, mạng và cây process. `internal/proc.Sandbox` hiện dùng `codex sandbox`. Backend command riêng cho Gateway vẫn chưa đủ bằng chứng để bật. [Windows Sandbox CLI](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli) · [Create Process in Sandbox](https://learn.microsoft.com/en-us/windows/win32/secauthz/createprocessinsandbox).
+| Cơ chế | Phạm vi bảo vệ | Bằng chứng trên Windows 11 x64 build 26100.9974 |
+|---|---|---|
+| Windows Sandbox | VM dùng một lần. Cấu hình quyết định quyền mạng và thư mục host được chia sẻ. CLI hiện chưa truyền I/O của process qua `wsb exec`. | Không thấy runtime hoặc gói Windows Sandbox của người dùng trên host thử. [Cài đặt](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install) · [CLI](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli). |
+| Hyper-V | Ranh giới VM. Runner phải xác định quyền chia sẻ, mạng của guest và vòng đời VM. | Windows báo `HypervisorPresent=False`. Không chạy guest hoặc thay đổi cấu hình host. [Yêu cầu Hyper-V](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/host-hardware-requirements). |
+| Restricted token | Bỏ privilege hoặc hạn chế SID. Quyền đối với tài nguyên còn phụ thuộc DACL. Chặn mạng cần kiểm soát riêng. | Đánh giá theo contract, chưa chạy runner. [Restricted tokens](https://learn.microsoft.com/en-us/windows/win32/secauthz/restricted-tokens). |
+| AppContainer và ACL | Token có package SID và danh sách capability. DACL và integrity label cho phép tài nguyên cụ thể. | AppContainer trống capability cho phép đọc/ghi trong thư mục được cấp ACL, từ chối đọc/ghi tệp đối chứng bên ngoài, chặn TCP/UDP IPv4 loopback trong phép thử có đối chứng cùng host. Không đổi ACL ở ngoài thư mục fixture. [AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer) · [ACL](https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control-lists). |
+| Process isolation và Job Objects | Tiến trình riêng có không gian địa chỉ riêng. Job Object quản lý vòng đời và giới hạn tài nguyên của nhóm. Quyền file và mạng do token, ACL và chính sách mạng quyết định. | Test gắn process đang suspended vào job trước khi chạy. Đóng job đã kết thúc process và descendant. [Process model](https://learn.microsoft.com/en-us/windows/win32/procthread/about-processes-and-threads) · [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects). |
+| Win32 CreateProcessInSandbox | API experimental nhận đặc tả sandbox. | Có entry point trong `processmodel.dll`. Chưa chạy phép thử isolation bằng API này. [Create Process in Sandbox](https://learn.microsoft.com/en-us/windows/win32/secauthz/createprocessinsandbox). |
+
+Dùng PowerShell để chạy lại fixture có bản sao toolchain và cache riêng.
+
+```powershell
+$env:CWL_VERIFY_APPCONTAINER = '1'
+$env:CWL_VERIFY_APPCONTAINER_GO = '1'
+go test ./internal/proc -run '^TestWindowsAppContainerIsolation$' -count=1 -v
+```
+
+Mã test tạo rồi xóa profile AppContainer dùng một lần. `internal/proc.Sandbox` của CWL vẫn dùng `codex sandbox`. Claude Code trên Windows native chưa có sandbox shell trong launcher hiện tại. Điều kiện bật tool lệnh của Gateway là tích hợp runner fail-closed vào phê duyệt theo lượt, thử với workspace được cấp quyền và toolchain bị giới hạn, rồi xác minh cả đường hủy, đường dẫn reparse, quyền của descendant, quyền đọc cấu hình nhạy cảm, mạng ngoài loopback và Windows 10 x64. [Claude Code sandboxing](https://code.claude.com/docs/en/sandboxing).

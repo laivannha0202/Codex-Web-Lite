@@ -7,3 +7,12 @@ Double-click `GPT-Web-Gateway.exe` để launcher mở Dashboard cục bộ. Ch�
 Quyền Admin đến từ vé một lần của launcher. API key cấp trên Dashboard xác thực ứng dụng cục bộ. Quyền suy luận tự động có trạng thái `AUTOMATIC_WEB_BACKEND_BLOCKED`. Dashboard không đọc danh tính hoặc trạng thái phiên Web từ browser.
 
 Người dùng chọn `-provider plan` nếu muốn chủ động mở đường cấp quyền SIWC. Dashboard tuyến đó dùng nhãn **Cấp quyền ChatGPT Plan (SIWC)**. Kiểm tra login Web cần người vận hành tự đăng nhập trong trình duyệt được hỗ trợ. [Hướng dẫn sử dụng](V5-USER-GUIDE.md).
+
+## Đối chiếu v6.2.1 và nghiệm thu thật
+
+Upstream giao việc đăng nhập cho browser helper và kiểm tra trạng thái Web để cập nhật trạng thái phiên. Gateway giữ trải nghiệm đăng nhập trong Edge với profile dành riêng cho cùng thư mục dữ liệu. Trạng thái phiên thật do người vận hành xác nhận trong ChatGPT. [Upstream `browser-login.ts`](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/src/browser-login.ts) · [Đối chiếu nguồn](V5-UPSTREAM-AUDIT.md).
+
+1. Mở ChatGPT từ Dashboard của Gateway và tự đăng nhập. Xác nhận giao diện tài khoản đã được xác thực.
+2. Đóng toàn bộ cửa sổ Edge của hồ sơ này và chọn **Khởi động lại** trong Dashboard. Từ Dashboard mới, mở lại hồ sơ Edge và xác nhận còn phiên mà không phải đăng nhập lại.
+3. Chọn **Đăng xuất** trong ChatGPT, đóng rồi mở lại hồ sơ để xác nhận vẫn ở trạng thái đã đăng xuất. Sau đó đăng nhập lại và xác nhận tài khoản dùng được.
+4. Ghi kết quả từng bước bằng trạng thái. `GET /ready` kiểm tra riêng quyền inference và vẫn trả `AUTOMATIC_WEB_BACKEND_BLOCKED` khi chưa có grant tích hợp Web.

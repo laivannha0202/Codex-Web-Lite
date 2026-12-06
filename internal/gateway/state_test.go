@@ -79,6 +79,9 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 	if restarted.resolveModel("fixture-alias") != Route || len(restarted.catalog()) != 2 || restarted.mcp[defaultMCPServer] == nil {
 		t.Fatal("restart did not restore the alias and MCP endpoint")
 	}
+	if out := form(t, restarted, "/admin/keys", cookie, url.Values{"action": {"revoke"}, "id": {id}}, base); out.Code != http.StatusUnauthorized || !valid(restarted, key) {
+		t.Fatal("a Dashboard session from before restart could revoke a persisted key")
+	}
 	// The old in-memory turn belongs to the simulated crashed server.
 	cookie = fixtureAdminCookie(t, restarted)
 	renamed := form(t, restarted, "/admin/keys", cookie, url.Values{"action": {"rename"}, "id": {id}, "name": {"Build fixture"}}, base)

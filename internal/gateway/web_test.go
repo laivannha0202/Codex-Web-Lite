@@ -40,6 +40,11 @@ func TestDefaultWebRouteRequiresAuthorizationAndHasNoFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := fixtureAdminCookie(t, s)
+	opened := false
+	s.SetWebProfile(func() error { opened = true; return nil })
+	if got := form(t, s, "/admin/web", cookie, url.Values{}, s.origin); got.Code != http.StatusSeeOther || !opened {
+		t.Fatalf("fixture could not open the dedicated browser profile: HTTP %d", got.Code)
+	}
 	issued := form(t, s, "/admin/keys", cookie, url.Values{"action": {"create"}}, s.origin)
 	key := regexp.MustCompile(`gw_[a-f0-9]{64}`).FindString(issued.Body.String())
 	if issued.Code != http.StatusCreated || key == "" {

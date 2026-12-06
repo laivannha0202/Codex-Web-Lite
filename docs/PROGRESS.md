@@ -20,6 +20,11 @@ foreground subagents and manual compaction,
 and Windows process-tree measurements. See the [final upstream comparison](V5-UPSTREAM-AUDIT.md#đối-chiếu-cuối-theo-cây-source-v621)
 and [acceptance evidence](V5-ACCEPTANCE-REPORT.md).
 
+The `7eb9d37` follow-up verified scoped AppContainer shell/build/test fixtures
+and Job Object cleanup on Windows 11. The production shell gate remains open.
+The rebuilt package and stream, admin session and rollback regressions passed.
+See the [updated checkpoint](V5-RESUME.md).
+
 ## V10 RC · 2026-12-03
 
 Branch `codex/v10-runtime-hardening`, base `ece95d4`, build `0.6.2-rc.1`.
