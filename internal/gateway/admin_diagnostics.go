@@ -7,7 +7,7 @@ func (s *Server) adminDiagnostic(r *http.Request, decision string) {
 		return
 	}
 	switch r.URL.Path {
-	case "/", "/admin/bootstrap", "/admin/plan", "/admin/logout", "/admin/stop", "/admin/keys", "/admin/tasks", "/admin/models", "/admin/mcp":
+	case "/", "/admin/bootstrap", "/admin/plan", "/admin/web", "/admin/logout", "/admin/stop", "/admin/keys", "/admin/tasks", "/admin/models", "/admin/mcp":
 	default:
 		return
 	}

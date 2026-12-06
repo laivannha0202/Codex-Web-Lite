@@ -61,6 +61,19 @@ func TestApproveIsSingleUse(t *testing.T) {
 	}
 }
 
+func TestListingDoesNotConsumeDecision(t *testing.T) {
+	e := NewSilent()
+	t.Cleanup(e.Close)
+	const id = "aaaaaa000002"
+	submit(t, e, id)
+	if !e.Decide(id, Approved) || len(e.List()) != 0 {
+		t.Fatal("a decided request still appears on the Dashboard")
+	}
+	if decision := e.Poll(id); decision != Approved {
+		t.Fatalf("listing consumed the waiting tool's decision: %v", decision)
+	}
+}
+
 func TestDeny(t *testing.T) {
 	e, pw, out := newTest(t)
 	submit(t, e, "bbbbbb000001")

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 )
 
 const (
@@ -25,27 +27,30 @@ const (
 )
 
 type Server struct {
-	host          string
-	origin        string
-	bootstrapKey  string
-	usedTickets   map[string]int64
-	session       string
-	sessionExpiry time.Time
-	timeout       time.Duration
-	mu            sync.Mutex
-	keys          map[[32]byte]apiKey
-	audit         []activity
-	history       []taskRecord
-	stateFault    bool
-	statePath     string
-	settings      gatewaySettings
-	provider      Provider
-	manual        *manualProvider
-	mcp           *MCPManager
-	stop          func()
-	restart       func()
-	harness       http.Handler
-	diagnostics   *slog.Logger
+	host             string
+	origin           string
+	bootstrapKey     string
+	usedTickets      map[string]int64
+	session          string
+	sessionExpiry    time.Time
+	timeout          time.Duration
+	mu               sync.Mutex
+	keys             map[[32]byte]apiKey
+	audit            []activity
+	history          []taskRecord
+	stateFault       bool
+	statePath        string
+	settings         gatewaySettings
+	provider         Provider
+	manual           *manualProvider
+	mcp              map[string]*MCPManager
+	stop             func()
+	restart          func()
+	harness          http.Handler
+	harnessRoots     map[string]harnessWorkspace
+	harnessApprovals *approval.Engine
+	openWebProfile   func() error
+	diagnostics      *slog.Logger
 }
 
 // SetDiagnostics enables redacted browser diagnostics before serving.
@@ -68,7 +73,7 @@ func (s *Server) authorizedAccount() string {
 func (s *Server) hasClientKeyLocked() bool {
 	account := s.authorizedAccount()
 	for _, key := range s.keys {
-		if key.Account == account {
+		if _, ok := s.clientWorkspace(key); key.Account == account && ok {
 			return true
 		}
 	}
@@ -96,7 +101,7 @@ func NewWithProvider(host, bootstrapKey string, timeout time.Duration, provider 
 	origin := "http://" + strings.TrimSuffix(host, ":80")
 	return &Server{
 		host: host, origin: origin, bootstrapKey: bootstrapKey, usedTickets: make(map[string]int64),
-		timeout: timeout, keys: make(map[[32]byte]apiKey), provider: provider, manual: manual,
+		timeout: timeout, keys: make(map[[32]byte]apiKey), provider: provider, manual: manual, mcp: make(map[string]*MCPManager),
 	}, nil
 }
 
@@ -110,9 +115,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		caps := s.provider.Capabilities()
-		writeJSON(w, 200, map[string]any{"status": "ok", "provider": caps.Mode, "capabilities": caps, "web_automation": "AUTOMATIC_WEB_BACKEND_BLOCKED"})
+		writeJSON(w, 200, map[string]any{"status": "ok", "provider": caps.Mode, "capabilities": caps, "web_automation": automaticWebBlocked})
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		if s.blockedWeb() {
+			writeJSON(w, 503, map[string]string{"status": "unavailable", "code": automaticWebBlocked})
+			return
+		}
 		s.mu.Lock()
 		hasKeys := s.hasClientKeyLocked() && !s.stateFault
 		s.mu.Unlock()
@@ -130,15 +139,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/mcp", s.adminMCP)
 	mux.HandleFunc("POST /admin/models", s.adminModels)
 	mux.HandleFunc("POST /admin/plan", s.adminPlan)
+	mux.HandleFunc("POST /admin/web", s.adminWebProfile)
 	mux.HandleFunc("POST /admin/stop", s.adminStop)
+	mux.HandleFunc("POST /admin/harness/approval", s.adminHarnessApproval)
 	mux.HandleFunc("GET /v1/models", s.authorize(s.models))
-	mux.HandleFunc("POST /v1/messages", s.authorize(s.messages))
-	mux.HandleFunc("POST /v1/chat/completions", s.authorize(s.openAI))
-	mux.HandleFunc("POST /v1/responses", s.authorize(s.openAI))
+	mux.HandleFunc("POST /v1/messages", s.inferenceEndpoint(s.messages))
+	mux.HandleFunc("POST /v1/chat/completions", s.inferenceEndpoint(s.openAI))
+	mux.HandleFunc("POST /v1/responses", s.inferenceEndpoint(s.openAI))
 	if s.harness != nil {
 		mux.Handle("/mcp", s.harness)
 	}
-	mux.HandleFunc("POST /v1/messages/count_tokens", s.authorize(s.countTokens))
+	mux.HandleFunc("POST /v1/messages/count_tokens", s.inferenceEndpoint(s.countTokens))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -203,8 +214,25 @@ func (s *Server) authorize(next http.HandlerFunc) http.HandlerFunc {
 			writeRequestError(w, r, 403, "permission_error", "KEY_ACCOUNT_MISMATCH", "The client credential does not authorize the current route.")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), planAccountKey{}, client.Account)))
+		workspace, ok := s.clientWorkspace(client)
+		if !ok {
+			writeRequestError(w, r, 403, "permission_error", "KEY_WORKSPACE_MISMATCH", "This client credential is bound to a workspace that is unavailable.")
+			return
+		}
+		ctx := context.WithValue(r.Context(), planAccountKey{}, client.Account)
+		if workspace.root != nil {
+			ctx = context.WithValue(ctx, harnessWorkspaceKey{}, workspace)
+		}
+		next(w, r.WithContext(ctx))
 	}
+}
+
+func (s *Server) clientWorkspace(client apiKey) (harnessWorkspace, bool) {
+	if client.Workspace == "" {
+		return s.harnessRoots[defaultHarnessWorkspace], true
+	}
+	root, ok := s.harnessRoots[client.Workspace]
+	return root, ok && root.scope == client.WorkspaceScope
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {

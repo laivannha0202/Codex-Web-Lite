@@ -35,6 +35,9 @@ type sideEffect struct {
 // The model cannot assert approval: its arguments are bound into the request
 // identity, so an answered request cannot be replayed for other content.
 func confirm(ctx context.Context, req *mcp.CallToolRequest, b *bindings, e sideEffect) (*mcp.CallToolResult, bool) {
+	if b.trust.LocalApprovalOnly {
+		return awaitLocal(b, e, ctx)
+	}
 	// A trusted workspace runs its policy without asking: the operator already
 	// authorized this root and these flags. The workspace layer applies the same
 	// policy, so nothing here widens what a tool may touch.
@@ -106,7 +109,7 @@ func pending(b *bindings) []map[string]any {
 // riskOf classifies the effect the tool is about to have.
 func riskOf(e sideEffect) string {
 	switch e.tool {
-	case "write_file", "apply_patch":
+	case "write_file", "create_file", "apply_patch":
 		if strings.HasSuffix(e.target, "go.mod") || strings.HasSuffix(e.target, "go.sum") || strings.Contains(e.target, ".git") {
 			return "high: build or repository configuration"
 		}
@@ -161,7 +164,7 @@ func awaitLocal(b *bindings, e sideEffect, ctx context.Context) (*mcp.CallToolRe
 	id := approval.NewID()
 	if err := b.approvals.Submit(approval.Request{
 		ID: id, Tool: e.tool, Risk: riskOf(e), Workspace: b.w.Root,
-		Detail: e.target, Preview: e.preview, TTL: approvalWindow,
+		Detail: security.Redact(e.target), Preview: security.Redact(e.preview), TTL: approvalWindow,
 	}); err != nil {
 		return denyResult(fmt.Errorf("%w: approval unavailable: %v", workspace.ErrDenied, err))
 	}

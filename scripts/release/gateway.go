@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 )
 
 func buildEnv(goos, goarch string) []string {
@@ -36,7 +39,12 @@ func buildGateway() error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	const name = "GPT-Web-Gateway.exe"
 	path := filepath.Join(stage, name)
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", path, "./cmd/gpt-web-gateway")
@@ -60,10 +68,50 @@ func buildGateway() error {
 	if err := os.WriteFile(filepath.Join(stage, manifest), []byte(checksums), 0o644); err != nil {
 		return err
 	}
-	for _, name := range []string{name, manifest} {
-		if err := os.Rename(filepath.Join(stage, name), filepath.Join(out, name)); err != nil {
-			return err
-		}
+	unlock, err := config.Lock(config.Paths{Lock: filepath.Join(out, ".publish.lock")})
+	if err != nil {
+		return err
 	}
-	return nil
+	defer unlock()
+	restored, err := publishGateway(out, stage, []string{name, manifest})
+	if !restored {
+		cleanup = false
+		return fmt.Errorf("release failed and rollback could not finish; previous artifacts are retained in %s: %w", stage, err)
+	}
+	return err
+}
+
+// publishGateway moves existing outputs aside before installing the new pair.
+// Windows can reject a rename over an existing executable even when a rename
+// to a new name in the same directory succeeds.
+func publishGateway(out, stage string, names []string) (bool, error) {
+	previous := make([]string, 0, len(names))
+	installed := make([]string, 0, len(names))
+	rollback := func(cause error) (bool, error) {
+		var recovery error
+		for _, name := range installed {
+			recovery = errors.Join(recovery, os.Rename(filepath.Join(out, name), filepath.Join(stage, name)))
+		}
+		for _, name := range previous {
+			recovery = errors.Join(recovery, os.Rename(filepath.Join(stage, name+".previous"), filepath.Join(out, name)))
+		}
+		return recovery == nil, errors.Join(cause, recovery)
+	}
+	for _, name := range names {
+		err := os.Rename(filepath.Join(out, name), filepath.Join(stage, name+".previous"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return rollback(err)
+		}
+		previous = append(previous, name)
+	}
+	for _, name := range names {
+		if err := os.Rename(filepath.Join(stage, name), filepath.Join(out, name)); err != nil {
+			return rollback(err)
+		}
+		installed = append(installed, name)
+	}
+	return true, nil
 }

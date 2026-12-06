@@ -121,6 +121,16 @@ func Open(dir string, p Policy) (*Workspace, error) {
 // Close releases the root handle.
 func (w *Workspace) Close() error { return w.root.Close() }
 
+// OpenSession borrows an independent handle to an already admitted root.
+// Resolving a tool request cannot select a different directory by path.
+func (w *Workspace) OpenSession(p Policy) (*Workspace, error) {
+	root, err := w.root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	return &Workspace{Root: w.Root, Policy: p, MaxOut: w.MaxOut, MaxRead: w.MaxRead, root: root, skipDirs: w.skipDirs}, nil
+}
+
 // SkipDir reports whether a directory name is dependency or build noise.
 func (w *Workspace) SkipDir(name string) bool { return w.skipDirs[name] }
 
@@ -499,15 +509,18 @@ func (w *Workspace) WriteFile(ctx context.Context, rel, content string, createOn
 			return WriteFileResult{}, fmt.Errorf("%q already exists and create_only was set", rel)
 		}
 	}
+	if err := w.approve(ctx, "write file", clean); err != nil {
+		return WriteFileResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return WriteFileResult{}, err
+	}
 	if created && parentDirs {
 		if dir := path.Dir(clean); dir != "." {
 			if err := w.root.MkdirAll(dir, 0o755); err != nil {
 				return WriteFileResult{}, err
 			}
 		}
-	}
-	if err := w.approve(ctx, "write file", clean); err != nil {
-		return WriteFileResult{}, err
 	}
 	if err := w.writeAtomic(clean, []byte(content), createOnly); err != nil {
 		return WriteFileResult{}, err

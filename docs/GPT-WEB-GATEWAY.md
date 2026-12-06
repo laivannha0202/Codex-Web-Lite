@@ -7,8 +7,9 @@ provider, trạng thái lưu và kết quả Claude Code thật. Phần cấu h�
 ## Chạy trên Windows
 
 Chạy `go run ./scripts/release -gateway-only` bằng Go 1.27.4 từ thư mục
-gốc. [Hướng dẫn V3](V3-USER-GUIDE.md) mô tả tuyến Plan mặc định. Để dùng
-tuyến manual trong tài liệu này, chạy EXE Windows x64 từ PowerShell.
+gốc. Bản V6 mặc định mở Dashboard có liên kết ChatGPT Web. Automatic Web
+đang `BLOCKED`; SIWC yêu cầu `-provider plan`. Để dùng tuyến manual trong
+tài liệu này, chạy EXE Windows x64 từ PowerShell. [Hướng dẫn V6](V5-USER-GUIDE.md).
 
 ```powershell
 .\dist\gateway\GPT-Web-Gateway.exe -provider manual

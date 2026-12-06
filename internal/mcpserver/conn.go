@@ -54,6 +54,15 @@ func NewConnServer(src TurnSource, approvals *approval.Engine, version string, t
 			}
 			if handle, _ := argument(ct.Params.Arguments, "turn"); handle != "" {
 				ctx = context.WithValue(ctx, turnKey{}, &turnCtx{handle: handle, n: seq.Add(1)})
+				if src != nil && ct.Params.Name != "task_deliver" {
+					if turn, ok := src.Bind(ctx, handle); ok && turn.Context != nil {
+						callCtx, cancel := context.WithCancel(ctx)
+						defer cancel()
+						stop := context.AfterFunc(turn.Context, cancel)
+						defer stop()
+						ctx = callCtx
+					}
+				}
 			}
 			return next(ctx, method, req)
 		}
@@ -64,7 +73,7 @@ func NewConnServer(src TurnSource, approvals *approval.Engine, version string, t
 
 // connectorInstructions is the model-visible contract. It states the one rule
 // the whole surface depends on: the handle comes from the turn's own prompt.
-const connectorInstructions = "cwl is the local coding tool server for the Codex turn you are answering. " +
+const connectorInstructions = "cwl is the local coding tool server for the coding client turn you are answering. " +
 	"Every tool takes `turn`: the handle printed in that turn's prompt under `Your turn`. " +
 	"Pass it verbatim; it is the only thing that says which project and which consent apply, and it stops working once the answer is delivered. " +
 	"Read `task_context` first if the task text is not already in this chat, and end with `task_deliver`. " +
@@ -167,12 +176,16 @@ type connPatchIn struct {
 	Apply bool   `json:"apply,omitempty" jsonschema:"false or omitted checks only; true writes the change"`
 }
 
-type connWriteIn struct {
+type connCreateIn struct {
 	turnArgs
 	Path       string `json:"path" jsonschema:"file path relative to the workspace root"`
-	Content    string `json:"content" jsonschema:"full file content; this replaces the file"`
-	CreateOnly bool   `json:"create_only,omitempty" jsonschema:"refuse when the file already exists"`
+	Content    string `json:"content" jsonschema:"full file content"`
 	ParentDirs bool   `json:"parent_dirs,omitempty" jsonschema:"create missing parent directories"`
+}
+
+type connWriteIn struct {
+	connCreateIn
+	CreateOnly bool `json:"create_only,omitempty" jsonschema:"refuse when the file already exists"`
 }
 
 type connExecIn struct {
@@ -199,7 +212,7 @@ type connDiagIn struct{}
 
 type connDeliverIn struct {
 	turnArgs
-	Text string `json:"text" jsonschema:"the complete final answer for the Codex task"`
+	Text string `json:"text" jsonschema:"the complete final answer for the coding client task"`
 }
 
 // registerConnTools adds the fixed catalog.
@@ -230,9 +243,29 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		g := trust
 		g.Trusted = g.Trusted || t.trusted
 		g.Contained = w.Contained()
+		turn, ok := src.Bind(ctx, t.handle)
+		if !ok || ctx.Err() != nil {
+			return denyResult(errors.New("the turn ended before the operation could start"))
+		}
+		accepted := false
+		if turn.ClaimMutation != nil {
+			finish, ok := turn.ClaimMutation(approval.Digest(e.bind...))
+			if !ok {
+				return denyResult(errors.New("this operation is already pending or accepted, or the turn's mutation limit was reached"))
+			}
+			defer func() { finish(accepted) }()
+		}
 		// An event capability narrows the run: it was minted for one
 		// subscriber and one task, so it never widens consent here.
-		return confirm(ctx, req, &bindings{w: w, approvals: approvals, trust: g}, e)
+		if res, ok := confirm(ctx, req, &bindings{w: w, approvals: approvals, trust: g}, e); !ok {
+			return res, false
+		}
+		_, ok = src.Bind(ctx, t.handle)
+		if !ok || ctx.Err() != nil {
+			return denyResult(errors.New("the turn ended before the operation could start"))
+		}
+		accepted = true
+		return nil, true
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -413,11 +446,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		return structured(res)
 	})
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name: "write_file", Title: "Write file",
-		Description: "Create or replace one file inside this turn's workspace. Use apply_patch for edits; use this for new files or full rewrites.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(false)},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in connWriteIn) (*mcp.CallToolResult, any, error) {
+	writeFile := func(ctx context.Context, req *mcp.CallToolRequest, name, action string, in connCreateIn, createOnly bool) (*mcp.CallToolResult, any, error) {
 		w, t, bad, done := open(ctx)
 		if bad != nil {
 			return bad, nil, nil
@@ -427,18 +456,34 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 			return toolError(fmt.Errorf("%w: writes are off for this turn; the operator enables them on the dashboard's policy page", workspace.ErrDenied))
 		}
 		if res, ok := gate(ctx, req, t, w, sideEffect{
-			tool: "write_file", action: "write this file",
+			tool: name, action: action,
 			target: in.Path, preview: previewContent(in.Content),
-			bind: []any{t.handle, "write_file", in.Path, in.Content},
+			bind: []any{t.handle, "write_file", in.Path, in.Content, createOnly, in.ParentDirs},
 		}); !ok {
 			return res, nil, nil
 		}
-		res, err := w.WriteFile(ctx, in.Path, in.Content, in.CreateOnly, in.ParentDirs)
+		res, err := w.WriteFile(ctx, in.Path, in.Content, createOnly, in.ParentDirs)
 		if err != nil {
 			return toolError(err)
 		}
 		return structured(res)
+	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "write_file", Title: "Write file",
+		Description: "Create or replace one file inside this turn's workspace. Use apply_patch for edits; use this for new files or full rewrites.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(false)},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in connWriteIn) (*mcp.CallToolResult, any, error) {
+		return writeFile(ctx, req, "write_file", "write this file", in.connCreateIn, in.CreateOnly)
 	})
+	if trust.CreateFileTool {
+		mcp.AddTool(s, &mcp.Tool{
+			Name: "create_file", Title: "Create file",
+			Description: "Create a new file inside this turn's workspace. The operation refuses to replace an existing file.",
+			Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
+		}, func(ctx context.Context, req *mcp.CallToolRequest, in connCreateIn) (*mcp.CallToolResult, any, error) {
+			return writeFile(ctx, req, "create_file", "create this file", in, true)
+		})
+	}
 
 	execTool := func(name, title, desc string, idempotent bool) {
 		mcp.AddTool(s, &mcp.Tool{
@@ -603,7 +648,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "task_context", Title: "Read this turn",
-		Description: "Return the exact Codex turn this handle belongs to: the request, the transcript and every tool result so far. Use it instead of asking the user to re-paste the task.",
+		Description: "Return this turn's request, transcript, and tool results. Use it to read the task.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in connEmptyIn) (*mcp.CallToolResult, any, error) {
 		t, bad := turnOf(ctx)
@@ -622,7 +667,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "task_deliver", Title: "Deliver the final answer",
-		Description: "Send your final answer for this turn straight back into the Codex task and end the turn. Call it exactly once, with the complete answer.",
+		Description: "Deliver the complete final answer to the coding client and end the turn. Call once per turn.",
 		Annotations: mutating(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in connDeliverIn) (*mcp.CallToolResult, any, error) {
 		t, bad := turnOf(ctx)
@@ -638,7 +683,7 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		if err := src.Deliver(t.handle, in.Text); err != nil {
 			return toolError(err)
 		}
-		return textResult("delivered to the Codex task; the turn is finished and Codex already has the answer")
+		return textResult("Delivered to the waiting coding client. This turn has ended.")
 	})
 }
 
@@ -646,6 +691,10 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 // hidden redundant confirmation.
 func approvalSource(approvals *approval.Engine, trust Trust) string {
 	switch {
+	case trust.LocalApprovalOnly && approvals != nil:
+		return "local Dashboard approval for each mutation"
+	case trust.LocalApprovalOnly:
+		return "local Dashboard approval unavailable; mutations are off"
 	case trust.Trusted:
 		return "operator standing consent (autonomous policy): no per-call CWL question; mandatory host confirmations still apply"
 	case approvals == nil:

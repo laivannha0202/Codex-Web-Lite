@@ -1,5 +1,25 @@
 # Implementation progress — one install, one command, one policy
 
+## Standalone Gateway V6 · 2026-12-06
+
+Default startup opens the Dashboard for ChatGPT Web and reports
+`AUTOMATIC_WEB_BACKEND_BLOCKED`. Verified the packaged Windows x64 EXE, the
+manual workspace harness approval flow, and a real Claude Code client with
+an explicitly scripted provider. Live Web inference and the Golden run
+remain blocked on an authorized integration. [Gateway progress](V5-PROGRESS.md)
+· [Resume](V5-RESUME.md) · [Acceptance evidence](V5-ACCEPTANCE-REPORT.md).
+
+The follow-up verified scoped API keys across restarts, access to independent
+roots in concurrent MCP turns, per-root write permission, explicit create-only
+files, and duplicate mutation refusal before Dashboard approval. The Windows
+command sandbox gate and live inference remain open.
+
+The final technical gate records dedicated interactive Edge profile startup,
+offline package install/update/rollback/uninstall, Claude Code fixture resume,
+foreground subagents and manual compaction,
+and Windows process-tree measurements. See the [final upstream comparison](V5-UPSTREAM-AUDIT.md#đối-chiếu-cuối-theo-cây-source-v621)
+and [acceptance evidence](V5-ACCEPTANCE-REPORT.md).
+
 ## V10 RC · 2026-12-03
 
 Branch `codex/v10-runtime-hardening`, base `ece95d4`, build `0.6.2-rc.1`.

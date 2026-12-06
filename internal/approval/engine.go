@@ -217,19 +217,15 @@ func (e *Engine) Close() {
 	}
 }
 
-// List is the pending requests, in issue order.
+// List returns pending requests without consuming another caller's decision.
 func (e *Engine) List() []Request {
 	e.mu.Lock()
-	ids := append([]string(nil), e.order...)
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	now := e.clock()
 	var out []Request
-	for _, id := range ids {
-		if e.Poll(id) == Pending {
-			e.mu.Lock()
-			if it, ok := e.items[id]; ok {
-				out = append(out, it.req)
-			}
-			e.mu.Unlock()
+	for _, id := range e.order {
+		if it := e.items[id]; it != nil && it.result == Pending && now.Before(it.expires) {
+			out = append(out, it.req)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })

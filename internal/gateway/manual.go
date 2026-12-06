@@ -18,6 +18,10 @@ type task struct {
 	context    context.Context
 	capability string
 	input      string
+	toolsCtx   context.Context
+	stopTools  context.CancelFunc
+	mutations  map[string]struct{} // guarded by manualProvider.mu
+	workspace  harnessWorkspace
 }
 
 type handoffResult struct {
@@ -26,9 +30,11 @@ type handoffResult struct {
 }
 
 type manualProvider struct {
-	mu          sync.Mutex
-	tasks       map[string]*task
-	readHarness bool
+	mu               sync.Mutex
+	tasks            map[string]*task
+	readHarness      bool
+	fullHarness      bool
+	defaultWorkspace harnessWorkspace
 }
 
 func (p *manualProvider) Capabilities() ProviderCapabilities {
@@ -38,6 +44,7 @@ func (p *manualProvider) Capabilities() ProviderCapabilities {
 		Mode: "manual_handoff", Authorization: "operator_handoff",
 		Ready: len(p.tasks) < maxTasks, ToolCalls: true, TokenCounting: "estimated",
 		GatewayReadHarness: p.readHarness,
+		GatewayHarness:     p.fullHarness,
 	}
 }
 
@@ -60,15 +67,17 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		return nil, &inferenceError{429, "GATEWAY_BUSY", "All manual handoff slots are occupied."}
 	}
 	var capability string
-	if p.readHarness {
+	if p.readHarness || p.fullHarness {
 		if req.ToolChoice != nil && (req.ToolChoice.Type == "any" || req.ToolChoice.Type == "tool") {
-			return nil, &inferenceError{400, "CLIENT_TOOLS_UNAVAILABLE", "Gateway-owned read harness returns text to the client."}
+			return nil, &inferenceError{400, "CLIENT_TOOLS_UNAVAILABLE", "The Gateway-owned harness returns text to the client."}
 		}
 		req.Tools, req.ToolChoice, req.TextOnly = nil, nil, true
 		capability = token()
 	}
 	instructions := "Manual handoff. Use the request below as conversation context. Return only a JSON array. For text use {\"type\":\"text\",\"text\":\"...\"}."
-	if capability != "" {
+	if p.fullHarness {
+		instructions = "Manual handoff using the Gateway MCP harness. Use task_context with the turn capability below and pass it to every workspace tool. Finish once with task_deliver. Your turn: " + capability
+	} else if p.readHarness {
 		instructions = "Gateway read harness. Use the configured MCP connection and pass this exact turn capability to task_context, read_file, and task_deliver. Finish with task_deliver and a text answer. Turn capability: " + capability
 	} else if !req.TextOnly {
 		instructions += " For client tools use {\"type\":\"tool_use\",\"name\":\"declared_name\",\"input\":{}}. The client may run tools with operator approval and send their results in a later request. Observe tool_choice, max_tokens and stop_sequences."
@@ -84,6 +93,14 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 	}{req.Model, req.Messages, req.System, req.Tools, req.ToolChoice, req.StopSequences, req.MaxTokens}, "", "  ")
 	t := &task{ID: "msg_" + token(), Prompt: instructions + "\n\n" + string(data), request: req,
 		result: make(chan handoffResult, 1), context: ctx, capability: capability, input: string(data)}
+	if p.fullHarness {
+		t.workspace = p.defaultWorkspace
+		if selected, ok := ctx.Value(harnessWorkspaceKey{}).(harnessWorkspace); ok {
+			t.workspace = selected
+		}
+		t.toolsCtx, t.stopTools = context.WithCancel(ctx)
+		t.mutations = make(map[string]struct{})
+	}
 	p.tasks[t.ID] = t
 	return &manualTurn{provider: p, task: t}, nil
 }
@@ -95,6 +112,9 @@ func (p *manualProvider) complete(t *task, result handoffResult) bool {
 		return false
 	}
 	delete(p.tasks, t.ID)
+	if t.stopTools != nil {
+		t.stopTools()
+	}
 	t.result <- result
 	return true
 }
@@ -111,6 +131,9 @@ func (turn *manualTurn) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.tasks, turn.task.ID)
+	if turn.task.stopTools != nil {
+		turn.task.stopTools()
+	}
 }
 
 func (turn *manualTurn) Run(ctx context.Context, emit func(InferenceEvent) error) error {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,7 +33,12 @@ type runtimeOptions struct {
 	timeout                               time.Duration
 	browser                               func(string) error
 	diagnostics                           bool
+	workspaceHarness                      string
+	harnessRoots                          map[string]gateway.HarnessRoot
+	harnessWrite                          bool
 }
+
+const defaultProvider = "web"
 
 func main() {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
@@ -46,7 +52,29 @@ func main() {
 	diagnostics := flag.Bool("diagnostics", false, "emit redacted Dashboard request diagnostics to stderr")
 	mcpURL := flag.String("mcp-url", "", "save a numeric loopback MCP endpoint for discovery, or 'off' to clear it")
 	harnessRoot := flag.String("read-harness", "", "use the Gateway-owned read-only MCP harness rooted at this directory")
-	provider := flag.String("provider", "plan", "plan or manual")
+	workspaceHarness := flag.String("workspace-harness", "", "manual handoff with the Gateway-owned MCP workspace tools")
+	harnessRoots := make(map[string]gateway.HarnessRoot)
+	harnessWriteRoots := make(map[string]bool)
+	flag.Func("harness-root", "additional manual workspace as name=absolute-directory (repeatable)", func(value string) error {
+		name, root, ok := strings.Cut(value, "=")
+		if !ok || !config.ValidName(name) || name == "default" || !filepath.IsAbs(root) {
+			return errors.New("use name=absolute-directory and a name other than default")
+		}
+		if _, exists := harnessRoots[name]; exists {
+			return errors.New("duplicate harness workspace name")
+		}
+		harnessRoots[name] = gateway.HarnessRoot{Path: root}
+		return nil
+	})
+	harnessWrite := flag.Bool("harness-write", false, "allow Dashboard-approved writes in the default workspace")
+	flag.Func("harness-write-root", "allow Dashboard-approved writes in a named workspace (repeatable)", func(name string) error {
+		if !config.ValidName(name) || name == "default" {
+			return errors.New("use a name supplied by -harness-root")
+		}
+		harnessWriteRoots[name] = true
+		return nil
+	})
+	provider := flag.String("provider", defaultProvider, "web, manual or plan (explicit SIWC opt-in)")
 	autostart := flag.String("autostart", "", "enable, disable or status for Windows logon")
 	claude := flag.Bool("claude", false, "run Claude Code in the current terminal")
 	claudeBin := flag.String("claude-bin", "", "absolute path to native claude.exe")
@@ -54,15 +82,30 @@ func main() {
 	model := flag.String("model", "", "Gateway model for Claude Code")
 	resume := flag.String("resume", "", "Claude Code session ID to resume")
 	version := flag.Bool("version", false, "print the Gateway version")
+	packageAction := flag.String("package", "", "local package action: install, update, rollback, status or uninstall")
+	packageFile := flag.String("package-file", "", "local EXE for install or update (defaults to the current EXE)")
+	packageHash := flag.String("package-sha256", "", "expected SHA-256 from a trusted release or previous package")
+	installDir := flag.String("install-dir", "", "per-user package directory (default LocalAppData/Programs/GPTWebGateway)")
 	flag.Parse()
+	for name := range harnessWriteRoots {
+		entry, exists := harnessRoots[name]
+		if !exists {
+			fmt.Fprintln(os.Stderr, "-harness-write-root requires a matching -harness-root")
+			os.Exit(2)
+		}
+		entry.Write = true
+		harnessRoots[name] = entry
+	}
 	if *version {
-		fmt.Println("GPT Web Gateway V3 preview (windows/amd64)")
+		fmt.Println("GPT Web Gateway V6 preview (windows/amd64)")
 		return
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var err error
-	if *claude {
+	if *packageAction != "" {
+		err = runPackage(*packageAction, *installDir, *packageFile, *packageHash, os.Stdout)
+	} else if *claude {
 		err = launchClaude(ctx, *data, *claudeBin, *workspace, *model, *resume)
 	} else if *autostart != "" {
 		err = configureAutostart(*autostart, *addr, *data)
@@ -70,6 +113,7 @@ func main() {
 		options := runtimeOptions{
 			address: *addr, dataDir: *data, mcpURL: *mcpURL, harnessRoot: *harnessRoot,
 			provider: *provider, mcpToken: os.Getenv("GATEWAY_MCP_TOKEN"), timeout: *timeout, diagnostics: *diagnostics,
+			workspaceHarness: *workspaceHarness, harnessRoots: harnessRoots, harnessWrite: *harnessWrite,
 		}
 		if !*noBrowser {
 			options.browser = openAdmin
@@ -112,6 +156,12 @@ func run(ctx context.Context, o runtimeOptions) error {
 	if !validAddress(addr) {
 		return errors.New("gateway requires a numeric loopback host and port")
 	}
+	if (o.harnessRoot != "" && o.workspaceHarness != "") || (o.workspaceHarness == "" && (o.harnessWrite || len(o.harnessRoots) != 0)) {
+		return errors.New("choose one harness, and use -harness-write and -harness-root only with -workspace-harness")
+	}
+	if o.provider != "manual" && (o.harnessRoot != "" || o.workspaceHarness != "") {
+		return errors.New("the Gateway-owned MCP harness requires -provider manual")
+	}
 	dir, err := gatewayDir(o.dataDir)
 	if err != nil {
 		return err
@@ -136,6 +186,8 @@ func run(ctx context.Context, o runtimeOptions) error {
 	active := instance{Address: addr, Proof: rand.Text() + rand.Text(), Bootstrap: true}
 	var gw *gateway.Server
 	switch o.provider {
+	case defaultProvider:
+		gw, err = gateway.NewWeb(addr, active.Proof, o.timeout)
 	case "plan":
 		plan, err := gateway.OpenPlanProvider(dir, openAdmin)
 		if err != nil {
@@ -158,12 +210,13 @@ func run(ctx context.Context, o runtimeOptions) error {
 	case "manual":
 		gw, err = gateway.New(addr, active.Proof, o.timeout)
 	default:
-		return errors.New("-provider must be plan or manual")
+		return errors.New("-provider must be web, manual or plan")
 	}
 	if err != nil {
 		return err
 	}
 	gw.SetShutdown(stop)
+	gw.SetWebProfile(func() error { return openWebProfile(dir) })
 	if o.diagnostics {
 		gw.SetDiagnostics(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	}
@@ -188,6 +241,13 @@ func run(ctx context.Context, o runtimeOptions) error {
 	}
 	if o.harnessRoot != "" {
 		closeHarness, err := gw.EnableReadHarness(o.harnessRoot, o.mcpToken)
+		if err != nil {
+			return err
+		}
+		defer closeHarness()
+	}
+	if o.workspaceHarness != "" {
+		closeHarness, err := gw.EnableNamedWorkspaceHarness(o.workspaceHarness, o.mcpToken, o.harnessWrite, o.harnessRoots)
 		if err != nil {
 			return err
 		}

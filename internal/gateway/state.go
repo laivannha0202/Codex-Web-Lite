@@ -16,10 +16,12 @@ import (
 )
 
 type apiKey struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Created time.Time `json:"created"`
-	Account string    `json:"plan_account,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Created        time.Time `json:"created"`
+	Account        string    `json:"plan_account,omitempty"`
+	Workspace      string    `json:"workspace,omitempty"`
+	WorkspaceScope string    `json:"workspace_scope,omitempty"`
 }
 
 type activity struct {
@@ -37,14 +39,17 @@ type savedState struct {
 }
 
 type gatewaySettings struct {
-	MCPURL  string            `json:"mcp_url,omitempty"`
-	Aliases map[string]string `json:"model_aliases,omitempty"`
+	MCPURL     string                 `json:"mcp_url,omitempty"` // migrated to the default slot on load
+	MCPServers map[string]mcpEndpoint `json:"mcp_servers,omitempty"`
+	Aliases    map[string]string      `json:"model_aliases,omitempty"`
 }
 
 type taskRecord struct {
 	ID, Model, Status string
 	Started           time.Time
 	Closed            time.Time
+	Class             string `json:"class,omitempty"`
+	Compaction        string `json:"compaction,omitempty"`
 }
 
 // OpenState loads gateway metadata. The caller owns the directory lease for
@@ -86,12 +91,31 @@ func (s *Server) OpenState(dir string) error {
 			return errors.New("invalid saved model alias")
 		}
 	}
-	if state.Settings.MCPURL != "" {
-		manager, err := NewMCPManager(state.Settings.MCPURL)
+	settings := state.Settings
+	if settings.MCPURL != "" {
+		if settings.MCPServers == nil {
+			settings.MCPServers = make(map[string]mcpEndpoint)
+		}
+		if _, exists := settings.MCPServers[defaultMCPServer]; !exists {
+			settings.MCPServers[defaultMCPServer] = mcpEndpoint{URL: settings.MCPURL, Enabled: true}
+		}
+		settings.MCPURL = ""
+	}
+	if len(settings.MCPServers) > maxMCPServers {
+		return errors.New("too many saved MCP servers")
+	}
+	managers := make(map[string]*MCPManager)
+	for name, entry := range settings.MCPServers {
+		if !config.ValidName(name) {
+			return errors.New("invalid saved MCP server name")
+		}
+		manager, err := NewMCPManager(entry.URL)
 		if err != nil {
 			return err
 		}
-		s.mcp = manager
+		if entry.Enabled {
+			managers[name] = manager
+		}
 	}
 	keys := make(map[[32]byte]apiKey, len(state.Keys))
 	ids := make(map[string]bool)
@@ -99,14 +123,14 @@ func (s *Server) OpenState(dir string) error {
 		var digest [32]byte
 		if n, err := hex.Decode(digest[:], []byte(hash)); err != nil || n != len(digest) ||
 			!config.ValidName(key.ID) || ids[key.ID] || len(key.Name) > 80 || key.Created.IsZero() ||
-			key.Account != "" && !config.ValidName(key.Account) {
+			key.Account != "" && !config.ValidName(key.Account) || !validWorkspaceBinding(key) {
 			return errors.New("invalid gateway key metadata")
 		}
 		ids[key.ID] = true
 		keys[digest] = key
 	}
 	s.statePath, s.keys, s.audit, s.history = path, keys, state.Audit, slices.Clone(state.Tasks)
-	s.settings = state.Settings
+	s.settings, s.mcp = settings, managers
 	for i := range s.history {
 		if s.history[i].Status == "Running" {
 			s.history[i].Status, s.history[i].Closed = "Interrupted", time.Now().UTC()
@@ -118,8 +142,17 @@ func (s *Server) OpenState(dir string) error {
 	return nil
 }
 
+func validWorkspaceBinding(key apiKey) bool {
+	if key.Workspace == "" {
+		return key.WorkspaceScope == ""
+	}
+	var scope [32]byte
+	n, err := hex.Decode(scope[:], []byte(key.WorkspaceScope))
+	return err == nil && n == len(scope) && config.ValidName(key.Workspace) && key.Account == ""
+}
+
 // mutateKey commits the complete key change before exposing it to callers.
-func (s *Server) mutateKey(action, id, name string) (string, error) {
+func (s *Server) mutateKey(action, id, name, workspaceName string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := maps.Clone(s.keys)
@@ -139,6 +172,16 @@ func (s *Server) mutateKey(action, id, name string) (string, error) {
 			name = "API key"
 		}
 		key = apiKey{ID: "key_" + token()[:16], Name: name, Created: time.Now().UTC()}
+		if workspaceName == "" && len(s.harnessRoots) != 0 {
+			workspaceName = defaultHarnessWorkspace
+		}
+		if workspaceName != "" {
+			root, ok := s.harnessRoots[workspaceName]
+			if !ok {
+				return "", &inferenceError{400, "UNKNOWN_WORKSPACE", "Select a configured Gateway workspace."}
+			}
+			key.Workspace, key.WorkspaceScope = workspaceName, root.scope
+		}
 		if p, ok := s.provider.(*PlanProvider); ok {
 			key.Account = p.verifiedAccount()
 			if key.Account == "" {
@@ -197,7 +240,7 @@ func (s *Server) openTurn(ctx context.Context, req InferenceRequest) (Turn, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := s.recordTurn(turn.ID(), displayModel, "Running"); err != nil {
+	if err := s.recordTurn(turn.ID(), displayModel, "Running", req.NativeHints); err != nil {
 		turn.Close()
 		return nil, &inferenceError{500, "STATE_WRITE_FAILED", "Could not record the turn."}
 	}
@@ -211,27 +254,6 @@ func (s *Server) changeSettings(next gatewaySettings) error {
 		s.settings = old
 		return err
 	}
-	return nil
-}
-
-// ConfigureMCP uses an operator-selected loopback endpoint, or clears it when empty.
-func (s *Server) ConfigureMCP(endpoint string) error {
-	var manager *MCPManager
-	if endpoint != "" {
-		var err error
-		manager, err = NewMCPManager(endpoint)
-		if err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.settings
-	next.MCPURL = endpoint
-	if err := s.changeSettings(next); err != nil {
-		return err
-	}
-	s.mcp = manager
 	return nil
 }
 
@@ -292,14 +314,14 @@ func (t *trackedTurn) Run(ctx context.Context, emit func(InferenceEvent) error) 
 
 func (t *trackedTurn) Close() {
 	t.Turn.Close()
-	if err := t.server.recordTurn(t.ID(), "", t.status); err != nil {
+	if err := t.server.recordTurn(t.ID(), "", t.status, nativeRequestHints{}); err != nil {
 		t.server.mu.Lock()
 		t.server.stateFault = true
 		t.server.mu.Unlock()
 	}
 }
 
-func (s *Server) recordTurn(id, model, status string) error {
+func (s *Server) recordTurn(id, model, status string, hints nativeRequestHints) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	history := slices.Clone(s.history)
@@ -311,7 +333,8 @@ func (s *Server) recordTurn(id, model, status string) error {
 			}
 			history = slices.Delete(history, i, i+1)
 		}
-		history = append(history, taskRecord{ID: id, Model: model, Status: status, Started: time.Now().UTC()})
+		history = append(history, taskRecord{ID: id, Model: model, Status: status, Started: time.Now().UTC(),
+			Class: hints.Class, Compaction: hints.Compaction})
 	} else {
 		i := slices.IndexFunc(history, func(task taskRecord) bool { return task.ID == id && task.Status == "Running" })
 		if i == -1 {

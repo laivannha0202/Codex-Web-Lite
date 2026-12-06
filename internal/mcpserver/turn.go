@@ -33,6 +33,13 @@ type Turn struct {
 	// write and exec flags run without a per-call question.
 	Trusted bool
 	Until   time.Time
+	// Context cancels work with the turn. ClaimMutation lets the host refuse a
+	// concurrent or previously accepted mutation before asking for approval.
+	// Call the returned function with false to release a claim that never ran.
+	Context       context.Context
+	ClaimMutation func(string) (finish func(accepted bool), ok bool)
+	// OpenWorkspace uses an admitted root handle when the host keeps one open.
+	OpenWorkspace func(workspace.Policy) (*workspace.Workspace, error)
 }
 
 // TurnSource resolves handles for turns that are still waiting. The harness
@@ -62,7 +69,11 @@ func openTurn(ctx context.Context, src TurnSource, handle string) (*workspace.Wo
 	if t.Root == "" {
 		return nil, Turn{}, errors.New("this turn names no workspace")
 	}
-	w, err := workspace.Open(t.Root, t.Policy)
+	open := t.OpenWorkspace
+	if open == nil {
+		open = func(p workspace.Policy) (*workspace.Workspace, error) { return workspace.Open(t.Root, p) }
+	}
+	w, err := open(t.Policy)
 	if err != nil {
 		return nil, Turn{}, fmt.Errorf("workspace %s: %w", t.Root, err)
 	}

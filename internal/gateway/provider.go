@@ -20,6 +20,7 @@ type ProviderCapabilities struct {
 	Incremental        bool
 	TokenCounting      string
 	GatewayReadHarness bool
+	GatewayHarness     bool
 }
 
 type InferenceRequest struct {
@@ -32,6 +33,7 @@ type InferenceRequest struct {
 	MaxTokens                       int
 	Effort                          string
 	AnthropicVersion, AnthropicBeta string
+	NativeHints                     nativeRequestHints
 	// TextOnly applies to the text-only OpenAI endpoints in this gateway.
 	TextOnly bool
 }

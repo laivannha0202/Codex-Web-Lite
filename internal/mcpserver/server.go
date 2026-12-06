@@ -149,6 +149,11 @@ type Trust struct {
 	Trusted    bool
 	Remembered func(tool string) bool
 	Remember   func(tool string)
+	// LocalApprovalOnly keeps approval decisions outside the MCP client.
+	LocalApprovalOnly bool
+	// CreateFileTool exposes an explicit create-only operation for hosts with
+	// a separate create_file tool contract.
+	CreateFileTool bool
 	// Contained reports that this host runs a command inside real OS
 	// containment. A trusted turn then runs it without asking; without
 	// containment a command is unbounded in rights and reach, so it never

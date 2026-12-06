@@ -1,0 +1,9 @@
+# Bảo mật Gateway V6
+
+Listener yêu cầu địa chỉ IP loopback. Host và Origin được đối chiếu trước routing. Dashboard dùng vé launcher HMAC có hạn một phút, chỉ dùng một lần. POST quản trị yêu cầu phiên xác thực, Origin phù hợp và CSRF token. Cookie Dashboard là HttpOnly và SameSite Strict. Mở trình duyệt từ POST đã xác thực, với URL ChatGPT cố định và hồ sơ Edge riêng dưới ACL Windows. Browser giữ thông tin đăng nhập và thực hiện đăng xuất qua ChatGPT.
+
+Tuyến Web mặc định trả 503 khi chưa có tích hợp đã cấp quyền. Mã `blockedWebProvider` không có HTTP client hoặc grant, catalog rỗng và không có đường fallback. Key của client và bearer MCP là hai bí mật riêng. Tài khoản SIWC nằm trong module opt-in với DPAPI và binding key theo tài khoản.
+
+Workspace harness cần `-provider manual`, root do người vận hành chọn và bearer MCP riêng. Mỗi capability gắn đúng request còn sống. Root được giữ bằng `os.Root` từ lúc khởi động; thư mục dữ liệu Gateway phải tách khỏi các workspace và các workspace không được lồng nhau. Key có scope bị từ chối khi tên cấu hình bị bỏ hoặc trỏ sang thư mục khác. Việc ghi cần quyền khởi động cho chính root đó và phê duyệt riêng trên Dashboard. Thao tác trùng đang chờ hoặc đã được duyệt bị chặn trước khi tạo thêm phê duyệt. Phê duyệt đang treo hết hiệu lực khi lượt kết thúc. Gateway Workspace Harness cung cấp công cụ file/Git. Launcher Claude Code chặn các tool chạy lệnh Windows native. Quyền native của các tool còn lại và phê duyệt của Gateway là hai phạm vi độc lập.
+
+Installer offline xác minh SHA-256 do người vận hành cung cấp và kiểm tra định dạng PE x64 trước khi đổi executable. Bản trước được giữ theo digest để phục hồi. Xác thực kênh phát hành từ xa và tunnel live còn mở. [Mô hình CWL](SECURITY.md) · [Mô hình upstream](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/docs/security-model.md).

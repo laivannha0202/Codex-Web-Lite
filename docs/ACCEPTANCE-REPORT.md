@@ -1,5 +1,11 @@
 # Nghiệm thu CWL 0.6.2-rc.1 · 2026-12-03
 
+## Nghiệm thu riêng của GPT Web Gateway V6 · 2026-12-06
+
+Đã chạy EXE Windows x64, dashboard launcher, HTTP smoke và fixture Claude
+Code. Golden Web Live `BLOCKED`. [Nghiệm thu V6](V5-ACCEPTANCE-REPORT.md) ·
+[Ma trận parity](V5-FEATURE-PARITY.md).
+
 ## Nghiệm thu riêng của GPT Web Gateway V2 · 2026-12-04
 
 Baseline `e39082589e0f5d0259b7ff766c167477b9e6e53b`, Windows amd64,

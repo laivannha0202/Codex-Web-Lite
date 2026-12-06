@@ -23,12 +23,12 @@ func TestPlanKeyCannotFollowAnAccountSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.mutateKey("create", "", "unverified"); err == nil {
+	if _, err := s.mutateKey("create", "", "unverified", ""); err == nil {
 		t.Fatal("issued a Plan key before verification")
 	}
 	models := []Model{{ID: "fixture-model"}}
 	p.activate("first", "fixture-model", models)
-	key, err := s.mutateKey("create", "", "first-account")
+	key, err := s.mutateKey("create", "", "first-account", "")
 	if err != nil {
 		t.Fatal(err)
 	}

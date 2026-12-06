@@ -18,7 +18,7 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 		opened <- target
 		return nil
 	}
-	options := runtimeOptions{address: "127.0.0.1:0", dataDir: dir, provider: "plan", timeout: time.Second, browser: browser}
+	options := runtimeOptions{address: "127.0.0.1:0", dataDir: dir, provider: defaultProvider, timeout: time.Second, browser: browser}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, options) }()
@@ -84,8 +84,9 @@ func TestRuntimeOwnsInstanceOnLoopback(t *testing.T) {
 		}
 		defer res.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte("Tài khoản ChatGPT")) ||
-			bytes.Contains(body, []byte(`type="password"`)) {
+		if err != nil || res.StatusCode != 200 || !bytes.Contains(body, []byte(`action="/admin/web"`)) ||
+			!bytes.Contains(body, []byte("AUTOMATIC_WEB_BACKEND_BLOCKED")) ||
+			bytes.Contains(body, []byte(`action="/admin/plan"`)) || bytes.Contains(body, []byte(`type="password"`)) {
 			t.Fatal("browser did not reach the authenticated Dashboard")
 		}
 	}

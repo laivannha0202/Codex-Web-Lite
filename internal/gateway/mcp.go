@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -11,7 +13,19 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/laivannha0202/codex-web-lite/internal/config"
 )
+
+const (
+	defaultMCPServer = "default"
+	maxMCPServers    = 8
+)
+
+type mcpEndpoint struct {
+	URL     string `json:"url"`
+	Enabled bool   `json:"enabled"`
+}
 
 // MCPManager discovers tools on one operator-configured loopback MCP server.
 // It holds no provider or workspace privileges.
@@ -24,6 +38,7 @@ type MCPManager struct {
 type MCPTool struct {
 	Name         string
 	ReadOnlyHint bool
+	Schema       string
 }
 
 func NewMCPManager(endpoint string) (*MCPManager, error) {
@@ -85,7 +100,72 @@ func (m *MCPManager) List(ctx context.Context) ([]MCPTool, error) {
 		if len(tools) == 128 || len(t.Name) > 128 {
 			return nil, errors.New("MCP tool catalog exceeds the display limit")
 		}
-		tools = append(tools, MCPTool{Name: t.Name, ReadOnlyHint: t.Annotations != nil && t.Annotations.ReadOnlyHint})
+		schema, err := json.MarshalIndent(t.InputSchema, "", "  ")
+		if err != nil || len(schema) > 8192 {
+			schema = []byte("Schema vượt giới hạn hiển thị.")
+		}
+		tools = append(tools, MCPTool{Name: t.Name, ReadOnlyHint: t.Annotations != nil && t.Annotations.ReadOnlyHint, Schema: string(schema)})
 	}
 	return tools, nil
+}
+
+// ConfigureMCP preserves the CLI's default endpoint slot, including `off`.
+func (s *Server) ConfigureMCP(endpoint string) error {
+	if endpoint == "" {
+		return s.changeMCP("remove", defaultMCPServer, "")
+	}
+	return s.changeMCP("save", defaultMCPServer, endpoint)
+}
+
+func (s *Server) changeMCP(action, name, endpoint string) error {
+	if !config.ValidName(name) {
+		return errors.New("invalid MCP server name")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.settings
+	next.MCPServers = maps.Clone(next.MCPServers)
+	if next.MCPServers == nil {
+		next.MCPServers = make(map[string]mcpEndpoint)
+	}
+	entry, exists := next.MCPServers[name]
+	switch action {
+	case "save":
+		if !exists && len(next.MCPServers) == maxMCPServers {
+			return errors.New("MCP server limit reached")
+		}
+		entry = mcpEndpoint{URL: endpoint, Enabled: !exists || entry.Enabled}
+	case "enable", "disable":
+		if !exists {
+			return errors.New("unknown MCP server")
+		}
+		entry.Enabled = action == "enable"
+	case "remove":
+		delete(next.MCPServers, name)
+	default:
+		return errors.New("unknown MCP server action")
+	}
+	var active *MCPManager
+	if action != "remove" {
+		manager, err := NewMCPManager(entry.URL)
+		if err != nil {
+			return err
+		}
+		if entry.Enabled {
+			active = manager
+		}
+		next.MCPServers[name] = entry
+	}
+	if err := s.changeSettings(next); err != nil {
+		return err
+	}
+	if previous := s.mcp[name]; previous != nil {
+		previous.http.CloseIdleConnections()
+	}
+	if active == nil {
+		delete(s.mcp, name)
+	} else {
+		s.mcp[name] = active
+	}
+	return nil
 }

@@ -57,7 +57,7 @@ func launchClaude(ctx context.Context, dir, bin, workspace, model, resume string
 	if err := checkClaudeModel(ctx, base, key, model); err != nil {
 		return err
 	}
-	args := []string{"--model", model}
+	args := []string{"--model", model, "--disallowedTools", "Bash", "PowerShell", "Monitor"}
 	if resume != "" {
 		args = append(args, "--resume", resume)
 	}
@@ -106,7 +106,8 @@ func claudeEnvironment(base, key, model string) []string {
 		case strings.HasPrefix(name, "ANTHROPIC_"), strings.HasPrefix(name, "CLAUDE_CODE_USE_"),
 			strings.HasPrefix(name, "CWL_PLAN_"), strings.HasPrefix(name, "GATEWAY_"),
 			name == "OPENAI_API_KEY", name == "HTTP_PROXY", name == "HTTPS_PROXY", name == "ALL_PROXY",
-			name == "MAX_THINKING_TOKENS", name == "ENABLE_TOOL_SEARCH":
+			name == "MAX_THINKING_TOKENS", name == "ENABLE_TOOL_SEARCH", name == "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+			name == "CLAUDE_CODE_SUBAGENT_MODEL", name == "CLAUDE_CODE_SUBAGENT_MODEL_FORCE":
 		default:
 			env = append(env, value)
 		}
@@ -114,5 +115,6 @@ func claudeEnvironment(base, key, model string) []string {
 	return append(env, "ANTHROPIC_BASE_URL="+base, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_MODEL="+model,
 		"ANTHROPIC_CUSTOM_MODEL_OPTION="+model, "MAX_THINKING_TOKENS=0", "ENABLE_TOOL_SEARCH=false",
 		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1")
+		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1", "CLAUDE_CODE_GATEWAY_HINT_HEADERS=1",
+		"CLAUDE_CODE_SUBAGENT_MODEL="+model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1")
 }

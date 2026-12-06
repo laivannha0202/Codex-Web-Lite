@@ -1,0 +1,8 @@
+# Tiếp tục Gateway V6
+
+1. Đọc `docs/PROGRESS.md`, tài liệu này và `V5-FEATURE-PARITY.md`. Kiểm tra `git status --short --branch` và diff. Hai file `baseline-native.jsonl` và `baseline-tests.jsonl` đã có trước thay đổi V6.
+2. Phần P0 còn mở là OpenAI cấp quyền cho một giao diện ChatGPT Web có contract model discovery, text/tool stream, tool round-trip, cancellation và billing có thể xác minh. Chỉ rà soát lại các hướng đã loại khi có thông tin mới về contract hoặc quyền. [Điều kiện chính xác](V5-UPSTREAM-AUDIT.md#điều-kiện-duy-nhất-của-automatic-web).
+3. Khi đường Web đã cấp quyền, chạy Golden trên Windows bằng `go run ./scripts/gateway-golden -dir <đường-dẫn-mới>` với Claude Code thật và model do người vận hành chọn. Giữ nguyên test gốc, lưu bằng chứng theo lượt và dùng `-verify` sau khi hoàn thành.
+4. Nhiều endpoint MCP và nhiều root Workspace Harness đã có. Tái hiện bằng `TestNamedHarnessPinsWorkspaceToClientKeyAndTurn` và `TestWorkspaceHarnessRequiresDashboardApprovalForEachWrite` trước khi sửa tiếp logic quyền.
+5. Hạng mục Full Harness tiếp theo là backend command Windows không phụ thuộc Codex. Chỉ quảng bá shell/build/test sau khi một command hợp lệ chạy được và các thử nghiệm xác nhận chặn đọc/ghi ngoài phạm vi, chặn mạng và dọn toàn bộ cây tiến trình khi hủy. Launcher Windows hiện chặn các shell tools native không có sandbox.
+6. Profile Edge qua Dashboard, update/rollback offline, fixture Claude Code gồm resume, subagent foreground và `/compact`, cùng benchmark cây Gateway/Edge có bằng chứng tại báo cáo cuối. Kiểm tra login/logout với tài khoản thật khi người vận hành tham gia. Auto-update nguồn có xác thực, compaction/agents qua Web live, ảnh/attachment và benchmark stack Web live vẫn mở. [Nghiệm thu](V5-ACCEPTANCE-REPORT.md).

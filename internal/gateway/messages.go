@@ -73,6 +73,28 @@ type messageRequest struct {
 	} `json:"output_config,omitempty"`
 }
 
+type nativeRequestHints struct {
+	Class      string `json:"class,omitempty"`
+	Compaction string `json:"compaction,omitempty"`
+}
+
+// Claude Code's optional hints are advisory metadata. Retain the documented
+// names only; these values do not grant authority or identify a session.
+func requestHints(headers http.Header) nativeRequestHints {
+	var hints nativeRequestHints
+	switch class := headers.Get("X-Claude-Code-Request-Class"); class {
+	case "main", "subagent", "workflow", "compaction", "auxiliary":
+		hints.Class = class
+	}
+	if hints.Class == "compaction" {
+		switch reason := headers.Get("X-Claude-Code-Compaction"); reason {
+		case "auto", "manual", "reactive":
+			hints.Compaction = reason
+		}
+	}
+	return hints
+}
+
 func object(raw json.RawMessage) bool {
 	return len(raw) > 0 && raw[0] == '{' && json.Valid(raw)
 }
@@ -207,7 +229,7 @@ func (r messageRequest) validate() error {
 func (r messageRequest) inference(headers http.Header) InferenceRequest {
 	system, _ := blocks(r.System)
 	request := InferenceRequest{Model: r.Model, System: system, Tools: r.Tools, ToolChoice: r.ToolChoice,
-		StopSequences: r.StopSequences, MaxTokens: r.MaxTokens,
+		StopSequences: r.StopSequences, MaxTokens: r.MaxTokens, NativeHints: requestHints(headers),
 		AnthropicVersion: headers.Get("Anthropic-Version"), AnthropicBeta: strings.Join(headers.Values("Anthropic-Beta"), ",")}
 	if r.OutputConfig != nil {
 		request.Effort = r.OutputConfig.Effort

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -12,6 +13,23 @@ import (
 	"testing"
 	"time"
 )
+
+func TestNativeRequestHintsRetainOnlyDocumentedValues(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("X-Claude-Code-Request-Class", "compaction")
+	headers.Set("X-Claude-Code-Compaction", "manual")
+	if got := requestHints(headers); got.Class != "compaction" || got.Compaction != "manual" {
+		t.Fatalf("native compaction hints were not recognized: %+v", got)
+	}
+	headers.Set("X-Claude-Code-Request-Class", "subagent")
+	if got := requestHints(headers); got.Class != "subagent" || got.Compaction != "" {
+		t.Fatalf("unexpected compaction flag on subagent: %+v", got)
+	}
+	headers.Set("X-Claude-Code-Request-Class", "untrusted-text")
+	if got := requestHints(headers); got != (nativeRequestHints{}) {
+		t.Fatalf("unknown client header entered history: %+v", got)
+	}
+}
 
 func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 	const addr = "127.0.0.1:8787"
@@ -58,7 +76,7 @@ func TestPersistentKeysAndInterruptedTurn(t *testing.T) {
 	if !valid(restarted, key) || len(restarted.history) != 1 || restarted.history[0].Status != "Interrupted" || len(restarted.manual.tasks) != 0 {
 		t.Fatal("restart failed to preserve the key and recover the interrupted turn")
 	}
-	if restarted.resolveModel("fixture-alias") != Route || len(restarted.catalog()) != 2 || restarted.mcp == nil {
+	if restarted.resolveModel("fixture-alias") != Route || len(restarted.catalog()) != 2 || restarted.mcp[defaultMCPServer] == nil {
 		t.Fatal("restart did not restore the alias and MCP endpoint")
 	}
 	// The old in-memory turn belongs to the simulated crashed server.

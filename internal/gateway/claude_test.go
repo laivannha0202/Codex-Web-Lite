@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,9 +170,28 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 	provider := &PlanProvider{store: store, slots: make(chan struct{}, 8), state: planState{
 		account: "fixture", model: fixtureModel, models: fixtureProvider{}.Models(), status: "VERIFIED", ctx: route, cancel: stopRoute,
 	}}
-	provider.open = func(_ context.Context, account string, req chatgptplan.ResponsesRequest) (planStream, error) {
+	type compactionFixtureKey struct{}
+	var compacted atomic.Bool
+	provider.open = func(ctx context.Context, account string, req chatgptplan.ResponsesRequest) (planStream, error) {
 		if account != "fixture" || req.Model != fixtureModel {
 			return nil, fmt.Errorf("unexpected fixture route")
+		}
+		serialized, _ := json.Marshal(req.Input)
+		if ctx.Value(compactionFixtureKey{}) == true {
+			compacted.Store(true)
+			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_COMPACT_SUMMARY"})
+		}
+		if bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_POST_COMPACT_REQUEST")) {
+			if !bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_COMPACT_SUMMARY")) {
+				return nil, fmt.Errorf("native session did not carry the fixture compaction summary")
+			}
+			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_AFTER_COMPACT"})
+		}
+		if bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_RESUME_REQUEST")) {
+			if !bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_COMPLETE")) {
+				return nil, fmt.Errorf("native resume did not carry the previous turn")
+			}
+			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_RESUMED"})
 		}
 		results := map[string]string{}
 		for _, entry := range req.Input {
@@ -179,6 +199,20 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 			if item["type"] == "function_call_output" {
 				results[item["call_id"].(string)] = item["output"].(string)
 			}
+		}
+		if output, ok := results["toolu_fixture_agent"]; ok {
+			if !strings.Contains(output, "GATEWAY_FIXTURE_CHILD_RESULT") {
+				return nil, fmt.Errorf("Agent did not return the foreground fixture child result")
+			}
+			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_AGENT_COMPLETE"})
+		}
+		if bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_AGENT_CHILD")) {
+			return scriptedBlocks(block{Type: "text", Text: "GATEWAY_FIXTURE_CHILD_RESULT"})
+		}
+		if bytes.Contains(serialized, []byte("GATEWAY_FIXTURE_AGENT_REQUEST")) {
+			return scriptedBlocks(call("toolu_fixture_agent", "Agent", map[string]string{
+				"description": "Check fixture workspace", "prompt": "GATEWAY_FIXTURE_AGENT_CHILD", "subagent_type": "general-purpose",
+			}))
 		}
 		observedTools := map[string]bool{}
 		for _, entry := range req.Tools {
@@ -250,6 +284,9 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 		} else {
 			observe("%s %s", r.Method, r.URL.Path)
 		}
+		if hints := requestHints(r.Header); hints.Class == "compaction" && hints.Compaction == "manual" {
+			r = r.WithContext(context.WithValue(r.Context(), compactionFixtureKey{}, true))
+		}
 		handler.ServeHTTP(w, r)
 	})}
 	go func() { _ = server.Serve(listener) }()
@@ -271,7 +308,9 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 			"MAX_THINKING_TOKENS=0", "ENABLE_TOOL_SEARCH=false",
 			"ANTHROPIC_BASE_URL="+base, "ANTHROPIC_AUTH_TOKEN="+key, "ANTHROPIC_MODEL="+fixtureModel,
 			"ANTHROPIC_CUSTOM_MODEL_OPTION="+fixtureModel, "CLAUDE_CODE_MAX_CONTEXT_TOKENS=100000",
-			"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1")
+			"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1", "CLAUDE_CODE_GATEWAY_HINT_HEADERS=1",
+			"CLAUDE_CODE_SUBAGENT_MODEL="+fixtureModel, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1",
+			"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
 		if bash := os.Getenv("GATEWAY_CLAUDE_BASH"); bash != "" {
 			cmd.Env = append(cmd.Env, "CLAUDE_CODE_GIT_BASH_PATH="+bash)
 		}
@@ -283,7 +322,7 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 	}
 	t.Logf("%s using a loopback fixture provider", bytes.TrimSpace(version))
 	output, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
-		"--no-session-persistence", "--permission-mode", "default", "--max-turns", "8", "--output-format", "json",
+		"--permission-mode", "default", "--max-turns", "8", "--output-format", "json",
 		"--tools", "Read,Write,Bash", "--allowedTools", "Read", "Write", "Bash(go test ./...)", mcpTool,
 		"--", "Fix the failing sum function, run Go tests, then report the result.")
 	if err != nil || !bytes.Contains(output, []byte("GATEWAY_FIXTURE_COMPLETE")) {
@@ -301,6 +340,29 @@ func TestClaudeCodeFixtureCodingTask(t *testing.T) {
 	}
 	if result.SessionID == "" || result.Result != "GATEWAY_FIXTURE_COMPLETE" || result.IsError {
 		t.Fatal("Claude Code did not report a completed native session")
+	}
+	resumed, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
+		"--permission-mode", "default", "--max-turns", "2", "--output-format", "json", "--resume", result.SessionID,
+		"--", "GATEWAY_FIXTURE_RESUME_REQUEST")
+	if err != nil || !bytes.Contains(resumed, []byte("GATEWAY_FIXTURE_RESUMED")) {
+		t.Fatalf("Claude Code did not resume the fixture: %v: %s", err, strings.ReplaceAll(string(resumed), key, "[redacted]"))
+	}
+	agentResult, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
+		"--no-session-persistence", "--permission-mode", "default", "--max-turns", "5", "--output-format", "json",
+		"--tools", "Agent,Read", "--allowedTools", "Agent", "Read", "--", "GATEWAY_FIXTURE_AGENT_REQUEST")
+	if err != nil || !bytes.Contains(agentResult, []byte("GATEWAY_FIXTURE_AGENT_COMPLETE")) {
+		t.Fatalf("Claude Code did not complete the foreground subagent fixture: %v: %s", err, strings.ReplaceAll(string(agentResult), key, "[redacted]"))
+	}
+	compactResult, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
+		"--permission-mode", "default", "--output-format", "json", "--resume", result.SessionID, "--", "/compact")
+	if err != nil || !compacted.Load() {
+		t.Fatalf("Claude Code did not request native compaction: %v: %s", err, strings.ReplaceAll(string(compactResult), key, "[redacted]"))
+	}
+	afterCompact, err := run("--print", "--model", fixtureModel, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcpConfig,
+		"--permission-mode", "default", "--max-turns", "2", "--output-format", "json", "--resume", result.SessionID,
+		"--", "GATEWAY_FIXTURE_POST_COMPACT_REQUEST")
+	if err != nil || !bytes.Contains(afterCompact, []byte("GATEWAY_FIXTURE_AFTER_COMPACT")) {
+		t.Fatalf("Claude Code did not carry forward the fixture compaction: %v: %s", err, strings.ReplaceAll(string(afterCompact), key, "[redacted]"))
 	}
 	saved, err := os.ReadFile(filepath.Join(root, "add.go"))
 	if err != nil || string(saved) != fixed {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
+	"github.com/laivannha0202/codex-web-lite/internal/config"
+	"github.com/laivannha0202/codex-web-lite/internal/mcpserver"
 	"github.com/laivannha0202/codex-web-lite/internal/workspace"
 )
 
@@ -18,6 +22,22 @@ type readHarness struct {
 	provider  *manualProvider
 	workspace *workspace.Workspace
 }
+
+const defaultHarnessWorkspace = "default"
+
+type harnessWorkspace struct {
+	root  *workspace.Workspace
+	scope string
+	write bool
+}
+
+// HarnessRoot is a directory and its operator-selected write policy.
+type HarnessRoot struct {
+	Path  string
+	Write bool
+}
+
+type harnessWorkspaceKey struct{}
 
 type taskInput struct {
 	Turn string `json:"turn" jsonschema:"the capability in the administrator's handoff prompt"`
@@ -36,32 +56,48 @@ type deliverInput struct {
 // EnableReadHarness selects Gateway-owned file reads in place of client tools.
 // The workspace and independent MCP credential are supplied by the operator.
 func (s *Server) EnableReadHarness(root, credential string) (func() error, error) {
-	if s.manual == nil || len(credential) < 32 || len(credential) > 1024 {
-		return nil, errors.New("Gateway read harness requires manual handoff and an independent MCP credential of 32–1024 bytes")
+	return s.enableHarness(root, credential, false, false, nil)
+}
+
+// EnableWorkspaceHarness reuses the turn-bound MCP catalog. The operator can
+// opt into writes and approves each mutation from the authenticated Dashboard.
+func (s *Server) EnableWorkspaceHarness(root, credential string, write bool) (func() error, error) {
+	return s.EnableNamedWorkspaceHarness(root, credential, write, nil)
+}
+
+// EnableNamedWorkspaceHarness admits a default root and additional roots.
+// Additional roots are selected through local API keys issued in Web Admin.
+func (s *Server) EnableNamedWorkspaceHarness(root, credential string, write bool, named map[string]HarnessRoot) (func() error, error) {
+	return s.enableHarness(root, credential, true, write, named)
+}
+
+func (s *Server) enableHarness(root, credential string, full, write bool, named map[string]HarnessRoot) (func() error, error) {
+	if s.manual == nil || s.harness != nil || len(credential) < 32 || len(credential) > 1024 {
+		return nil, errors.New("Gateway harness requires manual handoff and an independent MCP credential of 32–1024 bytes")
 	}
-	root, err := filepath.Abs(root)
+	roots, err := s.openHarnessRoots(HarnessRoot{Path: root, Write: write}, named)
 	if err != nil {
 		return nil, err
 	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, err
-	}
-	if s.statePath != "" {
-		data, err := filepath.EvalSymlinks(filepath.Dir(s.statePath))
-		if err != nil {
-			return nil, err
-		}
-		if within(root, data) || within(data, root) {
-			return nil, errors.New("Gateway data directory must stay separate from the read harness workspace")
-		}
-	}
-	w, err := workspace.Open(root, workspace.Policy{})
-	if err != nil {
-		return nil, err
-	}
+	w := roots[defaultHarnessWorkspace].root
 	harness := &readHarness{provider: s.manual, workspace: w}
-	peer := harness.server()
+	var peer *mcp.Server
+	if full {
+		anyWrite := write
+		for _, scope := range roots {
+			anyWrite = anyWrite || scope.write
+		}
+		if anyWrite {
+			s.harnessApprovals = approval.NewSilent()
+		}
+		peer = mcpserver.NewConnServer(harness, s.harnessApprovals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: anyWrite})
+		peer.RemoveTools("run_command", "run_build", "run_tests")
+		if !anyWrite {
+			peer.RemoveTools("write_file", "apply_patch")
+		}
+	} else {
+		peer = harness.server()
+	}
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return peer },
 		&mcp.StreamableHTTPOptions{Stateless: true})
 	expected := sha256.Sum256([]byte(credential))
@@ -78,14 +114,86 @@ func (s *Server) EnableReadHarness(root, credential string) (func() error, error
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			http.Error(w, "Gateway read harness is busy", http.StatusTooManyRequests)
+			http.Error(w, "Gateway harness is busy", http.StatusTooManyRequests)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		stream.ServeHTTP(w, r)
 	})
-	s.manual.readHarness = true
-	return w.Close, nil
+	s.manual.readHarness, s.manual.fullHarness = !full, full
+	if full {
+		s.harnessRoots = roots
+		s.manual.defaultWorkspace = roots[defaultHarnessWorkspace]
+	}
+	return func() error {
+		if s.harnessApprovals != nil {
+			s.harnessApprovals.Close()
+		}
+		return closeHarnessRoots(roots)
+	}, nil
+}
+
+func (s *Server) openHarnessRoots(root HarnessRoot, named map[string]HarnessRoot) (map[string]harnessWorkspace, error) {
+	if len(named) > 7 {
+		return nil, errors.New("Gateway harness supports up to eight workspace roots")
+	}
+	paths := map[string]HarnessRoot{defaultHarnessWorkspace: root}
+	for name, entry := range named {
+		if name == defaultHarnessWorkspace || !config.ValidName(name) || !filepath.IsAbs(entry.Path) {
+			return nil, errors.New("invalid named workspace; use a unique name and an absolute directory")
+		}
+		paths[name] = entry
+	}
+	var data string
+	if s.statePath != "" {
+		var err error
+		data, err = filepath.EvalSymlinks(filepath.Dir(s.statePath))
+		if err != nil {
+			return nil, err
+		}
+	}
+	roots := make(map[string]harnessWorkspace, len(paths))
+	for name, config := range paths {
+		entry, err := openHarnessRoot(config, data, roots)
+		if err != nil {
+			return nil, errors.Join(err, closeHarnessRoots(roots))
+		}
+		roots[name] = entry
+	}
+	return roots, nil
+}
+
+func openHarnessRoot(config HarnessRoot, data string, existing map[string]harnessWorkspace) (harnessWorkspace, error) {
+	abs, err := filepath.Abs(config.Path)
+	if err != nil {
+		return harnessWorkspace{}, err
+	}
+	root, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return harnessWorkspace{}, err
+	}
+	if data != "" && (within(root, data) || within(data, root)) {
+		return harnessWorkspace{}, errors.New("Gateway data directory must stay separate from the harness workspace")
+	}
+	for _, entry := range existing {
+		if within(entry.root.Root, root) || within(root, entry.root.Root) {
+			return harnessWorkspace{}, errors.New("Gateway harness workspace roots must not overlap")
+		}
+	}
+	w, err := workspace.Open(root, workspace.Policy{})
+	if err != nil {
+		return harnessWorkspace{}, err
+	}
+	scope := sha256.Sum256([]byte(w.Root))
+	return harnessWorkspace{root: w, scope: hex.EncodeToString(scope[:]), write: config.Write}, nil
+}
+
+func closeHarnessRoots(roots map[string]harnessWorkspace) error {
+	var err error
+	for _, entry := range roots {
+		err = errors.Join(err, entry.root.Close())
+	}
+	return err
 }
 
 func within(root, path string) bool {
@@ -100,11 +208,60 @@ func (h *readHarness) lookup(ctx context.Context, handle string) (*task, error) 
 	h.provider.mu.Lock()
 	defer h.provider.mu.Unlock()
 	for _, t := range h.provider.tasks {
-		if t.capability == handle && t.context.Err() == nil {
+		if subtle.ConstantTimeCompare([]byte(t.capability), []byte(handle)) == 1 && t.context.Err() == nil {
 			return t, nil
 		}
 	}
 	return nil, errors.New("task capability expired or was not issued to this task")
+}
+
+func (h *readHarness) Bind(ctx context.Context, handle string) (mcpserver.Turn, bool) {
+	t, err := h.lookup(ctx, handle)
+	if err != nil || t.workspace.root == nil {
+		return mcpserver.Turn{}, false
+	}
+	return mcpserver.Turn{
+		Handle: handle, Task: t.ID, Root: t.workspace.root.Root, Context: t.toolsCtx,
+		Policy: workspace.Policy{Write: t.workspace.write}, OpenWorkspace: t.workspace.root.OpenSession,
+		ClaimMutation: func(digest string) (func(bool), bool) {
+			h.provider.mu.Lock()
+			defer h.provider.mu.Unlock()
+			_, replay := t.mutations[digest]
+			if h.provider.tasks[t.ID] != t || t.context.Err() != nil || replay || len(t.mutations) >= 128 {
+				return nil, false
+			}
+			t.mutations[digest] = struct{}{}
+			return func(accepted bool) {
+				if !accepted {
+					h.provider.mu.Lock()
+					delete(t.mutations, digest)
+					h.provider.mu.Unlock()
+				}
+			}, true
+		},
+	}, true
+}
+
+func (h *readHarness) TaskPrompt(handle string) (string, error) {
+	t, err := h.lookup(context.Background(), handle)
+	if err != nil {
+		return "", err
+	}
+	return t.input, nil
+}
+
+func (h *readHarness) Deliver(handle, text string) error {
+	t, err := h.lookup(context.Background(), handle)
+	if err != nil {
+		return err
+	}
+	if len(text) > maxBody || strings.TrimSpace(text) == "" {
+		return errors.New("expected a bounded text reply")
+	}
+	if !h.provider.complete(t, handoffResult{blocks: []block{{Type: "text", Text: text}}}) {
+		return errors.New("task already ended")
+	}
+	return nil
 }
 
 func (h *readHarness) server() *mcp.Server {
@@ -112,11 +269,14 @@ func (h *readHarness) server() *mcp.Server {
 	readonly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(peer, &mcp.Tool{Name: "task_context", Annotations: readonly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, p taskInput) (*mcp.CallToolResult, any, error) {
-			t, err := h.lookup(ctx, p.Turn)
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			prompt, err := h.TaskPrompt(p.Turn)
 			if err != nil {
 				return nil, nil, err
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: t.input}}}, nil, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: prompt}}}, nil, nil
 		})
 	mcp.AddTool(peer, &mcp.Tool{Name: "read_file", Annotations: readonly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, p readInput) (*mcp.CallToolResult, workspace.ReadFileResult, error) {
@@ -134,15 +294,11 @@ func (h *readHarness) server() *mcp.Server {
 		})
 	mcp.AddTool(peer, &mcp.Tool{Name: "task_deliver"},
 		func(ctx context.Context, _ *mcp.CallToolRequest, p deliverInput) (*mcp.CallToolResult, any, error) {
-			t, err := h.lookup(ctx, p.Turn)
-			if err != nil {
+			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			if len(p.Text) > maxBody || strings.TrimSpace(p.Text) == "" {
-				return nil, nil, errors.New("expected a bounded text reply")
-			}
-			if !h.provider.complete(t, handoffResult{blocks: []block{{Type: "text", Text: p.Text}}}) {
-				return nil, nil, errors.New("task already ended")
+			if err := h.Deliver(p.Turn, p.Text); err != nil {
+				return nil, nil, err
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Delivered to the waiting Gateway request."}}}, nil, nil
 		})

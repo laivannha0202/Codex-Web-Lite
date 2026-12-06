@@ -1,5 +1,12 @@
 # Upstream research and compatibility ledger
 
+## Standalone Gateway V6
+
+Upstream HEAD and release v6.2.1 both resolve to
+`7e18e5217b468393b84dbd648fb26def90f468f1`. See the
+[V6 source audit](V5-UPSTREAM-AUDIT.md) and [parity matrix](V5-FEATURE-PARITY.md)
+for the default Web route, optional SIWC, Claude Code fixture, and live blockers.
+
 ## Standalone Gateway V2
 
 The reference tag `v6.2.1` resolves to

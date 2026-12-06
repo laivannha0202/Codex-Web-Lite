@@ -5,9 +5,12 @@ import (
 	"html/template"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/laivannha0202/codex-web-lite/internal/approval"
 )
 
 var page = template.Must(template.New("admin").Parse(`{{define "csrf"}}<input type="hidden" name="csrf" value="{{.}}">{{end}}<!doctype html>
@@ -28,6 +31,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 {{if .Authorized}}
 <div class="layout"><nav aria-label="Quản trị">
 <a href="#overview">Tổng quan</a><a href="#models">Models</a><a href="#keys">API Keys</a>
+<a href="#chatgpt-web">ChatGPT Web</a>
 {{if .Plan}}<a href="#accounts">Tài khoản ChatGPT</a>{{end}}
 {{if .Manual}}<a href="#tasks">Handoff</a>{{end}}<a href="#mcp">MCP</a>
 <a href="#activity">Hoạt động</a><a href="#integration">Claude Code</a>
@@ -36,14 +40,25 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 <section id="overview"><h2>Tổng quan</h2>
 <dl><dt>Provider</dt><dd><code>{{.Capabilities.Mode}}</code></dd>
 <dt>Quyền inference</dt><dd>{{.Capabilities.Authorization}}</dd>
-<dt>Thực thi tool</dt><dd>{{if .Capabilities.GatewayReadHarness}}Gateway Read Harness qua MCP{{else}}Claude Code Native Harness{{end}}</dd>
+<dt>Thực thi tool</dt><dd>{{if .Capabilities.GatewayHarness}}Gateway Workspace Harness qua MCP{{else if .Capabilities.GatewayReadHarness}}Gateway Read Harness qua MCP{{else if .Route}}Claude Code Native Harness{{else}}Chưa khả dụng{{end}}</dd>
 <dt>Nhận thêm yêu cầu</dt><dd>{{if .Ready}}Có{{else}}Chưa sẵn sàng{{end}}</dd>
 <dt>Token count</dt><dd>{{.Capabilities.TokenCounting}}</dd></dl>
 {{if .CanStop}}<form method="post" action="/admin/stop">{{template "csrf" .CSRF}}<button name="action" value="stop">Thoát Gateway</button>
 {{if .CanRestart}}<button name="action" value="restart">Khởi động lại</button>{{end}}</form>{{end}}</section>
+<section id="chatgpt-web"><h2>ChatGPT Web</h2>
+{{if .WebProfile}}
+<form method="post" action="/admin/web">{{template "csrf" .CSRF}}<button>Mở ChatGPT Web trong hồ sơ riêng</button></form>
+<p>Đăng nhập hoặc chọn <strong>Đăng xuất</strong> trong menu tài khoản của ChatGPT. Edge quản lý và duy trì phiên trong hồ sơ riêng này.</p>
+{{if .WebError}}<p role="alert">{{.WebError}}</p>{{end}}
+{{else}}
+<p><a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Đăng nhập ChatGPT Web</a></p>
+<p>Đăng nhập, đổi tài khoản và đăng xuất trong ChatGPT. Phiên đăng nhập do hồ sơ trình duyệt quản lý.</p>
+{{end}}
+{{if .WebBlocked}}<p><code>{{.Capabilities.Authorization}}</code> · Chưa có tích hợp được cấp quyền để gửi yêu cầu suy luận tự động.</p>{{end}}
+</section>
 {{if .Plan}}<section id="accounts"><h2>Tài khoản ChatGPT</h2>
 {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-<form method="post" action="/admin/plan">{{template "csrf" .CSRF}}<button name="action" value="add">Đăng nhập với ChatGPT</button></form>
+<form method="post" action="/admin/plan">{{template "csrf" .CSRF}}<button name="action" value="add">Cấp quyền ChatGPT Plan (SIWC)</button></form>
 {{range .Plan.Accounts}}<form method="post" action="/admin/plan">{{template "csrf" $.CSRF}}
 <input type="hidden" name="account" value="{{.Label}}">
 <p>{{.Label}} {{if .PlanEnabled}}· Đã cấp scope Plan{{end}}</p>
@@ -68,6 +83,7 @@ table{text-align:left;border-collapse:collapse;width:100%}td,th{padding:.4rem;bo
 </section>
 <section id="integration"><h2>Claude Code</h2>
 <label>Base URL<input readonly type="text" value="{{.Base}}"></label>
+{{if .Route}}
 <label>Model Name<input readonly type="text" value="{{.Route}}"></label>
 <details><summary>Cấu hình PowerShell</summary>
 <textarea readonly rows="5">$env:ANTHROPIC_BASE_URL = '{{.Base}}'
@@ -84,14 +100,18 @@ read -rs -p 'API key của Gateway: ' ANTHROPIC_AUTH_TOKEN
 export ANTHROPIC_AUTH_TOKEN MAX_THINKING_TOKENS=0 CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
 export ANTHROPIC_CUSTOM_MODEL_OPTION="$ANTHROPIC_MODEL"
 claude --model "$ANTHROPIC_MODEL"</textarea></details>
+{{else}}<p>Chưa có model khả dụng cho Claude Code trên tuyến này.</p>{{end}}
 </section>
 <section id="keys"><h2>API Keys</h2>
 {{if .Key}}<label>API key mới
 <input type="text" value="{{.Key}}" size="52" readonly autocomplete="off"></label>
 <p>Lưu khóa ngay. Khóa chỉ hiện một lần.</p>{{end}}
-<form method="post" action="/admin/keys">{{template "csrf" .CSRF}}<label>Tên khóa <input name="name" maxlength="80"></label><button name="action" value="create">Tạo API key</button></form>
+<form method="post" action="/admin/keys">{{template "csrf" .CSRF}}<label>Tên khóa <input name="name" maxlength="80"></label>
+{{if .Workspaces}}<label>Workspace <select name="workspace"><option value="default">default</option>
+{{range .Workspaces}}{{if ne . "default"}}<option value="{{.}}">{{.}}</option>{{end}}{{end}}</select></label>{{end}}
+<button name="action" value="create">Tạo API key</button></form>
 {{range .Keys}}<form method="post" action="/admin/keys">{{template "csrf" $.CSRF}}<input type="hidden" name="id" value="{{.ID}}">
-<code>{{.ID}}</code>{{if .Account}} · {{.Account}}{{end}} <label>Tên khóa <input name="name" value="{{.Name}}" maxlength="80"></label>
+<code>{{.ID}}</code>{{if .Account}} · {{.Account}}{{end}}{{if .Workspace}} · Workspace <code>{{.Workspace}}</code>{{end}} <label>Tên khóa <input name="name" value="{{.Name}}" maxlength="80"></label>
 <button name="action" value="rename">Đổi tên</button> <button name="action" value="rotate">Thay khóa</button>
 <button name="action" value="revoke">Thu hồi</button></form>{{end}}
 </section>
@@ -108,14 +128,31 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 </section>{{end}}
 <section id="mcp"><h2>MCP</h2>
 {{if .Capabilities.GatewayReadHarness}}<p>Gateway Read Harness · <code>{{.Base}}/mcp</code></p>{{end}}
-<form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}<label>Endpoint loopback <input name="endpoint" value="{{.MCPURL}}" placeholder="http://127.0.0.1:8765/mcp"></label>
-<button name="action" value="save">Lưu endpoint</button></form>
-{{if .MCP}}<form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}<button>Kiểm tra danh sách công cụ</button></form>
-{{if .MCPChecked}}<p>{{.MCPStatus}}</p>{{range .Tools}}<p><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</p>{{end}}{{end}}
-{{else}}<p>Chưa cấu hình MCP.</p>{{end}}</section>
+{{if .Capabilities.GatewayHarness}}<p>Gateway Workspace Harness · <code>{{.Base}}/mcp</code></p>{{end}}
+{{if .CanApprove}}
+<h3>Phê duyệt thay đổi workspace</h3>
+{{range .Approvals}}<form method="post" action="/admin/harness/approval">{{template "csrf" $.CSRF}}
+<input name="id" type="hidden" value="{{.ID}}">
+<p><code>{{.Tool}}</code> · {{.Workspace}} · {{.Detail}}</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Preview}}</pre>
+<button name="action" value="deny">Từ chối</button> <button name="action" value="allow">Cho phép lần này</button></form>
+{{else}}<p>Chưa có yêu cầu phê duyệt.</p>{{end}}
+<form method="get" action="/#mcp"><button>Làm mới phê duyệt</button></form>{{end}}
+<form action="/admin/mcp" method="post">{{template "csrf" .CSRF}}
+<label>Tên server <input name="name" maxlength="64" required></label>
+<label>Endpoint loopback <input name="endpoint" placeholder="http://127.0.0.1:8765/mcp" required></label>
+<button name="action" value="save">Lưu server</button></form>
+{{range $name, $server := .MCPServers}}<form action="/admin/mcp" method="post">{{template "csrf" $.CSRF}}
+<input name="name" type="hidden" value="{{$name}}">
+<p><code>{{$name}}</code> · <code>{{$server.URL}}</code> · {{if $server.Enabled}}Đã bật{{else}}Đã tắt{{end}}</p>
+{{if $server.Enabled}}<button name="action" value="inspect">Kiểm tra công cụ</button> <button name="action" value="disable">Tắt</button>{{else}}<button name="action" value="enable">Bật</button>{{end}}
+<button name="action" value="remove">Gỡ cấu hình</button></form>
+{{else}}<p>Chưa cấu hình MCP.</p>{{end}}
+{{if .MCPStatus}}<p role="status">{{.MCPStatus}}</p>{{end}}
+{{range .Tools}}<details><summary><code>{{.Name}}</code>{{if .ReadOnlyHint}} · read-only hint{{end}}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{.Schema}}</pre></details>{{end}}
+</section>
 <section id="activity"><h2>Hoạt động</h2>
 <h3>Yêu cầu gần đây</h3><table><thead><tr><th>Model</th><th>Trạng thái</th><th>Bắt đầu</th></tr></thead><tbody>
-{{range .History}}<tr><td>{{.Model}}</td><td>{{.Status}}</td><td>{{.Started.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có yêu cầu.</td></tr>{{end}}</tbody></table>
+{{range .History}}<tr><td>{{.Model}}{{if .Class}} · {{.Class}}{{end}}{{if .Compaction}} ({{.Compaction}}){{end}}</td><td>{{.Status}}</td><td>{{.Started.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có yêu cầu.</td></tr>{{end}}</tbody></table>
 <h3>Thay đổi API key</h3><table><thead><tr><th>Key ID</th><th>Thao tác</th><th>Thời gian</th></tr></thead><tbody>
 {{range .Audit}}<tr><td><code>{{.ID}}</code></td><td>{{.Action}}</td><td>{{.At.Format "2006-01-02 15:04:05 MST"}}</td></tr>{{else}}<tr><td colspan="3">Chưa có thay đổi.</td></tr>{{end}}</tbody></table>
 </section></main></div>
@@ -124,23 +161,29 @@ claude --model "$ANTHROPIC_MODEL"</textarea></details>
 {{end}}</body></html>`))
 
 type adminPage struct {
-	Authorized                              bool
-	CSRF                                    string
-	Base, Route, Key, Error                 string
-	PowerShellModel, BashModel              string
-	Keys                                    []apiKey
-	Tasks                                   []*task
-	Capabilities                            ProviderCapabilities
-	Models                                  []Model
-	Plan                                    *planAdminView
-	Manual, Ready, MCP, MCPChecked, CanStop bool
-	CanRestart                              bool
-	MCPStatus                               string
-	MCPURL                                  string
-	Aliases                                 map[string]string
-	Tools                                   []MCPTool
-	Audit                                   []activity
-	History                                 []taskRecord
+	Authorized                 bool
+	CSRF                       string
+	Base, Route, Key, Error    string
+	PowerShellModel, BashModel string
+	Keys                       []apiKey
+	Tasks                      []*task
+	Capabilities               ProviderCapabilities
+	Models                     []Model
+	Plan                       *planAdminView
+	WebBlocked                 bool
+	WebProfile                 bool
+	WebError                   string
+	Manual, Ready, CanStop     bool
+	CanRestart                 bool
+	CanApprove                 bool
+	Approvals                  []approval.Request
+	MCPStatus                  string
+	MCPServers                 map[string]mcpEndpoint
+	Aliases                    map[string]string
+	Workspaces                 []string
+	Tools                      []MCPTool
+	Audit                      []activity
+	History                    []taskRecord
 }
 
 func (s *Server) adminSession(r *http.Request) string {
@@ -166,6 +209,8 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 		// other origins. Bootstrap and OAuth callback keep no-referrer.
 		w.Header().Set("Referrer-Policy", "same-origin")
 		view.Capabilities, view.Models = s.provider.Capabilities(), s.provider.Models()
+		view.WebBlocked = s.blockedWeb()
+		view.WebProfile = s.openWebProfile != nil
 		if plan, ok := s.provider.(*PlanProvider); ok {
 			view.Plan = plan.adminView()
 		}
@@ -176,9 +221,14 @@ func (s *Server) renderAdminView(w http.ResponseWriter, r *http.Request, status 
 		view.BashModel = "'" + strings.ReplaceAll(view.Route, "'", "'\\''") + "'"
 		view.Manual, view.CanStop = s.manual != nil, s.stop != nil
 		view.CanRestart = s.restart != nil
+		if s.harnessApprovals != nil {
+			view.CanApprove = true
+			view.Approvals = s.harnessApprovals.List()
+		}
 		s.mu.Lock()
-		view.MCP, view.MCPURL = s.mcp != nil, s.settings.MCPURL
+		view.MCPServers = maps.Clone(s.settings.MCPServers)
 		view.Aliases = maps.Clone(s.settings.Aliases)
+		view.Workspaces = slices.Sorted(maps.Keys(s.harnessRoots))
 		for _, id := range s.keys {
 			view.Keys = append(view.Keys, id)
 		}
@@ -213,23 +263,32 @@ func (s *Server) adminMCP(w http.ResponseWriter, r *http.Request) {
 	if !s.adminForm(w, r, 4096) {
 		return
 	}
-	if r.PostForm.Get("action") == "save" {
-		if err := s.ConfigureMCP(strings.TrimSpace(r.PostForm.Get("endpoint"))); err != nil {
-			s.renderAdminView(w, r, 400, adminPage{MCPChecked: true, MCPStatus: "Endpoint không hợp lệ hoặc không lưu được cấu hình."})
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	if name == "" {
+		name = defaultMCPServer
+	}
+	action := r.PostForm.Get("action")
+	if action != "inspect" && action != "" {
+		endpoint := strings.TrimSpace(r.PostForm.Get("endpoint"))
+		if action == "save" && endpoint == "" && r.PostForm.Get("name") == "" {
+			action = "remove"
+		}
+		if err := s.changeMCP(action, name, endpoint); err != nil {
+			s.renderAdminView(w, r, 400, adminPage{MCPStatus: "Không lưu được cấu hình MCP. Kiểm tra tên, endpoint loopback và giới hạn số server."})
 			return
 		}
 		http.Redirect(w, r, "/#mcp", http.StatusSeeOther)
 		return
 	}
 	s.mu.Lock()
-	manager := s.mcp
+	manager := s.mcp[name]
 	s.mu.Unlock()
 	if manager == nil {
-		http.NotFound(w, r)
+		s.renderAdminView(w, r, http.StatusNotFound, adminPage{MCPStatus: "Server MCP chưa được bật."})
 		return
 	}
 	list, err := manager.List(r.Context())
-	view := adminPage{MCPChecked: true, Tools: list, MCPStatus: "Đã nhận danh sách tool."}
+	view := adminPage{Tools: list, MCPStatus: "Đã nhận danh sách công cụ từ " + name + "."}
 	if err != nil {
 		view.MCPStatus = "Không lấy được danh sách tool từ endpoint đã cấu hình."
 	}
@@ -247,6 +306,30 @@ func (s *Server) adminModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/#models", http.StatusSeeOther)
+}
+
+func (s *Server) adminHarnessApproval(w http.ResponseWriter, r *http.Request) {
+	if !s.adminForm(w, r, 4096) {
+		return
+	}
+	if s.harnessApprovals == nil {
+		http.NotFound(w, r)
+		return
+	}
+	decision := approval.Denied
+	switch r.PostForm.Get("action") {
+	case "allow":
+		decision = approval.Approved
+	case "deny":
+	default:
+		http.Error(w, "invalid approval action", http.StatusBadRequest)
+		return
+	}
+	if !s.harnessApprovals.Decide(r.PostForm.Get("id"), decision) {
+		http.Error(w, "approval is no longer waiting", http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, "/#mcp", http.StatusSeeOther)
 }
 
 func (s *Server) adminStop(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +397,7 @@ func (s *Server) adminKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid key action", http.StatusBadRequest)
 		return
 	}
-	key, err := s.mutateKey(action, r.PostForm.Get("id"), name)
+	key, err := s.mutateKey(action, r.PostForm.Get("id"), name, r.PostForm.Get("workspace"))
 	if err != nil {
 		failure := providerError(err)
 		http.Error(w, failure.Detail, failure.Status)

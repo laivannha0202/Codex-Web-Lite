@@ -25,6 +25,248 @@ func (b fixtureBearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+func TestWorkspaceHarnessRequiresDashboardApprovalForEachWrite(t *testing.T) {
+	root := t.TempDir()
+	listener := httptest.NewUnstartedServer(nil)
+	s, err := New(listener.Listener.Addr().String(), fixtureBootstrapKey, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential := token()
+	closeHarness, err := s.EnableWorkspaceHarness(root, credential, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeHarness() })
+	listener.Config.Handler = s.Handler()
+	listener.Start()
+	t.Cleanup(listener.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "workspace-harness-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: listener.URL + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: fixtureBearer(credential)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	listed := map[string]bool{}
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed[tool.Name] = true
+	}
+	for _, name := range []string{"workspace_status", "list_files", "read_file", "search_files", "git_status", "git_diff", "apply_patch", "write_file", "create_file", "task_context", "task_deliver"} {
+		if !listed[name] {
+			t.Errorf("missing tool %s", name)
+		}
+	}
+	for _, name := range []string{"run_command", "run_build", "run_tests"} {
+		if listed[name] {
+			t.Errorf("unexpected command tool %s", name)
+		}
+	}
+	turn, err := s.manual.Open(ctx, InferenceRequest{Model: Route})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Close()
+	task := s.manual.tasks[turn.ID()]
+	cookie := fixtureAdminCookie(t, s)
+	attempt := func(tool, path, content string) <-chan error {
+		result := make(chan error, 1)
+		go func() {
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]any{
+				"turn": task.capability, "path": path, "content": content, "parent_dirs": true,
+			}})
+			if err == nil && res.IsError {
+				err = os.ErrPermission
+			}
+			result <- err
+		}()
+		return result
+	}
+	awaitApproval := func() string {
+		t.Helper()
+		for ctx.Err() == nil {
+			if pending := s.harnessApprovals.List(); len(pending) == 1 {
+				return pending[0].ID
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("the mutation did not ask the operator")
+		return ""
+	}
+	decision := func(id, action string, cookie *http.Cookie) int {
+		return form(t, s, "/admin/harness/approval", cookie, url.Values{"id": {id}, "action": {action}}, s.origin).Code
+	}
+	const target = "new/file.txt"
+	reply := attempt("write_file", target, "approved text")
+	id := awaitApproval()
+	if got := decision(id, "allow", nil); got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated decision returned %d", got)
+	}
+	if err := <-attempt("write_file", target, "approved text"); err != os.ErrPermission || len(s.harnessApprovals.List()) != 1 {
+		t.Fatal("an identical in-flight write created a second approval")
+	}
+	if got := decision(id, "deny", cookie); got != http.StatusSeeOther || <-reply == nil {
+		t.Fatal("denied mutation did not fail")
+	}
+	if _, err := os.Stat(filepath.Join(root, "new")); !os.IsNotExist(err) {
+		t.Fatal("denied mutation created a directory")
+	}
+	reply = attempt("write_file", target, "approved text")
+	if got := decision(awaitApproval(), "allow", cookie); got != http.StatusSeeOther {
+		t.Fatalf("allow returned %d", got)
+	}
+	if err := <-reply; err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(root, target)); err != nil || string(contents) != "approved text" {
+		t.Fatal("approved mutation did not write the expected file")
+	}
+	if err := <-attempt("write_file", target, "approved text"); err != os.ErrPermission || len(s.harnessApprovals.List()) != 0 {
+		t.Fatal("identical mutation replay was accepted or asked for approval again")
+	}
+	reply = attempt("create_file", target, "replacement")
+	if got := decision(awaitApproval(), "allow", cookie); got != http.StatusSeeOther || <-reply == nil {
+		t.Fatal("create_file accepted replacement of an existing file")
+	}
+	if contents, err := os.ReadFile(filepath.Join(root, target)); err != nil || string(contents) != "approved text" {
+		t.Fatal("create_file replaced a file")
+	}
+	reply = attempt("create_file", "new/created.txt", "created text")
+	if got := decision(awaitApproval(), "allow", cookie); got != http.StatusSeeOther || <-reply != nil {
+		t.Fatal("approved create_file did not create a file")
+	}
+	reply = attempt("write_file", "after/closed.txt", "stale text")
+	id = awaitApproval()
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
+		"turn": task.capability, "text": "finished",
+	}}); err != nil || res.IsError {
+		t.Fatalf("task delivery failed: %v", err)
+	}
+	if err := <-reply; err == nil {
+		t.Fatal("write survived delivery of the turn")
+	}
+	if got := decision(id, "allow", cookie); got != http.StatusConflict {
+		t.Fatalf("decision after delivery returned %d", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "after")); !os.IsNotExist(err) {
+		t.Fatal("closed turn created a directory")
+	}
+}
+
+func TestNamedHarnessPinsWorkspaceToClientKeyAndTurn(t *testing.T) {
+	defaultRoot, financeRoot, replacementRoot := t.TempDir(), t.TempDir(), t.TempDir()
+	for path, value := range map[string]string{defaultRoot: "default fixture", financeRoot: "finance fixture", replacementRoot: "replacement fixture"} {
+		if err := os.WriteFile(filepath.Join(path, "fixture.txt"), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	peer := httptest.NewUnstartedServer(nil)
+	newServer := func(host string) *Server {
+		t.Helper()
+		s, err := New(host, fixtureBootstrapKey, 10*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.OpenState(dir); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	credential := token()
+	s := newServer(peer.Listener.Addr().String())
+	if _, err := s.EnableNamedWorkspaceHarness(defaultRoot, credential, false, map[string]HarnessRoot{"overlap": {Path: defaultRoot}}); err == nil {
+		t.Fatal("duplicate workspace directory was admitted")
+	}
+	closeHarness, err := s.EnableNamedWorkspaceHarness(defaultRoot, credential, false, map[string]HarnessRoot{"finance": {Path: financeRoot, Write: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeHarness() })
+	peer.Config.Handler = s.Handler()
+	peer.Start()
+	t.Cleanup(peer.Close)
+	admin := fixtureAdminCookie(t, s)
+	issue := func(name string) string {
+		t.Helper()
+		out := form(t, s, "/admin/keys", admin, url.Values{"action": {"create"}, "workspace": {name}}, s.origin)
+		key := regexp.MustCompile(`gw_[a-f0-9]{64}`).FindString(out.Body.String())
+		if out.Code != 201 || key == "" {
+			t.Fatalf("issuing a scoped key returned HTTP %d", out.Code)
+		}
+		return key
+	}
+	defaultKey, financeKey := issue("default"), issue("finance")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "named-harness-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: peer.URL + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: fixtureBearer(credential)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	start := func(key, marker string) <-chan *httptest.ResponseRecorder {
+		out := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, request(ctx, "POST", peer.URL+"/v1/messages", key, `{"model":"chatgpt-web-manual","max_tokens":18,"messages":[{"role":"user","content":"`+marker+`"}]}`))
+			out <- w
+		}()
+		return out
+	}
+	first, second := start(defaultKey, "default turn"), start(financeKey, "finance turn")
+	for _, test := range []struct {
+		marker, want string
+		result       <-chan *httptest.ResponseRecorder
+	}{{"default turn", "default fixture", first}, {"finance turn", "finance fixture", second}} {
+		turn := pending(t, s, test.marker)
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_file", Arguments: map[string]string{"turn": turn.capability, "path": "fixture.txt"}})
+		if err != nil || res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, test.want) {
+			t.Fatalf("turn did not read its own workspace: %v", err)
+		}
+		if test.marker == "default turn" {
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "create_file", Arguments: map[string]string{
+				"turn": turn.capability, "path": "cross-root.txt", "content": "not allowed",
+			}})
+			if err != nil || !res.IsError || len(s.harnessApprovals.List()) != 0 {
+				t.Fatalf("write permission from named workspace leaked to default: %v", err)
+			}
+		}
+		res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{"turn": turn.capability, "text": test.marker + " completed"}})
+		if err != nil || res.IsError {
+			t.Fatalf("task delivery: %v", err)
+		}
+		if out := <-test.result; out.Code != 200 || !strings.Contains(out.Body.String(), test.marker+" completed") {
+			t.Fatalf("turn did not receive its own delivery: HTTP %d", out.Code)
+		}
+	}
+	for _, path := range []string{financeRoot, replacementRoot} {
+		other := newServer(s.host)
+		closeRoot, err := other.EnableNamedWorkspaceHarness(defaultRoot, credential, false, map[string]HarnessRoot{"finance": {Path: path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = closeRoot() })
+		out := httptest.NewRecorder()
+		other.Handler().ServeHTTP(out, request(ctx, "GET", other.origin+"/v1/models", financeKey, ""))
+		if path == financeRoot && out.Code != 200 {
+			t.Fatal("scope did not persist across a restart")
+		}
+		if path == replacementRoot && (out.Code != 403 || !strings.Contains(out.Body.String(), "KEY_WORKSPACE_MISMATCH")) {
+			t.Fatal("key authorized a different directory with the same alias")
+		}
+	}
+}
+
 func TestGatewayReadHarnessBindsToolsAndDeliveryToTurn(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("workspace read fixture"), 0600); err != nil {
