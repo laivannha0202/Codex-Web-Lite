@@ -100,8 +100,11 @@ func (b *Broker) TaskPrompt(handle string) (string, error) {
 }
 
 // Deliver takes the conversation's final answer into that Codex task.
-func (b *Broker) Deliver(handle, text string) error {
-	c, ok := b.bind(context.Background(), handle)
+func (b *Broker) Deliver(ctx context.Context, handle, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c, ok := b.bind(ctx, handle)
 	if !ok {
 		return errors.New("this Codex turn already ended; the answer was not delivered")
 	}

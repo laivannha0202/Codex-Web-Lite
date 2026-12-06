@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -103,6 +104,7 @@ func (s *Server) enableHarness(root HarnessRoot, credential string, full bool, n
 		}
 		peer = mcpserver.NewConnServer(harness, s.harnessApprovals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: anyWrite})
 		peer.AddReceivingMiddleware(s.observeTools(harness, false))
+		peer.AddReceivingMiddleware(trackWorkspaceCalls(func(string) *readHarness { return harness }))
 		if !anyExec {
 			peer.RemoveTools("run_command", "run_build", "run_tests")
 		} else if !runner.SupportsGo() {
@@ -229,13 +231,48 @@ func (h *readHarness) lookup(ctx context.Context, handle string) (*task, error) 
 	}
 	h.provider.mu.Lock()
 	defer h.provider.mu.Unlock()
-	for _, t := range h.provider.tasks {
-		if subtle.ConstantTimeCompare([]byte(t.capability), []byte(handle)) == 1 && t.context.Err() == nil &&
-			(t.toolsCtx == nil || t.toolsCtx.Err() == nil) {
-			return t, nil
-		}
+	if t := h.provider.activeTaskLocked(handle); t != nil {
+		return t, nil
 	}
 	return nil, errors.New("task capability expired or was not issued to this task")
+}
+
+func trackWorkspaceCalls(source func(string) *readHarness) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			call, ok := req.(*mcp.CallToolRequest)
+			if method == "tools/call" && ok && call.Params != nil {
+				switch call.Params.Name {
+				case "task_context", "task_deliver", "connector_status":
+				default:
+					var in taskInput
+					if json.Unmarshal(call.Params.Arguments, &in) == nil && in.Turn != "" {
+						if h := source(in.Turn); h != nil {
+							finish := h.beginWorkspaceCall(in.Turn)
+							defer finish()
+						}
+					}
+				}
+			}
+			return next(ctx, method, req)
+		}
+	}
+}
+
+func (h *readHarness) beginWorkspaceCall(handle string) func() {
+	p := h.provider
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.activeTaskLocked(handle)
+	if t == nil {
+		return func() {}
+	}
+	t.toolCalls++
+	return func() {
+		p.mu.Lock()
+		t.toolCalls--
+		p.mu.Unlock()
+	}
 }
 
 func (h *readHarness) Bind(ctx context.Context, handle string) (mcpserver.Turn, bool) {
@@ -276,18 +313,8 @@ func (h *readHarness) TaskPrompt(handle string) (string, error) {
 	return t.input, nil
 }
 
-func (h *readHarness) Deliver(handle, text string) error {
-	t, err := h.lookup(context.Background(), handle)
-	if err != nil {
-		return err
-	}
-	if len(text) > maxBody || strings.TrimSpace(text) == "" {
-		return errors.New("expected a bounded text reply")
-	}
-	if !h.provider.complete(t, handoffResult{blocks: []block{{Type: "text", Text: text}}}) {
-		return errors.New("task already ended")
-	}
-	return nil
+func (h *readHarness) Deliver(ctx context.Context, handle, text string) error {
+	return h.provider.deliver(ctx, handle, text)
 }
 
 func (h *readHarness) server() *mcp.Server {
@@ -323,10 +350,10 @@ func (h *readHarness) server() *mcp.Server {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			if err := h.Deliver(p.Turn, p.Text); err != nil {
+			if err := h.Deliver(ctx, p.Turn, p.Text); err != nil {
 				return nil, nil, err
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Delivered to the waiting Gateway request."}}}, nil, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Final answer accepted by the bridge."}}}, nil, nil
 		})
 	return peer
 }

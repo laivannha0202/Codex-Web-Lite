@@ -53,7 +53,9 @@ type TurnSource interface {
 	// issued, delivered, expired or cancelled.
 	Bind(ctx context.Context, handle string) (Turn, bool)
 	TaskPrompt(handle string) (string, error)
-	Deliver(handle, text string) error
+	// Deliver checks the capability and commits the answer. A source may also
+	// acknowledge an identical retry after removing the live turn.
+	Deliver(ctx context.Context, handle, text string) error
 }
 
 // openTurn resolves a handle and opens that turn's workspace for one call. The

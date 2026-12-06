@@ -98,9 +98,12 @@ func (src tunnelTurnSource) TaskPrompt(handle string) (string, error) {
 	return "", errors.New("turn is unavailable")
 }
 
-func (src tunnelTurnSource) Deliver(handle, text string) error {
+func (src tunnelTurnSource) Deliver(ctx context.Context, handle, text string) error {
 	if h := src.source(handle); h != nil {
-		return h.Deliver(handle, text)
+		if h != src.base {
+			return errors.New("the tunnel check has no waiting coding client")
+		}
+		return h.Deliver(ctx, handle, text)
 	}
 	return errors.New("turn is unavailable")
 }
@@ -116,6 +119,7 @@ func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppCo
 	}
 	peer := mcpserver.NewConnServer(src, c.approvals, "", mcpserver.Trust{LocalApprovalOnly: true, CreateFileTool: true})
 	peer.AddReceivingMiddleware(c.server.observeTools(src, true))
+	peer.AddReceivingMiddleware(trackWorkspaceCalls(src.source))
 	var anyExec, anyGo bool
 	if runner != nil {
 		anyExec, anyGo = true, runner.SupportsGo()
@@ -200,7 +204,11 @@ func (c *secureTunnel) secureMCPHandler(run *secureTunnelRun, runner *proc.AppCo
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		stream.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tunnelIngress{}, viaTunnel)))
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(run.ctx, cancel)
+		defer stop()
+		stream.ServeHTTP(w, r.WithContext(context.WithValue(ctx, tunnelIngress{}, viaTunnel)))
 	})
 }
 

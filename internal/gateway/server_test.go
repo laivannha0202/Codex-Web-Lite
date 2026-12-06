@@ -68,7 +68,7 @@ func pending(t *testing.T, s *Server, needle string) *task {
 	for i := 0; i < 500; i++ {
 		s.manual.mu.Lock()
 		for _, t := range s.manual.tasks {
-			if strings.Contains(t.Prompt, needle) {
+			if strings.Contains(t.input, needle) {
 				s.manual.mu.Unlock()
 				return t
 			}

@@ -719,13 +719,13 @@ func registerConnTools(s *mcp.Server, src TurnSource, approvals *approval.Engine
 		if strings.TrimSpace(in.Text) == "" {
 			return toolResult(errors.New("task_deliver needs the final answer in `text`; nothing was delivered"))
 		}
-		if err := live(ctx, src, t.handle); err != nil {
+		if src == nil {
+			return toolResult(errors.New("this tool server serves no coding turn"))
+		}
+		if err := src.Deliver(ctx, t.handle, in.Text); err != nil {
 			return toolError(err)
 		}
-		if err := src.Deliver(t.handle, in.Text); err != nil {
-			return toolError(err)
-		}
-		return textResult("Delivered to the waiting coding client. This turn has ended.")
+		return textResult("Final answer accepted by the bridge. This turn has ended.")
 	})
 }
 

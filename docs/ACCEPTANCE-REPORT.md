@@ -410,3 +410,42 @@ EXE trong `dist\gateway`, EXE cài đặt và shim có cùng SHA-256
 - `cwl mcp-probe --invoke workspace_status` và HTTP MCP smoke đạt. Native Codex Plan và Provider smoke đạt với upstream fixture. Provider smoke hoàn tất qua `task_deliver` trên MCP và qua `cwl web claim`/`push`/`finish` trong hai lượt riêng. Không dùng grant Plan live.
 - Fixture dùng đúng Claude Code ký số kiểm tra model, Bearer loopback và Messages SSE. Test giữ phạm vi thư mục con, thu hẹp quyền đã lưu, bảo vệ dữ liệu Gateway và xử lý launcher update lỗi. EXE đóng gói chạy đạt `TestPackagedGatewayAppContainer` với `run_command`, `run_build` và `run_tests`.
 - Coverage có file dưới 95%. Go coverprofile đo statement và không cung cấp số liệu branch riêng.
+
+## P0 · Gateway ChatGPT Web hai chiều · 2026-12-06
+
+### Kiểm tra cục bộ
+
+| Hạng mục | Kết quả |
+|---|---|
+| Nhận request Claude Code và định tuyến đúng session | **PASS · fixture**. `TestOpenProjectsKeepIndependentKeysTurnsAndRecentState` dùng hai key riêng, hai request Messages SSE và hai capability. Giao kết quả cho một request không kết thúc request kia. |
+| Context, workspace MCP, tool results và final | **PASS · fixture**. Cùng turn gọi `task_context`, `create_file`, `read_file` và `task_deliver` qua ingress tunnel cục bộ. Test xác minh nội dung từ tool result và `message_stop` trên SSE. |
+| Timeout, cancellation và retry | **PASS · fixture**. Test từ chối giao khi workspace call đang chờ, chấp nhận xác nhận lại cùng câu trả lời, từ chối nội dung khác và capability cũ trên workspace. `TestManualTurnCloseWakesIndependentWaiter` kiểm tra đóng lượt đánh thức `Run`. |
+| Inference delta từ ChatGPT Web | **BLOCKED**. SSE của Gateway gửi ping và câu trả lời cuối từ `task_deliver`. Chưa có stream delta từ Web. |
+
+Go 1.27.4 trên Windows đã chạy `go mod tidy -diff`, `go mod verify`,
+`go vet ./...`, bộ Go test đầy đủ với Claude Code thật trong fixture,
+`go test -race ./...`, hai fuzz target `FuzzPatchPaths`, `FuzzReadFileWindow`
+và build `-trimpath`. `cwl mcp-probe --invoke workspace_status` và HTTP MCP
+smoke đạt. Native Codex Plan và Codex Web Handoff smoke dùng Codex thật cùng
+upstream fixture. Smoke Web kiểm cả `task_deliver` lẫn CLI copyback.
+Cross-build `CGO_ENABLED=0` đạt trên Windows, Linux và macOS amd64/arm64.
+`TestPackagedGatewayAppContainer` xác minh EXE chạy `run_command`, `run_build`
+và `run_tests` trong AppContainer với workspace fixture.
+Coverage theo statement của các file runtime đã sửa nằm trong khoảng 43,8–88,7%,
+chưa đạt mục tiêu 95%. Go coverprofile không báo phần trăm branch riêng.
+
+### Tài khoản ChatGPT thật
+
+| Hạng mục | Kết quả |
+|---|---|
+| Claude Code → `task_context` → MCP Full Autonomous → `task_deliver` → Claude Code | **BLOCKED**. Gateway hiện tại đang giữ thư mục dữ liệu và tunnel. Cần chạy bản thử với tunnel của workspace và gửi prompt của chính request Claude Code vào ChatGPT Web có Full MCP. |
+| Automatic Prompt Transfer | **BLOCKED** (`AUTOMATIC_WEB_BACKEND_BLOCKED`). Thiếu hợp đồng ChatGPT Web được cấp quyền cho việc gửi turn, nhận stream và hủy hoặc đối soát đúng turn. [Đối chiếu upstream](UPSTREAM.md#p0--bidirectional-chatgpt-web-bridge--2026-12-06). |
+
+Ca live sử dụng workspace thử riêng với `nonce.txt` và một `go test ./...`.
+Gửi một lượt từ Claude Code, dán prompt chuyển giao vào ChatGPT Web có app MCP
+và chờ `task_context`, đọc nonce, ghi và đọc lại file, chạy test rồi gọi
+`task_deliver`. Đối chiếu nội dung file, kết quả test và nonce trong output của
+chính request Claude Code. Ghi lại tool, kết quả và thời điểm đã đối chiếu.
+Biên nhận MCP xác nhận Gateway đã nhận câu trả lời. Output của Claude Code xác
+nhận phía client đã nhận câu trả lời. Fixture discovery của tunnel chạy riêng
+và không có request Claude Code để đối chiếu.

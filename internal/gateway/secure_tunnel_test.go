@@ -130,6 +130,11 @@ func TestSecureTunnelFixtureRequiresTunnelAndChatGPTProof(t *testing.T) {
 	if res, err := remoteSession.CallTool(ctx, reading); err != nil || res.IsError {
 		t.Fatalf("forwarded read failed: %v", err)
 	}
+	if res, err := remoteSession.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
+		"turn": fixture.turn.task.capability, "text": "fixture receipt",
+	}}); err != nil || !res.IsError {
+		t.Fatalf("an isolated tunnel check cannot acknowledge delivery to Claude Code: %v, %v", res, err)
+	}
 	if view := c.view(); view.PluginDiscovery || !view.FullHarness || view.Live {
 		t.Fatal("forwarded read must prove the harness independently of discovery and operator confirmation")
 	}

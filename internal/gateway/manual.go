@@ -2,7 +2,11 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,6 +14,8 @@ import (
 
 const Route = "chatgpt-web-manual"
 const maxTasks = 8
+const deliveryReceiptTTL = 2 * time.Minute
+const maxDeliveryReceipts = 32
 
 type task struct {
 	ID         string
@@ -17,11 +23,13 @@ type task struct {
 	request    InferenceRequest
 	result     chan handoffResult
 	context    context.Context
+	stopTurn   context.CancelFunc
 	capability string
 	input      string
 	toolsCtx   context.Context
 	stopTools  context.CancelFunc
 	mutations  map[string]struct{} // guarded by manualProvider.mu
+	toolCalls  int                 // guarded by manualProvider.mu
 	revision   atomic.Uint64
 	workspace  harnessWorkspace
 }
@@ -31,9 +39,15 @@ type handoffResult struct {
 	err    error
 }
 
+type deliveryReceipt struct {
+	handle, answer [sha256.Size]byte
+	expires        time.Time
+}
+
 type manualProvider struct {
 	mu                sync.Mutex
 	tasks             map[string]*task
+	receipts          []deliveryReceipt
 	readHarness       bool
 	fullHarness       bool
 	defaultWorkspace  harnessWorkspace
@@ -92,13 +106,13 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 	}
 	instructions := "Manual handoff. Use the request below as conversation context. Return only a JSON array. For text use {\"type\":\"text\",\"text\":\"...\"}."
 	if fullHarness {
-		instructions = "Manual handoff using the Gateway MCP harness. Use task_context with the turn capability below and pass it to every workspace tool. Finish once with task_deliver. Your turn: " + capability
+		instructions = "Manual handoff using the Gateway MCP app. Call task_context first to retrieve the coding request. Pass this exact turn to each workspace tool. Wait for their results, then send the complete final answer via task_deliver. Your turn: " + capability
 	} else if p.readHarness {
 		instructions = "Gateway read harness. Use the configured MCP connection and pass this exact turn capability to task_context, read_file, and task_deliver. Finish with task_deliver and a text answer. Turn capability: " + capability
 	} else if !req.TextOnly {
 		instructions += " For client tools use {\"type\":\"tool_use\",\"name\":\"declared_name\",\"input\":{}}. The client may run tools with operator approval and send their results in a later request. Observe tool_choice, max_tokens and stop_sequences."
 	}
-	data, _ := json.MarshalIndent(struct {
+	data, err := json.Marshal(struct {
 		Model         string         `json:"model"`
 		Messages      []Message      `json:"messages"`
 		System        []ContentBlock `json:"system,omitempty"`
@@ -106,9 +120,17 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		ToolChoice    *choice        `json:"tool_choice,omitempty"`
 		StopSequences []string       `json:"stop_sequences,omitempty"`
 		MaxTokens     int            `json:"max_tokens,omitempty"`
-	}{req.Model, req.Messages, req.System, req.Tools, req.ToolChoice, req.StopSequences, req.MaxTokens}, "", "  ")
-	t := &task{ID: "msg_" + token(), Prompt: instructions + "\n\n" + string(data), request: req,
-		result: make(chan handoffResult, 1), context: ctx, capability: capability, input: string(data)}
+	}{req.Model, req.Messages, req.System, req.Tools, req.ToolChoice, req.StopSequences, req.MaxTokens})
+	if err != nil {
+		return nil, err
+	}
+	input := string(data)
+	if !fullHarness {
+		instructions += "\n\n" + input
+	}
+	turnCtx, stopTurn := context.WithCancel(ctx)
+	t := &task{ID: "msg_" + token(), Prompt: instructions, request: req,
+		result: make(chan handoffResult, 1), context: turnCtx, stopTurn: stopTurn, capability: capability, input: input}
 	if fullHarness {
 		t.workspace = p.defaultWorkspace
 		if bound {
@@ -117,7 +139,7 @@ func (p *manualProvider) Open(ctx context.Context, req InferenceRequest) (Turn, 
 		if grant, ok := p.execution[t.workspace.scope]; ok {
 			t.workspace = grant.apply(t.workspace)
 		}
-		t.toolsCtx, t.stopTools = context.WithCancel(ctx)
+		t.toolsCtx, t.stopTools = context.WithCancel(turnCtx)
 		t.mutations = make(map[string]struct{})
 	}
 	p.tasks[t.ID] = t
@@ -142,6 +164,56 @@ func (p *manualProvider) completeLocked(t *task, result handoffResult) bool {
 	return true
 }
 
+// activeTaskLocked resolves only live capabilities. Completed delivery receipts
+// are never usable for task context or workspace tools.
+func (p *manualProvider) activeTaskLocked(handle string) *task {
+	if handle != "" {
+		for _, t := range p.tasks {
+			if equalSecret(t.capability, handle) && t.context.Err() == nil {
+				return t
+			}
+		}
+	}
+	return nil
+}
+
+func (p *manualProvider) deliver(ctx context.Context, handle, text string) error {
+	if len(text) > maxBody || strings.TrimSpace(text) == "" {
+		return errors.New("expected a bounded text reply")
+	}
+	handleHash, answerHash := sha256.Sum256([]byte(handle)), sha256.Sum256([]byte(text))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, receipt := range p.receipts {
+		if now.Before(receipt.expires) && subtle.ConstantTimeCompare(receipt.handle[:], handleHash[:]) == 1 {
+			if subtle.ConstantTimeCompare(receipt.answer[:], answerHash[:]) == 1 {
+				return nil
+			}
+			return errors.New("this turn already accepted a different answer")
+		}
+	}
+	t := p.activeTaskLocked(handle)
+	if t == nil {
+		return errors.New("task capability expired or was not issued to this task")
+	}
+	if t.toolCalls != 0 {
+		return errors.New("workspace calls are still running; wait for results before delivering")
+	}
+	if !p.completeLocked(t, handoffResult{blocks: []block{{Type: "text", Text: text}}}) {
+		return errors.New("task already ended")
+	}
+	if len(p.receipts) == maxDeliveryReceipts {
+		copy(p.receipts, p.receipts[1:])
+		p.receipts = p.receipts[:maxDeliveryReceipts-1]
+	}
+	p.receipts = append(p.receipts, deliveryReceipt{handleHash, answerHash, now.Add(deliveryReceiptTTL)})
+	return nil
+}
+
 func (p *manualProvider) cancelLocked(scope string) {
 	result := handoffResult{err: &inferenceError{503, "HANDOFF_CANCELLED", "The operator cancelled the manual handoff."}}
 	for _, t := range p.tasks {
@@ -159,13 +231,11 @@ type manualTurn struct {
 func (turn *manualTurn) ID() string { return turn.task.ID }
 
 func (turn *manualTurn) Close() {
+	turn.task.stopTurn()
 	p := turn.provider
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.tasks, turn.task.ID)
-	if turn.task.stopTools != nil {
-		turn.task.stopTools()
-	}
 }
 
 func (turn *manualTurn) Run(ctx context.Context, emit func(InferenceEvent) error) error {
@@ -174,12 +244,20 @@ func (turn *manualTurn) Run(ctx context.Context, emit func(InferenceEvent) error
 	for {
 		select {
 		case result := <-turn.task.result:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := turn.task.context.Err(); err != nil {
+				return err
+			}
 			if result.err != nil {
 				return result.err
 			}
 			return turn.deliver(result.blocks, emit)
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-turn.task.context.Done():
+			return turn.task.context.Err()
 		case <-ticker.C:
 			if err := emit(InferenceEvent{Kind: KeepAlive}); err != nil {
 				return err

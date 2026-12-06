@@ -1017,3 +1017,18 @@ callback. The exchange at OpenAI's token endpoint failed before the account
 could be verified. The Gateway now reports redacted token endpoint failure
 classes. Live catalog and Golden remain blocked on a valid grant.
 See [V3 acceptance](V3-ACCEPTANCE-REPORT.md).
+
+## P0 · Gateway ChatGPT Web hai chiều · 2026-12-06
+
+Prompt Full Harness khởi động `task_context` bằng capability riêng của
+request. MCP trả transcript, kết quả công cụ và nhận câu trả lời cuối qua
+`task_deliver`. Gateway từ chối giao sớm khi tool còn chạy và xác nhận lại
+cùng nội dung nếu phản hồi MCP bị mất. Bộ nhớ giữ tối đa 32 biên nhận bằng
+hash, mỗi biên nhận có hiệu lực 2 phút. Đóng request hủy lượt và các
+tool đang chạy. Claude Code giữ transcript và gửi lại trong request tiếp theo.
+
+Fixture Windows xác minh hai lượt đồng thời, `task_context`, mutation scoped,
+đọc kết quả qua MCP và kết thúc đúng Anthropic SSE. Bản Gateway hiện tại đang
+giữ thư mục dữ liệu và tunnel. Nghiệm thu ChatGPT thật trên bản thử đang chờ bàn giao phiên đang
+chạy. Automatic Prompt Transfer còn `AUTOMATIC_WEB_BACKEND_BLOCKED`.
+[Đối chiếu nguồn](UPSTREAM.md#p0--bidirectional-chatgpt-web-bridge--2026-12-06) · [Nghiệm thu](ACCEPTANCE-REPORT.md#p0--gateway-chatgpt-web-hai-chiều--2026-12-06).

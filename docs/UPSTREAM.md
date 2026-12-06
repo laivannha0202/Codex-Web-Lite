@@ -1,5 +1,33 @@
 # Upstream research and compatibility ledger
 
+## P0 · Bidirectional ChatGPT Web bridge · 2026-12-06
+
+Đã đọc cây nguồn sạch v6.2.1 tại commit MIT
+`7e18e5217b468393b84dbd648fb26def90f468f1`. `src/server.ts` gắn vòng đời và
+hủy request HTTP với turn. `src/bridge.ts` phát sự kiện Responses. Chế độ
+Automatic Full chuyển yêu cầu cho browser worker theo turn để gửi trong tab
+ChatGPT và theo dõi phản hồi trên trang. Chế độ Zero Risk chờ người vận hành
+dán và gửi prompt. `codex_turn_start` và `codex_turn_complete` ghép tool call và
+kết quả cuối với request ID đang chờ. [HTTP server](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/src/server.ts#L617) · [Responses bridge](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/src/bridge.ts#L84) · [Web adapter](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/src/adapters/chatgpt-web/index.ts#L791) · [Zero Risk lifecycle tests](https://github.com/miuuyy/codex-chatgpt-web/blob/7e18e5217b468393b84dbd648fb26def90f468f1/tests/zero-risk-mcp-lifecycle.test.ts).
+
+Gateway nhận transcript từ Claude Code qua Anthropic Messages. Mỗi request
+có capability riêng. Sau khi người vận hành gửi prompt chuyển giao trong
+ChatGPT Web, `task_context` trả transcript cho app. Secure MCP Tunnel chuyển
+tool call tới workspace đã được cấp quyền và chuyển kết quả về cuộc trò
+chuyện đó. `task_deliver` đưa câu trả lời cuối vào request đang chờ. Gateway
+phát SSE ping trong lúc chờ và gửi nội dung sau khi nhận kết quả cuối. Delta
+suy luận trong lúc ChatGPT đang trả lời chưa có đường vận chuyển được cấp
+quyền. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#how-it-works) · [Quyền Full MCP trong ChatGPT Web](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
+
+Automatic Prompt Transfer cần API hoặc tích hợp ChatGPT Web chính thức, được
+cấp quyền cho workspace và model đã chọn. Hợp đồng cần gửi hoặc tiếp tục
+turn từ Gateway, định danh và nhận stream đúng turn, xử lý tiếp sau tool
+result, hủy và đối soát khi mất kết nối. Workspace Agents có API tạo run cho
+agent đã xuất bản bằng token riêng và trả trạng thái bất đồng bộ. Tài liệu
+hiện chưa cung cấp nội dung phản hồi qua API. MCP Events chuyển sự kiện tới
+workflow đã đăng ký trong ChatGPT Work. Các tài liệu này chưa cấp hợp đồng
+nêu trên cho cuộc trò chuyện Web thường. [Workspace Agent triggers](https://developers.openai.com/workspace-agents/trigger-runs#response) · [MCP Events](https://developers.openai.com/plugins/build/mcp-events#how-it-works).
+
 ### Gateway V9 follow-up at `35b7131`
 
 GitHub still reports `main` of the reference repository at the pinned

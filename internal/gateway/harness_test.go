@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,26 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestManualTurnCloseWakesIndependentWaiter(t *testing.T) {
+	p := &manualProvider{tasks: make(map[string]*task), readHarness: true}
+	turn, err := p.Open(t.Context(), InferenceRequest{Model: Route})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := p.tasks[turn.ID()]
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- turn.Run(ctx, func(InferenceEvent) error { return nil }) }()
+	turn.Close()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed turn did not wake the waiter: %v", err)
+	}
+	if err := p.deliver(ctx, task.capability, "late answer"); err == nil {
+		t.Fatal("closed turn accepted a late MCP final answer")
+	}
+}
 
 type fixtureBearer string
 
@@ -144,16 +165,18 @@ func TestWorkspaceHarnessRequiresDashboardApprovalForEachWrite(t *testing.T) {
 	}
 	reply = attempt("write_file", "after/closed.txt", "stale text")
 	id = awaitApproval()
-	if res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
+	delivery := &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
 		"turn": task.capability, "text": "finished",
-	}}); err != nil || res.IsError {
-		t.Fatalf("task delivery failed: %v", err)
+	}}
+	if res, err := session.CallTool(ctx, delivery); err != nil || !res.IsError ||
+		!strings.Contains(res.Content[0].(*mcp.TextContent).Text, "workspace calls are still running") {
+		t.Fatalf("task delivery did not wait for the tool result: %v, %v", res, err)
 	}
-	if err := <-reply; err == nil {
-		t.Fatal("write survived delivery of the turn")
+	if got := decision(id, "deny", cookie); got != http.StatusSeeOther || <-reply == nil {
+		t.Fatal("the operator could not resolve the outstanding write after early delivery")
 	}
-	if got := decision(id, "allow", cookie); got != http.StatusConflict {
-		t.Fatalf("decision after delivery returned %d", got)
+	if res, err := session.CallTool(ctx, delivery); err != nil || res.IsError {
+		t.Fatalf("task delivery after the tool returned failed: %v, %v", res, err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "after")); !os.IsNotExist(err) {
 		t.Fatal("closed turn created a directory")

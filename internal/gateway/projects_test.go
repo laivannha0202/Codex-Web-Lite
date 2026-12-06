@@ -152,11 +152,29 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	}
 	defer mcpSession.Close()
 	handles := make(map[string]string)
+	callTool := func(name string, args map[string]string, wantError bool) *mcp.CallToolResult {
+		t.Helper()
+		reply, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || reply == nil || reply.IsError != wantError {
+			t.Fatalf("%s (want tool error %v): %v, %v", name, wantError, reply, err)
+		}
+		return reply
+	}
 	for root := range keys {
-		capability := pending(t, s, filepath.Base(root)).capability
+		turn := pending(t, s, filepath.Base(root))
+		capability := turn.capability
 		bound, ok := broker.Bind(t.Context(), capability)
 		if !ok || bound.Root != root || !bound.Trusted || !bound.Policy.Write || bound.Policy.Exec {
 			t.Fatal("turn lost the operator's project scope or policy")
+		}
+		if !strings.Contains(turn.Prompt, capability) || strings.Contains(turn.Prompt, filepath.Base(root)) {
+			t.Fatal("full harness prompt must carry only the bootstrap instructions and capability")
+		}
+		reply := callTool("task_context", map[string]string{"turn": capability}, false)
+		var input InferenceRequest
+		if err := json.Unmarshal([]byte(reply.Content[0].(*mcp.TextContent).Text), &input); err != nil ||
+			len(input.Messages) != 1 || input.Messages[0].Content[0].Text != filepath.Base(root) {
+			t.Fatal("task_context did not return the owning Claude request")
 		}
 		call := &mcp.CallToolParams{Name: "create_file", Arguments: map[string]string{
 			"turn": capability, "path": "fixture.txt", "content": filepath.Base(root),
@@ -170,20 +188,19 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 				t.Fatalf("replay or traversal not refused: %v, %v", result, err)
 			}
 		}
+		read := callTool("read_file", map[string]string{"turn": capability, "path": "fixture.txt"}, false)
+		if !strings.Contains(read.Content[0].(*mcp.TextContent).Text, filepath.Base(root)) {
+			t.Fatal("the tool result did not reach the connector")
+		}
 		handles[root] = capability
 	}
 	if len(prompts.List()) != 0 {
 		t.Fatal("autonomous project created a Dashboard approval")
 	}
-	delivery := startTurn(keys[projectB], "separate manual delivery fixture")
-	delivered := pending(t, s, "separate manual delivery fixture")
-	if result, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{Name: "task_deliver", Arguments: map[string]string{
-		"turn": delivered.capability, "text": "DELIVERY_FIXTURE_OK",
-	}}); err != nil || result.IsError {
-		t.Fatalf("project task_deliver failed: %v, %v", result, err)
-	}
+	args := map[string]string{"turn": handles[projectB], "text": "DELIVERY_FIXTURE_OK"}
+	callTool("task_deliver", args, false)
 	select {
-	case reply := <-delivery:
+	case reply := <-responses[projectB]:
 		if reply.Code != http.StatusOK || reply.Header().Get("X-Gateway-Handoff") != "manual" ||
 			!strings.Contains(reply.Body.String(), "DELIVERY_FIXTURE_OK") ||
 			!strings.Contains(reply.Body.String(), "event: message_stop") || !s.claudeSeen.Load() {
@@ -192,6 +209,17 @@ func TestOpenProjectsKeepIndependentKeysTurnsAndRecentState(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("project delivery did not finish the Messages request")
 	}
+	callTool("task_deliver", args, false)
+	callTool("task_context", map[string]string{"turn": handles[projectB]}, true)
+	args["text"] = "A different answer"
+	callTool("task_deliver", args, true)
+	select {
+	case <-responses[projectA]:
+		t.Fatal("delivery finished the other Claude session")
+	default:
+	}
+	responses[projectB] = startTurn(keys[projectB], "subsequent turn from Project B")
+	handles[projectB] = pending(t, s, "subsequent turn from Project B").capability
 	s.mu.Lock()
 	var idA string
 	for _, entry := range s.settings.RecentProjects {
